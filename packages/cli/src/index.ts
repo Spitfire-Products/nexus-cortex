@@ -587,6 +587,19 @@ program
     process.exit(await runDesktop(action, options));
   });
 
+// Ask the library (operator 2026-12-06): cited answers over a corpus via the optional @nexus-cortex/librarian package (thin wrapper).
+program
+  .command('ask <words...>')
+  .description('Cited answer from your document corpora (the nexus-cortex docs, a SOP folder, …) — needs the optional @nexus-cortex/librarian package')
+  .option('--search', 'passages only (no answer)')
+  .option('--corpus <id>', 'limit to one corpus')
+  .option('-k <n>', 'how many passages', (v: string) => parseInt(v, 10))
+  .option('--json', 'machine-readable output')
+  .action(async (words: string[], options: { search?: boolean; corpus?: string; k?: number; json?: boolean }) => {
+    const { runAsk } = await import('./commands/ask/index.js');
+    process.exit(runAsk(words, options));
+  });
+
 // Config commands
 // 2026-10-17 first-run wizard: providers -> keys -> action / helper / mentor / vision / web tools -> write ~/.cortex/.env -> probe.
 // Every question has a flag, so a script/container can run it headless (`--key … --yes`); anything unnamed falls back to the same

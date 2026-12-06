@@ -44,3 +44,22 @@ describe('runTurnStartHooks × RECALL', () => {
     const b = orch('new'); await b.o.runTurnStartHooks('ok'); expect(b.queued).toEqual([]);
   });
 });
+
+describe('RECALL engagement evidence (bench doctrine: an arm must bank that its treatment fired)', () => {
+  it('ON banks one steering_injected{kind:recall} event: names, scores, sizes — NO content; DARK banks none', async () => {
+    const events: any[] = [];
+    const store = { recordEvent: async (e: any) => { events.push(e); } };
+    const off = orch('new'); off.o.getDecisionStore = () => store; off.o.currentSessionId = 's1';
+    await off.o.runTurnStartHooks(PROMPT); expect(events).toEqual([]);
+    process.env.CORTEX_RECALL = 'true';
+    const on = orch('new'); on.o.getDecisionStore = () => store; on.o.currentSessionId = 's1';
+    await on.o.runTurnStartHooks(PROMPT);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(events.length).toBe(1);
+    const e = events[0]; expect(e.kind).toBe('steering_injected'); expect(e.sessionId).toBe('s1');
+    expect(e.detail.kind).toBe('recall'); expect(e.detail.n).toBe(1); expect(e.detail.files).toEqual(['feedback-never-push.md']);
+    expect(typeof e.detail.chars).toBe('number'); expect(e.detail.scores.length).toBe(1);
+    expect(JSON.stringify(e)).not.toContain('Never push the workspace git');   // description/body text is never banked
+  });
+});
+

@@ -268,8 +268,13 @@ export class RecallSession {
 }
 
 /** The whole step the orchestrator calls: returns the context text to queue, or null. Dark ⇒ null without touching disk or spawning. */
-export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string } = {}): Promise<string | null> {
+export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number) => void } = {}): Promise<string | null> {
   const env = opts.env ?? process.env;
   if (!recallEnabled(env) || !shouldRecallPrompt(prompt, source)) return null;
-  try { return formatRecallContext(session.choose(await recallQuery(prompt, { env, projectDir: opts.projectDir }))); } catch { return null; }
+  try {
+    const chosen = session.choose(await recallQuery(prompt, { env, projectDir: opts.projectDir }));
+    const text = formatRecallContext(chosen);
+    if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
+    return text;
+  } catch { return null; }
 }

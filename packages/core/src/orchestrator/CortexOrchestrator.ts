@@ -32,7 +32,7 @@ import { shouldAutoInjectMcp } from './mcpAutoInjectPolicy.js';
 import { sanitizeHistoryForDisplay } from './displayHistorySanitizer.js';
 import { verifyCoordinates, deterministicCoordinateScore } from './coordinateVerification.js';
 import { buildRouterSample, appendJsonlRotating } from './cortexTrainingRecord.js';
-import { join as pathJoin } from 'path';
+import { join as pathJoin, basename as pathBasename } from 'path';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { execSync } from 'node:child_process';
 import { ENV_RECON_COMMAND, resolveLiftPlanConfig, parsePlannerResponse, bankPlanText } from '../training/liftPlanner.js';
@@ -12747,7 +12747,18 @@ export class CortexOrchestrator {
   private async queueRecallContext(content: string | any[]): Promise<void> {
     try {
       this.recallSession ??= new RecallSession(recallMaxInjections(), recallMinScore());
-      const text = await recallForPrompt(flattenPromptText(content), this.hooks.sessionSource, this.recallSession, { projectDir: this.config.projectPath });
+      const text = await recallForPrompt(flattenPromptText(content), this.hooks.sessionSource, this.recallSession, {
+        projectDir: this.config.projectPath,
+        // Engagement evidence banked per session (bench doctrine: an arm that cannot show its treatment fired is a second control). NO content: names, scores, sizes.
+        onChosen: (hits, chars) => {
+          const store = this.getDecisionStore();
+          if (!store) return;
+          const mix: Record<string, number> = {}; for (const h of hits) mix[h.label] = (mix[h.label] ?? 0) + 1;
+          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: {
+            kind: 'recall', n: hits.length, chars, mix, files: hits.map((h) => pathBasename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6),
+          } }).catch(() => {});
+        },
+      });
       if (text) this.hooks.queueContext('UserPromptSubmit', text);
     } catch { /* recall never breaks a turn */ }
   }
