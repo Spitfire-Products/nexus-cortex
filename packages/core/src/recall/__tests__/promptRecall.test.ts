@@ -91,6 +91,13 @@ describe('budget + session', () => {
     expect(out.startsWith('RECALL (automatic')).toBe(true); expect(out.length).toBeLessThan(1400 + 400); expect(out).toContain('/x/0.md:1-5');
     expect(formatRecallContext([])).toBeNull();
   });
+  it('RecallSession: an ISOLATED #1 below the floor is admitted (long-prompt proof finding); a tie or a weak hit is not', () => {
+    const iso = new RecallSession(6, 0.85).choose([hit({ abs: '/a.md', score: 0.83 }), hit({ abs: '/b.md', score: 0.11 })]);
+    expect(iso.map((x) => x.abs)).toEqual(['/a.md']);
+    expect(new RecallSession(6, 0.85).choose([hit({ abs: '/a.md', score: 0.83 }), hit({ abs: '/b.md', score: 0.80 })])).toEqual([]);   // related memories tie: needs the floor
+    expect(new RecallSession(6, 0.85).choose([hit({ abs: '/a.md', score: 0.5 }), hit({ abs: '/b.md', score: 0.01 })])).toEqual([]);     // too weak even if isolated
+    expect(new RecallSession(6, 0.85).choose([hit({ abs: '/a.md', score: 0.83 })]).length).toBe(1);                                      // sole hit
+  });
   it('RecallSession: floor, per-file cooldown, total injection cap', () => {
     const s = new RecallSession(2, 0.85);
     const h = [hit({ abs: '/a.md', score: 0.95 }), hit({ abs: '/b.md', score: 0.5 })];

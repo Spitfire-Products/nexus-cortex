@@ -27,6 +27,9 @@ export const recallMaxInjections = (env: NodeJS.ProcessEnv = process.env): numbe
 const MAX_CHARS_PER_INJECTION = 1400;
 const TOP_K = 3;
 const COOLDOWN_PROMPTS = 10;
+/** An isolated #1 hit is injected below the full floor when it is at least this good AND this far ahead of the runner-up (see RecallSession.choose). */
+export const ISOLATED_MIN_SCORE = 0.65;
+export const ISOLATED_MIN_GAP = 0.4;
 
 /** Prompts that never get recall: too short, or the repeating poll/cron prompts of scheduled agents. */
 export function shouldRecallPrompt(prompt: string, source: string | null | undefined): boolean {
@@ -195,7 +198,12 @@ export class RecallSession {
   choose(hits: RecallHit[]): RecallHit[] {
     this.prompts++;
     if (this.injections >= this.max) return [];
-    const out = hits.filter((h) => h.score >= this.minScore && this.prompts - (this.seen.get(h.abs) ?? -99) > COOLDOWN_PROMPTS).slice(0, TOP_K);
+    // 12-05 proof finding: the absolute score FALLS with query length (a 150-char prompt with boilerplate scored the right memory 0.83 vs 0.98 for
+    // its short form), so a fixed floor alone silently dropped a clear #1. An ISOLATED top hit (well above a lower floor AND far ahead of #2) is
+    // admitted too; ties between several related memories still need the full floor.
+    const top = hits[0]; const second = hits[1]?.score ?? 0;
+    const isolated = !!top && top.score >= ISOLATED_MIN_SCORE && top.score - second >= ISOLATED_MIN_GAP;
+    const out = hits.filter((h, i) => (h.score >= this.minScore || (i === 0 && isolated)) && this.prompts - (this.seen.get(h.abs) ?? -99) > COOLDOWN_PROMPTS).slice(0, TOP_K);
     if (out.length) { this.injections++; for (const h of out) this.seen.set(h.abs, this.prompts); }
     return out;
   }
