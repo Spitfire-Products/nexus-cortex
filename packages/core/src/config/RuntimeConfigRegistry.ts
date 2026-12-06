@@ -185,6 +185,9 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   // Training / Decision Store
   CORTEX_RECORD_DECISIONS:        { tier: 'env' },
   CORTEX_LOOKUP_PRIOR_DECISIONS:  { tier: 'env' },
+  CORTEX_STANDING_RULES:          { tier: 'env' },
+  CORTEX_STANDING_RULES_FILE:     { tier: 'env' },
+  CORTEX_STANDING_RULES_COOLDOWN: { tier: 'env' },
   CORTEX_DECISIONS_MAX_BYTES:     { tier: 'env' },
 
   // Runtime

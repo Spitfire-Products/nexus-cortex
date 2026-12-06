@@ -1998,6 +1998,33 @@
         "kind": "value"
       }
     },
+    "CORTEX_STANDING_RULES": {
+      "defaultValue": false,
+      "rules": [],
+      "meta": {
+        "what": "2026-12-05 (dark): tool-time STANDING RULES lens — a rules file (regex→memory id→one-line rule) matched against Bash/Shell commands; one attributed reminder prepended to the matching tool result (after the decision record, cache-safe tail); advisory only. Engagement = steering_injected {kind:standing_rule}",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "flag-true"
+      }
+    },
+    "CORTEX_STANDING_RULES_COOLDOWN": {
+      "defaultValue": 25,
+      "rules": [],
+      "meta": {
+        "what": "tool calls before the same standing rule may show again in a session",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
+    "CORTEX_STANDING_RULES_FILE": {
+      "defaultValue": "(unset)",
+      "rules": [],
+      "meta": {
+        "what": "standing-rules TSV path (default <CORTEX_HOME|~>/.cortex/standing-rules.tsv)",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
     "CORTEX_STATE_DIR": {
       "defaultValue": "(unset)",
       "rules": [],

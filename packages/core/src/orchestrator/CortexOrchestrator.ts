@@ -119,6 +119,7 @@ import { mcpQuotaRefusal } from '../mcp/McpClient.js';
 import { prefixMcpToolName, parseMcpToolName } from '../mcp/mcpToolNamespacing.js';
 import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore.js';
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
+import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
 import {
   resolveConsultRung,
   resolveMentorConfig,
@@ -11125,6 +11126,8 @@ export class CortexOrchestrator {
 
   /** Honored AskForAdvice consults per session (rate-limit + rung state; persists across turns). */
   private mentorConsultCounts = new Map<string, number>();
+  /** STANDING RULES lens (CORTEX_STANDING_RULES, dark): per-orchestrator cooldown state. Constructed lazily so a dark session pays nothing. */
+  private standingRuleState: StandingRuleState | undefined;
 
   /**
    * AskForAdvice executor (MENTORSHIP_ASK_FOR_ADVICE_SPEC v1). Orchestrator-dispatched
@@ -11349,7 +11352,7 @@ export class CortexOrchestrator {
     result = maskToolResults([result])[0]!;
     this.applySliceNudge(toolUse, result); // universal post-execution hook: every path funnels through processToolTraining
     const store = this.getDecisionStore();
-    if (!store) return result;
+    if (!store) return this.applyStandingRulesLens(toolUse, result, undefined);
     // TOOL_TIMEOUT_MODE engagement evidence: a promoted-to-background tool call.
     if (result.metadata?.promotedToBackground) {
       void store.recordEvent({
@@ -11524,7 +11527,32 @@ export class CortexOrchestrator {
       }
     }
 
-    return augmented;
+    // STANDING RULES (dark): outermost, AFTER the record step above — the store persisted the raw result, never the rule text.
+    return this.applyStandingRulesLens(toolUse, augmented, store);
+  }
+
+  /**
+   * Tool-time standing-rule lens (docs/RECALL_STANDING_RULES_SPEC.md). Returns the SAME object when CORTEX_STANDING_RULES is not 'true'
+   * (bench/headless byte-identity), otherwise prepends one attributed reminder when the call matches a rule and banks engagement evidence.
+   */
+  private applyStandingRulesLens<R extends { content: string; metadata?: any }>(
+    toolUse: { id: string; name: string; input: any },
+    result: R,
+    store: DecisionStore | undefined,
+  ): R {
+    if (process.env.CORTEX_STANDING_RULES !== 'true') return result;
+    this.standingRuleState ??= new StandingRuleState(standingRulesCooldown());
+    return applyStandingRules({
+      toolUse: { name: toolUse.name, input: toolUse.input },
+      result,
+      state: this.standingRuleState,
+      onFire: (rule) => {
+        void store?.recordEvent({
+          sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name,
+          detail: { kind: 'standing_rule', ruleId: rule.id },
+        }).catch(() => {});
+      },
+    });
   }
 
   // ============================================

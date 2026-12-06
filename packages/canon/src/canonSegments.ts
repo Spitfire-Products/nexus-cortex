@@ -124,6 +124,11 @@ function newMeta(n: number, line: number, byte: number): SegmentMeta {
 }
 
 /** Streaming segment detector + index builder: feed every line in order. Port of session-split.py split(). */
+/** Collapse every redaction form (typed tag, with or without a hash, or a length-preserving `*` run) to one marker, so a legacy-tag stored line and its new `*`-run scrub compare equal. */
+function normRedaction(b: Buffer): string {
+  return b.toString('utf8').replace(/\[redacted:[A-Za-z0-9:_-]+\]/g, '\u0000').replace(/\*{8,}/g, '\u0000');
+}
+
 export class SegmentScanner {
   readonly segments: SegmentMeta[] = [newMeta(0, 0, 0)];
   private line = 0;
@@ -410,7 +415,8 @@ class PartRun {
     for (let k = 0; k < lines.length && ok; k++) {
       if (this.buf[k]!.equals(lines[k]!)) continue;
       changed++;
-      if (!this.buf[k]!.includes('[redacted:')) ok = false;
+      // legacy: the STORED copy already carries a typed tag (stored before the length-preserving scrub, 2026-12-05) — keep it
+      if (!this.buf[k]!.includes('[redacted:') && !(lines[k]!.includes('[redacted:') && normRedaction(this.buf[k]!) === normRedaction(lines[k]!))) ok = false;
     }
     if (!ok) { this.sealedMismatch(e, 'differs (not a redaction)'); return; }
     this.ps.redactionKept(`${this.label}: sealed part ${e.file} kept — the source was redacted in place (${changed} line(s)); appending after it`);

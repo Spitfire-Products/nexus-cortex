@@ -238,6 +238,22 @@ export function scrubSecrets(s: string): string {
   return scrub(s);
 }
 
+/**
+ * LENGTH-PRESERVING scrub for the stored session bytes (2026-12-05, operator: "rewrite them byte-identical to a string of *******").
+ * Every secret match becomes the SAME NUMBER OF `*` characters, so a stored line has exactly the source line's byte length (all
+ * patterns match ASCII only), offsets stay stable and "store == source" is a plain byte comparison apart from carried-unparseable
+ * wrappers. `scrubSecrets` (graph labels, scheduler logs — human-readable strings) keeps the typed `[redacted:<kind>]` tags.
+ * `CANON_SCRUB_MODE=tag` restores the old tag output for the stored bytes. Already-stored parts that hold legacy tags stay valid:
+ * the append-only realign check accepts a line whose STORED copy carries `[redacted:` (see canonSegments finishRealign).
+ */
+function scrubPreserve(s: string): string {
+  for (const [re] of SECRET_PATTERNS) s = s.replace(re, (m) => '*'.repeat(m.length));
+  return s;
+}
+/** The scrub applied to stored session/file bytes (length-preserving unless CANON_SCRUB_MODE=tag). Exported for tests. */
+export const scrubStoredBytes = (s: string): string => (process.env.CANON_SCRUB_MODE === 'tag' ? scrub(s) : scrubPreserve(s));
+const scrubBytes = scrubStoredBytes;
+
 async function canonSyncUnlocked(o: CanonSyncOptions = {}): Promise<CanonSyncResult> {
   const HOME = o.home ?? process.env.HOME ?? os.homedir();
   const DRY = o.dryRun ?? false;
@@ -358,7 +374,7 @@ async function canonSyncUnlocked(o: CanonSyncOptions = {}): Promise<CanonSyncRes
       return JSON.stringify({ type: 'canon-unparseable-line', line: s.no, raw: s.text });
     };
     const emit = (l: string) => {   // scrub one stored line; a scrub that breaks the JSON is a SCRUB BUG — carried as a marker, loudly
-      let out = scrub(l);
+      let out = scrubBytes(l);
       if (out !== l) {
         scrubbedAny = true;
         if (l.trim()) { try { JSON.parse(out); } catch {
@@ -437,8 +453,8 @@ async function canonSyncUnlocked(o: CanonSyncOptions = {}): Promise<CanonSyncRes
       try { content = fs.readFileSync(src, 'utf8'); }
       catch (e) { skipped.push(`${destRel} — read failed: ${e}`); return; }
       const probe = src.endsWith('.jsonl') ? probeJsonl(content, destRel) : { content, torn: false };
-      let out = scrub(probe.content);
-      if (out.length !== probe.content.length) scrubbedHits++;
+      let out = scrubBytes(probe.content);
+      if (out !== probe.content) scrubbedHits++;
       // POST-scrub re-probe: a scrub pattern that mangles JSON (the 2026-08-14
       // cc-vs-float incident) is a SCRUB BUG, not a writer race — flag loudly
       // and ship the parseable prefix so the store never fails verify; the

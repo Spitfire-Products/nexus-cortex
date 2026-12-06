@@ -225,6 +225,38 @@ describe('in-place redaction keeps sealed parts (append-only)', () => {
   });
 });
 
+describe('length-preserving scrub migration (2026-12-05)', () => {
+  it('parts stored with legacy [redacted:] tags stay sealed when sync switches to the * scrub: no divergence, no rewrite', async () => {
+    const { store, home, projects } = fixtureStore('legacy-tags');
+    const src = path.join(projects, '-proj', `${ID}.jsonl`);
+    const dir = path.join(store, 'native', 'claude-code', '-proj'); const base = `${ID}.jsonl`;
+    const opts = { store, home, partBytes: PART, sealBytes: SEAL };
+    const secret = 'sk-ant-' + 'A'.repeat(40);
+    const recs = Array.from({ length: 1200 }, (_, k) => JSON.stringify({ type: 'user', k, text: (k % 50 === 7 ? `key ${secret} ` : '') + 'x'.repeat(300) }) + '\n');
+    fs.mkdirSync(path.dirname(src), { recursive: true });
+    fs.writeFileSync(src, recs.join(''));
+    process.env.CANON_SCRUB_MODE = 'tag';
+    try { await canonSync(opts); } finally { delete process.env.CANON_SCRUB_MODE; }          // legacy store: typed tags
+    const before = shaMap(filesOf(dir, base));
+    expect(cat(filesOf(dir, base)).toString('utf8')).toContain('[redacted:sk]');
+    const more = Array.from({ length: 20 }, (_, k) => JSON.stringify({ type: 'user', k: 1200 + k, text: 'y'.repeat(300) + ` ${secret}` }) + '\n');
+    fs.writeFileSync(src, recs.join('') + more.join(''));
+    const logs: string[] = []; const orig = console.log; console.log = (...a: unknown[]) => { logs.push(a.join(' ')); };
+    let r; try { r = await canonSync(opts); } finally { console.log = orig; }        // new default: * runs
+    expect(r!.diverged ?? []).toEqual([]);
+    const after = shaMap(filesOf(dir, base));
+    const sealed = readSegmentIndex(path.join(dir, base))!.segments.flatMap((s) => s.parts!.slice(0, -1).map((p) => p.file)).filter((f) => before.has(f));
+    expect(sealed.length).toBeGreaterThan(2);
+    for (const f of sealed) expect(after.get(f), `sealed ${f} rewritten`).toBe(before.get(f));
+    const whole = cat(filesOf(dir, base)).toString('utf8');
+    expect(whole).not.toContain(secret);
+    expect(whole.split('\n').filter(Boolean).length).toBe(1220);
+    const fresh = whole.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.k >= 1200);
+    expect(fresh.length).toBe(20);
+    expect(fresh.every((o) => o.text.includes('*'.repeat(secret.length)))).toBe(true);   // new lines: length-preserving *
+  });
+});
+
 describe('translate: canonical outputs + events are append-only too', () => {
   const { store, home, projects } = fixtureStore('translate');
   const src = path.join(projects, '-proj', `${ID}.jsonl`);

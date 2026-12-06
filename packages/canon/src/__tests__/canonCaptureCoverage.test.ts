@@ -83,8 +83,9 @@ describe('capture coverage of the projects tree + file-history', () => {
 
   it('autoresearch staged transcripts land in their own leg, platform tokens scrubbed', () => {
     const t = fs.readFileSync(native('autoresearch/job123/app/work/wt1/.cortex/sessions/s1.jsonl'), 'utf8');
-    expect(t).toContain('[redacted:narjob]');
-    expect(t).toContain('[redacted:ncx]');
+    // stored bytes are scrubbed LENGTH-PRESERVING since 2026-12-05: `narjob_`+32 = 39 chars, `ncx_`+24 = 28 chars of `*`
+    expect(t).toContain('*'.repeat(39));
+    expect(t).toContain('*'.repeat(28));
     expect(t).not.toMatch(/narjob_a{32}|ncx_B{24}/);
   });
 });

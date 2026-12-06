@@ -93,7 +93,8 @@ when nobody is asked.
 ### Saved browser sign-ins
 
 `cortex browser-secrets import` saves your session for chosen sites from Chrome, Brave, Edge, Arc or Chromium into an encrypted vault; the
-agent's browser gets one only after you approve it (`/signins` manages them). See [saved-signins.md](saved-signins.md).
+agent's browser gets one only after you approve it (`/signins` manages them); the agent then releases an approved session into its own
+browser with the **`load_session`** tool (CDP cookie injection — the cookie values never reach the model). See [saved-signins.md](saved-signins.md).
 
 ### Scheduled jobs
 
