@@ -30,6 +30,49 @@ export function installedOptionalPackages(): OptionalKind[] {
   }
 }
 
+/** Installed global version of each optional package (best-effort; an npm failure reads as "none"). */
+export function installedOptionalVersions(): Partial<Record<OptionalKind, string>> {
+  const r = spawnSync('npm', ['ls', '-g', '--depth=0', '--json'], { encoding: 'utf8', shell: isWin });
+  const out: Partial<Record<OptionalKind, string>> = {};
+  try {
+    const deps = (JSON.parse(r.stdout || '{}') as { dependencies?: Record<string, { version?: string }> }).dependencies ?? {};
+    for (const k of OPTIONAL_KINDS) { const v = deps[OPTIONAL_PACKAGES[k]]?.version; if (v) out[k] = v; }
+  } catch { /* none */ }
+  return out;
+}
+
+/** The registry's `latest` for a package, or null (offline / not published). */
+export function latestPublished(name: string): string | null {
+  const r = spawnSync('npm', ['view', name, 'version'], { encoding: 'utf8', shell: isWin, timeout: 30000 });
+  const v = (r.stdout || '').trim();
+  return r.status === 0 && /^\d+\.\d+\.\d+/.test(v) ? v : null;
+}
+
+/** Compare two dotted versions numerically (pre-release/build suffixes ignored): >0 when a is newer than b. */
+export function cmpVersions(a: string, b: string): number {
+  const n = (v: string): number[] => v.replace(/^v/, '').split(/[-+]/)[0]!.split('.').map((x) => parseInt(x, 10) || 0);
+  const x = n(a), y = n(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d !== 0) return d; }
+  return 0;
+}
+
+/**
+ * 2026-12-06 (macbook-cortex: `cortex update` silently downgraded @nexus-cortex/desktop 0.11.7 -> 0.11.6). A package version shipped as an
+ * agent-home RELEASE outranks npm `latest` and may never be on npm at all; `npm install -g pkg@latest` then rolls it back with no warning.
+ * An installed version that is NEWER than the registry's latest is therefore KEPT (and said so); older or equal is updated as before.
+ * `latest` unknown (offline) -> update as before: the install fails visibly and leaves the previous version in place.
+ */
+export function splitOptionalUpdates(
+  kinds: OptionalKind[], installed: Partial<Record<OptionalKind, string>>, latest: (name: string) => string | null,
+): { update: OptionalKind[]; keep: { kind: OptionalKind; installed: string; latest: string }[] } {
+  const update: OptionalKind[] = []; const keep: { kind: OptionalKind; installed: string; latest: string }[] = [];
+  for (const k of kinds) {
+    const have = installed[k]; const l = have ? latest(OPTIONAL_PACKAGES[k]) : null;
+    if (have && l && cmpVersions(have, l) > 0) keep.push({ kind: k, installed: have, latest: l }); else update.push(k);
+  }
+  return { update, keep };
+}
+
 /** `npm install -g <specs…>` in one resolve, output shown to the user. */
 export function npmInstallGlobal(specs: string[]): boolean {
   const r = spawnSync('npm', ['install', '-g', ...specs], { stdio: 'inherit', shell: isWin });

@@ -8,7 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  shouldRecallPrompt, recallWeight, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
+  shouldRecallPrompt, tryWarmLock, recallWeight, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
 } from '../promptRecall.js';
 
@@ -133,5 +133,16 @@ describe('recallForPrompt (fake sgrep binary)', () => {
   it('fails open: a broken sgrep ⇒ no hits, no throw', async () => {
     const { env } = setup(); env.CORTEX_RECALL = 'true'; const bin = path.join(home, '.cortex/bin/sgrep'); write(bin, '#!/bin/sh\nexit 3\n'); fs.chmodSync(bin, 0o755);
     expect(await recallQuery('should I push the workspace git to github now', { env })).toEqual([]);
+  });
+});
+
+describe('cold-index warm lock', () => {
+  it('single-flight: one owner per corpus, released lock can be taken again, stale lock is reclaimed', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'warm-'));
+    const a = tryWarmLock(d, '/c1'); const b = tryWarmLock(d, '/c1'); const other = tryWarmLock(d, '/c2');
+    expect(a.ok).toBe(true); expect(b.ok).toBe(false); expect(other.ok).toBe(true);
+    a.release(); expect(tryWarmLock(d, '/c1').ok).toBe(true);
+    expect(tryWarmLock(d, '/c1', Date.now() + 200_000).ok).toBe(true); // stale (> 150 s) is reclaimed
+    fs.rmSync(d, { recursive: true, force: true });
   });
 });

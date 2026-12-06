@@ -13,7 +13,7 @@
  * each corpus's own top hit, so every corpus's #1 would look equal).
  */
 import { createHash } from 'crypto';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -133,11 +133,37 @@ export function parseSgrep(stdout: string, corpus: Corpus): RecallHit[] {
 }
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 
+/** Single-flight lock for the detached index build: true = this caller owns the build. A lock older than 150 s is stale (the builder is hard-capped at 120 s). */
+export function tryWarmLock(cacheDir: string, key: string, now = Date.now()): { ok: boolean; release: () => void } {
+  const lock = path.join(cacheDir, `warm-${createHash('md5').update(key).digest('hex').slice(0, 10)}.lock`);
+  const release = (): void => { try { fs.rmSync(lock, { force: true }); } catch { /* gone */ } };
+  try {
+    try { if (now - fs.statSync(lock).mtimeMs > 150_000) fs.rmSync(lock, { force: true }); } catch { /* none */ }
+    fs.closeSync(fs.openSync(lock, 'wx'));
+    return { ok: true, release };
+  } catch { return { ok: false, release }; }
+}
+
+/** A cold index build (a big memory folder: ~11 s) outlives the 6 s query cap and a killed build never publishes, so it would never finish. On a timeout, finish it detached (one builder per corpus, hard-capped at 120 s) so the NEXT prompt is warm. */
+function warmSgrep(bin: string, corpus: Corpus, cacheDir: string): void {
+  try {
+    const lock = tryWarmLock(cacheDir, corpus.dir); if (!lock.ok) return;
+    const child = spawn(bin, ['--json', '-n', '1', '--cache-dir', cacheDir, 'warm', corpus.dir], { detached: true, stdio: 'ignore' });
+    const cap = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* done */ } }, 120_000); cap.unref();
+    child.on('exit', () => { clearTimeout(cap); lock.release(); }); child.on('error', () => { clearTimeout(cap); lock.release(); });
+    child.unref();
+  } catch { /* best effort */ }
+}
+
 function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string): Promise<RecallHit[]> {
   return new Promise((resolve) => {
     try {
       execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', corpus.label === 'skill' ? '24' : '6', query, corpus.dir], { timeout: 6000, maxBuffer: 8 * 1024 * 1024 },
-        (err, stdout) => resolve(err ? [] : parseSgrep(String(stdout), corpus)));
+        (err, stdout) => {
+          if (!err) return resolve(parseSgrep(String(stdout), corpus));
+          if ((err as NodeJS.ErrnoException & { killed?: boolean }).killed) { warmSgrep(bin, corpus, cacheDir); return resolve(lexicalHits(query, corpus)); } // cold index: answer lexically now, finish the build behind
+          resolve([]);
+        });
     } catch { resolve([]); }
   });
 }

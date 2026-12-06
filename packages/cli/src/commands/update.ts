@@ -4,7 +4,7 @@
  * (the same code the startup check uses), so there's one update path, not per-bin flags.
  */
 import { getCurrentVersion, runUpdate } from '../lifecycle/updateCheck.js';
-import { OPTIONAL_KINDS, OPTIONAL_PACKAGES, installedOptionalPackages, runCortex, setupArgs } from '../lifecycle/optionalPackages.js';
+import { OPTIONAL_KINDS, OPTIONAL_PACKAGES, installedOptionalPackages, installedOptionalVersions, latestPublished, splitOptionalUpdates, runCortex, setupArgs } from '../lifecycle/optionalPackages.js';
 import { ThemeManager } from '../themes/ThemeManager.js';
 
 export async function updateCli(opts: { browser?: boolean; desktop?: boolean } = {}): Promise<void> {
@@ -14,7 +14,10 @@ export async function updateCli(opts: { browser?: boolean; desktop?: boolean } =
   const installed = installedOptionalPackages();
   const requested = OPTIONAL_KINDS.filter((k) => (k === 'browser' && opts.browser) || (k === 'desktop' && opts.desktop));
   const kinds = [...new Set([...installed, ...requested])];
-  const names = kinds.map((k) => OPTIONAL_PACKAGES[k]);
+  // A package installed from an agent-home release can be NEWER than npm's latest: never roll it back (4.141.3).
+  const { update, keep } = splitOptionalUpdates(kinds, installedOptionalVersions(), latestPublished);
+  const names = update.map((k) => OPTIONAL_PACKAGES[k]);
+  for (const k of keep) console.log(theme.colors.highlight(`Keeping ${OPTIONAL_PACKAGES[k.kind]} ${k.installed}: it is newer than npm's latest (${k.latest}) — an update would downgrade it.`));
   console.log(theme.colors.highlight(`Updating nexus-cortex (current: ${current})${names.length ? ` + ${names.join(', ')}` : ''}…`));
   console.log();
 
