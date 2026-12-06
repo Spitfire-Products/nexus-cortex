@@ -12,6 +12,7 @@
  * Scoring mirrors agent-home scripts/recall/recall.py: (semantic + 0.02·min(bm25,40)) × weight — ABSOLUTE (sgrep's `fused` is relative to
  * each corpus's own top hit, so every corpus's #1 would look equal).
  */
+import { createHash } from 'crypto';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -51,6 +52,36 @@ export function recallWeight(label: Corpus['label'], file: string): number {
 
 export const absoluteScore = (semantic: number, bm25: number): number => semantic + 0.02 * Math.min(bm25, 40);
 
+/**
+ * Copy every SKILL.md (symlinks followed) into ONE flat dir under the recall cache and index THAT. Indexing the real skill dirs failed on Linux (the
+ * static sgrep cannot dlopen its tree-sitter parsers for the .py/.js/.sh files inside skills, so it printed nothing, silently), skipped symlinked
+ * dirs, and pulled changelogs/scripts as noise. Each staged skill keeps a `.src` file with the real path; parseSgrep remaps hits to it.
+ */
+export function stageSkills(home: string): string | null {
+  const stage = path.join(home, '.cache', 'sgrep-recall', 'skills-md');
+  const found = new Map<string, string>(); const names = new Set<string>(); const hashes = new Set<string>();
+  for (const root of [path.join(home, '.claude', 'skills'), path.join(home, '.cortex', 'skills'), path.join(home, 'agent-home', 'skills')]) {
+    let entries: string[] = []; try { entries = fs.readdirSync(root).sort(); } catch { continue; }
+    for (const n of entries) {
+      try { const f = path.join(root, n, 'SKILL.md'); if (fs.statSync(f).isFile() && !names.has(n)) {
+          const h = createHash('md5').update(fs.readFileSync(f)).digest('hex'); // one per NAME and per CONTENT (cortex == nexus-cortex-harness byte for byte)
+          if (hashes.has(h)) continue; hashes.add(h); names.add(n); found.set(n, fs.realpathSync(f));
+        } } catch { /* not a skill */ }
+    }
+  }
+  if (!found.size) return null;
+  try {
+    fs.mkdirSync(stage, { recursive: true });
+    for (const [n, real] of found) {
+      const d = path.join(stage, n); const dst = path.join(d, 'SKILL.md'); const st = fs.statSync(real);
+      let fresh = false; try { const t = fs.statSync(dst); fresh = t.size === st.size && t.mtimeMs === st.mtimeMs; } catch { /* missing */ }
+      if (!fresh) { fs.mkdirSync(d, { recursive: true }); fs.copyFileSync(real, dst); fs.utimesSync(dst, st.atime, st.mtime); fs.writeFileSync(path.join(d, '.src'), real); }
+    }
+    for (const e of fs.readdirSync(stage)) if (!found.has(e)) fs.rmSync(path.join(stage, e), { recursive: true, force: true });
+    return stage;
+  } catch { return null; }
+}
+
 /** This machine's corpora, OWN harness store first: ~/.cortex/memory + <project>/.cortex/memory (1.0); the Claude Code peer's stores lower. */
 export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir?: string): Corpus[] {
   const home = env.CORTEX_HOME || env.HOME || os.homedir();
@@ -68,8 +99,7 @@ export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir
     const root = path.join(home, '.claude', 'projects');
     for (const d of fs.readdirSync(root).sort()) add('peer-memory', path.join(root, d, 'memory'), 0.6);
   } catch { /* none */ }
-  add('skill', path.join(home, '.cortex', 'skills'), 0.78);
-  add('skill', path.join(home, '.claude', 'skills'), 0.78);
+  const staged = stageSkills(home); if (staged) add('skill', staged, 0.8);
   add('knowledge', path.join(home, 'agent-home', 'knowledge'), 0.72);
   return out;
 }
@@ -89,8 +119,10 @@ export function parseSgrep(stdout: string, corpus: Corpus): RecallHit[] {
   if (!Array.isArray(rows)) return [];
   const out: RecallHit[] = [];
   for (const r of rows) {
-    if (!r || typeof r.path !== 'string') continue;
-    const abs = path.isAbsolute(r.path) ? r.path : path.join(corpus.dir, r.path);
+    if (!r || typeof r.path !== 'string' || r.path.includes('.agent-home-conflict')) continue;
+    if (corpus.label === 'skill' && path.basename(r.path) !== 'SKILL.md') continue; // real skill parents also hold scripts/changelogs/personas: noise
+    let abs = path.isAbsolute(r.path) ? r.path : path.join(corpus.dir, r.path);
+    if (corpus.label === 'skill') { try { abs = fs.readFileSync(path.join(path.dirname(abs), '.src'), 'utf8').trim() || abs; } catch { /* unstaged */ } }
     const sc = r.scores ?? {};
     out.push({
       label: corpus.label, file: abs, abs, start: Number(r.start) || 0, end: Number(r.end) || 0, text: String(r.content ?? ''),
@@ -104,7 +136,7 @@ const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string): Promise<RecallHit[]> {
   return new Promise((resolve) => {
     try {
-      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', '6', query, corpus.dir], { timeout: 6000, maxBuffer: 8 * 1024 * 1024 },
+      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', corpus.label === 'skill' ? '24' : '6', query, corpus.dir], { timeout: 6000, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => resolve(err ? [] : parseSgrep(String(stdout), corpus)));
     } catch { resolve([]); }
   });

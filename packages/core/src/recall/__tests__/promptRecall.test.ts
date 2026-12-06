@@ -60,6 +60,9 @@ describe('corpora + binary', () => {
     fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); fs.symlinkSync(path.join(home, '.cortex/skills'), path.join(home, '.claude/skills'));
     const cs = discoverCorpora({ HOME: home } as NodeJS.ProcessEnv);
     expect(cs.map((c) => c.label)).toEqual(['memory', 'peer-memory', 'skill', 'knowledge']);
+    const sk = cs.find((c) => c.label === 'skill')!;   // skills are STAGED: only SKILL.md copies, with the real path in .src
+    expect(fs.readFileSync(path.join(sk.dir, 's', 'SKILL.md'), 'utf8')).toBe('z');
+    expect(fs.readFileSync(path.join(sk.dir, 's', '.src'), 'utf8')).toBe(fs.realpathSync(path.join(home, '.cortex/skills/s/SKILL.md')));
     expect(cs[0]!.weight).toBe(1); expect(cs[1]!.weight).toBe(0.6);
   });
   it('sgrepBinary finds $SGREP or ~/.cortex/bin, else null', () => {
