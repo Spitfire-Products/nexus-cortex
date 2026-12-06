@@ -120,6 +120,7 @@ import { prefixMcpToolName, parseMcpToolName } from '../mcp/mcpToolNamespacing.j
 import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore.js';
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
+import { recallForPrompt, RecallSession, recallMaxInjections, recallMinScore } from '../recall/promptRecall.js';
 import {
   resolveConsultRung,
   resolveMentorConfig,
@@ -11128,6 +11129,8 @@ export class CortexOrchestrator {
   private mentorConsultCounts = new Map<string, number>();
   /** STANDING RULES lens (CORTEX_STANDING_RULES, dark): per-orchestrator cooldown state. Constructed lazily so a dark session pays nothing. */
   private standingRuleState: StandingRuleState | undefined;
+  /** Prompt-time RECALL (CORTEX_RECALL, dark): per-orchestrator session bookkeeping (cap + per-file cooldown). Lazy: a dark session pays nothing. */
+  private recallSession: RecallSession | undefined;
 
   /**
    * AskForAdvice executor (MENTORSHIP_ASK_FOR_ADVICE_SPEC v1). Orchestrator-dispatched
@@ -12730,6 +12733,7 @@ export class CortexOrchestrator {
     if (!this.hooks.enabled()) return null;
     try {
       await this.hooks.ensureStarted();
+      if (process.env.CORTEX_RECALL === 'true') await this.queueRecallContext(content);   // built-in UserPromptSubmit source (dark)
       if (!this.hooks.has('UserPromptSubmit')) return null;
       const r = await this.hooks.fire('UserPromptSubmit', { prompt: flattenPromptText(content) });
       return r.blocked ? r.blocked.reason : null;
@@ -12737,6 +12741,15 @@ export class CortexOrchestrator {
       if (this.config.debug) console.warn(`[hooks] turn-start hooks failed: ${e?.message ?? e}`);
       return null;
     }
+  }
+
+  /** Prompt-time recall (docs/RECALL_STANDING_RULES_SPEC.md §3): queue the ranked memory hits as hook context for THIS turn. Fails open. */
+  private async queueRecallContext(content: string | any[]): Promise<void> {
+    try {
+      this.recallSession ??= new RecallSession(recallMaxInjections(), recallMinScore());
+      const text = await recallForPrompt(flattenPromptText(content), this.hooks.sessionSource, this.recallSession, { projectDir: this.config.projectPath });
+      if (text) this.hooks.queueContext('UserPromptSubmit', text);
+    } catch { /* recall never breaks a turn */ }
   }
 
   private hookBlockedText(reason: string): string {

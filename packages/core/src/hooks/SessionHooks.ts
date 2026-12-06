@@ -72,6 +72,7 @@ export class SessionHooks {
   private sessionId = '';
   private pendingStart: SessionStartSource | null = null;
   private started = false;
+  private source: SessionStartSource | null = null;
 
   constructor(private readonly o: SessionHooksOptions) {}
 
@@ -91,6 +92,15 @@ export class SessionHooks {
 
   get currentSessionId(): string { return this.sessionId; }
   get isStarted(): boolean { return this.started; }
+  /** How the current session came to be (new | resume | schedule …) — built-in context sources (CORTEX_RECALL) skip scheduled sessions. */
+  get sessionSource(): SessionStartSource | null { return this.source; }
+
+  /** Queue context from a BUILT-IN source (not a configured hook) so it rides the same delivery as hook context: drained into the next
+   *  request, frozen per user message, capped by CORTEX_HOOKS_MAX_CONTEXT_CHARS. No-op when hooks are disabled. */
+  queueContext(event: HookEvent, text: string): void {
+    if (!text || !this.enabled()) return;
+    this.pending.push({ event, text });
+  }
   get pendingStartSource(): SessionStartSource | null { return this.pendingStart; }
 
   private log = (line: string): void => {
@@ -118,6 +128,7 @@ export class SessionHooks {
   sessionCreated(sessionId: string, source: SessionStartSource): void {
     this.sessionId = sessionId;
     this.pendingStart = source;
+    this.source = source;
     this.started = false;
     this.pending = [];
   }

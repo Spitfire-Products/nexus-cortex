@@ -1755,6 +1755,33 @@
         "kind": "value"
       }
     },
+    "CORTEX_RECALL": {
+      "defaultValue": false,
+      "rules": [],
+      "meta": {
+        "what": "2026-12-05 (dark): prompt-time RECALL — a built-in UserPromptSubmit source ranking local memory/skills/knowledge (sgrep) against the interactive prompt and queueing the top hits through SessionHooks (frozen per-message channel); capped per session; skips scheduled/poll prompts and sub-agents",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "flag-true"
+      }
+    },
+    "CORTEX_RECALL_MAX": {
+      "defaultValue": 6,
+      "rules": [],
+      "meta": {
+        "what": "max recall injections per session",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
+    "CORTEX_RECALL_MIN_SCORE": {
+      "defaultValue": 0.85,
+      "rules": [],
+      "meta": {
+        "what": "minimum absolute score (semantic + 0.02·min(bm25,40), × weights) for a recall hit to be injected",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
     "CORTEX_RECORD_DECISIONS": {
       "defaultValue": true,
       "rules": [],
