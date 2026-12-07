@@ -9,6 +9,9 @@
  * per-file cooldown, a character budget per injection, and a harness-specific score floor.
  *
  * DARK: CORTEX_RECALL === 'true' only; in no profile bundle. Off ⇒ nothing is read, spawned or queued. Everything fails open (never throws).
+ * 2026-12-07 (port of the agent-home recall.py fixes): big memory dirs are SHARDED (sgrep rebuilds a whole directory index when any file in it changes,
+ * ~11 s for 560 memories — recall returned nothing right after a memory write; a shard re-indexes in ~1 s), a call that outlives its budget is answered by
+ * a pure-TS lexical ranker (never a stalled prompt), machine text is stripped from the query, and retired checkpoints are never injected.
  * Scoring mirrors agent-home scripts/recall/recall.py: (semantic + 0.02·min(bm25,40)) × weight — ABSOLUTE (sgrep's `fused` is relative to
  * each corpus's own top hit, so every corpus's #1 would look equal).
  */
@@ -23,7 +26,9 @@ export interface Corpus { label: RecallHit['label']; dir: string; weight: number
 
 export const recallEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env.CORTEX_RECALL === 'true';
 const num = (v: string | undefined, d: number, min = 0): number => { const n = Number(v); return Number.isFinite(n) && n >= min ? n : d; };
-export const recallMinScore = (env: NodeJS.ProcessEnv = process.env): number => num(env.CORTEX_RECALL_MIN_SCORE, 0.85);
+/** 0.85 → 0.80 (2026-12-07): scores are lower inside the small memory shards (the bm25 part depends on corpus statistics). Measured on the labelled set: first-hit 28/37 flat from 0.60 to 0.80 but 27/37 at 0.85; 0/8 negatives at every floor (they top out at 0.51). */
+export const DEFAULT_MIN_SCORE = 0.8;
+export const recallMinScore = (env: NodeJS.ProcessEnv = process.env): number => num(env.CORTEX_RECALL_MIN_SCORE, DEFAULT_MIN_SCORE);
 export const recallMaxInjections = (env: NodeJS.ProcessEnv = process.env): number => Math.floor(num(env.CORTEX_RECALL_MAX, 6, 1));
 const MAX_CHARS_PER_INJECTION = 1400;
 const TOP_K = 3;
@@ -32,12 +37,29 @@ const COOLDOWN_PROMPTS = 10;
 export const ISOLATED_MIN_SCORE = 0.65;
 export const ISOLATED_MIN_GAP = 0.4;
 
-/** Prompts that never get recall: too short, or the repeating poll/cron prompts of scheduled agents. */
+/** How long recall waits for sgrep before answering lexically (the whole call, all corpora). */
+export const SGREP_BUDGET_MS = 2500;
+/** The per-sgrep-process cap (a killed cold build is finished detached by warmSgrep). */
+export const SGREP_TIMEOUT_MS = 6000;
+/** The lexical ranker's injection floor: it has no embeddings, so only a near-complete, head-weighted match counts. Measured on the labelled set: 1.05 still fires 1/8 negatives (1.08), 1.10 fires 0/8. */
+export const LEXICAL_MIN_SCORE = 1.1;
+const LEXICAL_MIN_COVERAGE = 0.55;
+/** A memory directory with at least this many .md files is staged into MEMORY_SHARDS shard directories (one changed file re-indexes one shard). */
+export const SHARD_MIN_FILES = 80;
+export const MEMORY_SHARDS = 16;
+const SGREP_CONCURRENCY = 8;
+
+const MACHINE_TEXT = /<system-reminder>[\s\S]*?<\/system-reminder>|<task-notification>[\s\S]*?<\/task-notification>|<local-command-[a-z]+>[\s\S]*?<\/local-command-[a-z]+>|<command-[a-z]+>[\s\S]*?<\/command-[a-z]+>/g;
+/** A background-task notice or a hook reminder is not a question (12-07: one matched an unrelated bench skill for "Release ... progress"): drop those blocks. */
+export function stripMachineText(prompt: string): string { return (prompt ?? '').replace(MACHINE_TEXT, ' ').trim(); }
+
+/** Prompts that never get recall: too short (after machine text is stripped), or the repeating poll/cron prompts of scheduled agents. */
 export function shouldRecallPrompt(prompt: string, source: string | null | undefined): boolean {
-  const p = (prompt ?? '').trim();
+  const p = stripMachineText(prompt);
   if (p.length < 20) return false;
   if (source === 'schedule') return false;
-  if (/^\[(idle cache-warm|session-monitor|desktop-feedback loop|mail poll|self-check|wake-check|resume-check)/i.test(p)) return false;
+  const poll = /^\[(idle cache-warm|session-monitor|desktop-feedback loop|mail poll|self-check|wake-check|resume-check)/i;
+  if (poll.test(p) || poll.test((prompt ?? '').trim()) || /^\[SYSTEM NOTIFICATION/.test(p)) return false;
   return true;
 }
 
@@ -89,6 +111,46 @@ export function stageSkills(home: string): string | null {
   } catch { return null; }
 }
 
+/**
+ * sgrep's index is all-or-nothing per directory: when any file changes, EVERY file is re-chunked and re-embedded (~11 s for 557 memories), so recall
+ * found nothing for the prompt that followed a memory write. Stage a big directory into MEMORY_SHARDS shard directories (hash of the file NAME; copies
+ * keep mtime; a `.srcdir` file per shard names the real directory; stale copies are removed) and index those instead: a changed file dirties ONE shard
+ * (~1 s). Same layout as agent-home recall.py (`<cache>/mem-shards/<md5(realpath)[:8]>/NN`). Any staging failure ⇒ the real directory.
+ */
+export function stageMemory(dir: string, home: string, shards: number = MEMORY_SHARDS): string[] {
+  let names: string[];
+  try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.md') && !f.includes('.agent-home-conflict')).sort(); } catch { return [dir]; }
+  if (names.length < SHARD_MIN_FILES || shards < 2) return [dir];
+  try {
+    const root = path.join(home, '.cache', 'sgrep-recall', 'mem-shards', createHash('md5').update(fs.realpathSync(dir)).digest('hex').slice(0, 8));
+    const want = new Map<number, Set<string>>(); const n = BigInt(shards);
+    for (const f of names) { const k = Number(BigInt('0x' + createHash('md5').update(f).digest('hex')) % n); (want.get(k) ?? want.set(k, new Set()).get(k)!).add(f); }
+    const out: string[] = [];
+    for (let k = 0; k < shards; k++) {
+      const sd = path.join(root, String(k).padStart(2, '0')); const fs_ = want.get(k) ?? new Set<string>();
+      if (!fs_.size && !fs.existsSync(sd)) continue;
+      fs.mkdirSync(sd, { recursive: true });
+      const marker = path.join(sd, '.srcdir'); let cur = ''; try { cur = fs.readFileSync(marker, 'utf8'); } catch { /* new shard */ }
+      if (cur !== dir) fs.writeFileSync(marker, dir);
+      for (const f of fs_) {
+        const src = path.join(dir, f); const dst = path.join(sd, f); const st = fs.statSync(src);
+        let fresh = false; try { const t = fs.statSync(dst); fresh = t.size === st.size && Math.abs(t.mtimeMs - st.mtimeMs) < 1; } catch { /* missing */ }
+        if (!fresh) { fs.copyFileSync(src, dst); fs.utimesSync(dst, st.atimeMs / 1000, st.mtimeMs / 1000); }
+      }
+      for (const e of fs.readdirSync(sd)) if (e.endsWith('.md') && !fs_.has(e)) fs.rmSync(path.join(sd, e), { force: true });
+      if (fs_.size) out.push(sd);
+    }
+    return out.length ? out : [dir];
+  } catch { return [dir]; }
+}
+
+/** A path inside a staged shard → the real memory file (anything else is returned unchanged). */
+function realMemoryPath(abs: string, cache: Map<string, string | null> = new Map()): string {
+  const d = path.dirname(abs); let src = cache.get(d);
+  if (src === undefined) { try { src = fs.readFileSync(path.join(d, '.srcdir'), 'utf8').trim() || null; } catch { src = null; } cache.set(d, src); }
+  return src ? path.join(src, path.basename(abs)) : abs;
+}
+
 /** This machine's corpora, OWN harness store first: ~/.cortex/memory + <project>/.cortex/memory (1.0); the Claude Code peer's stores lower. */
 export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir?: string): Corpus[] {
   const home = env.CORTEX_HOME || env.HOME || os.homedir();
@@ -97,6 +159,7 @@ export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir
     try {
       if (!fs.statSync(dir).isDirectory()) return;
       const real = fs.realpathSync(dir); if (seen.has(real)) return; seen.add(real);
+      if (label === 'memory' || label === 'peer-memory') { for (const d of stageMemory(dir, home)) out.push({ label, dir: d, weight }); return; }   // big stores: shards
       out.push({ label, dir, weight });
     } catch { /* absent */ }
   };
@@ -124,11 +187,12 @@ export function parseSgrep(stdout: string, corpus: Corpus): RecallHit[] {
   let rows: any[];
   try { rows = JSON.parse(stdout || '[]'); } catch { return []; }
   if (!Array.isArray(rows)) return [];
-  const out: RecallHit[] = [];
+  const out: RecallHit[] = []; const srcdirs = new Map<string, string | null>();
   for (const r of rows) {
     if (!r || typeof r.path !== 'string' || r.path.includes('.agent-home-conflict')) continue;
     if (corpus.label === 'skill' && path.basename(r.path) !== 'SKILL.md') continue; // real skill parents also hold scripts/changelogs/personas: noise
     let abs = path.isAbsolute(r.path) ? r.path : path.join(corpus.dir, r.path);
+    if (corpus.label === 'memory' || corpus.label === 'peer-memory') abs = realMemoryPath(abs, srcdirs);   // a hit in a staged shard → the real file, BEFORE the weight reads its header
     if (corpus.label === 'skill') { try { abs = fs.readFileSync(path.join(path.dirname(abs), '.src'), 'utf8').trim() || abs; } catch { /* unstaged */ } }
     const sc = r.scores ?? {};
     out.push({
@@ -162,44 +226,69 @@ function warmSgrep(bin: string, corpus: Corpus, cacheDir: string): void {
   } catch { /* best effort */ }
 }
 
-function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string): Promise<RecallHit[]> {
+function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string, timeoutMs: number = SGREP_TIMEOUT_MS): Promise<RecallHit[]> {
   return new Promise((resolve) => {
     try {
-      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', corpus.label === 'skill' ? '24' : '6', query, corpus.dir], { timeout: 6000, maxBuffer: 8 * 1024 * 1024 },
+      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', corpus.label === 'skill' ? '24' : '6', query, corpus.dir], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => {
           if (!err) return resolve(parseSgrep(String(stdout), corpus));
-          if ((err as NodeJS.ErrnoException & { killed?: boolean }).killed) { warmSgrep(bin, corpus, cacheDir); return resolve(lexicalHits(query, corpus)); } // cold index: answer lexically now, finish the build behind
+          if ((err as NodeJS.ErrnoException & { killed?: boolean }).killed) warmSgrep(bin, corpus, cacheDir);   // cold index: finish the build behind, the caller already answered lexically
           resolve([]);
         });
     } catch { resolve([]); }
   });
 }
 
-/** No sgrep: term-count scan over .md files; needs ≥ 3 distinct query terms. Cheap for the few-hundred-file stores this serves. */
-export function lexicalHits(query: string, corpus: Corpus, maxFiles = 4000): RecallHit[] {
-  const terms = [...new Set((query.toLowerCase().match(/[a-z0-9_.-]{4,}/g) ?? []))];
-  if (terms.length < 3) return [];
-  const out: RecallHit[] = []; let seen = 0;
-  const walk = (dir: string): void => {
+const STOP = new Set(('the and for are but not you all can was with this that from have what how when then than them they will would should could into onto over under about after before ' +
+  'again also been being does did done its it\'s our out own per via any may might must just only very more most some such each other which while where who whom whose your i\'ll let me to ' +
+  'of in on at is be it as by or an do if we my so no see run use get set new old').split(' '));
+
+/**
+ * Recall WITHOUT sgrep, for when the sgrep path has not answered in time (it rebuilds an index after any file in it changed — exactly when something was
+ * just learned). One pass over every corpus' .md files: rarity-weighted (idf) coverage of the query terms, terms in the head of the file (name /
+ * description / title, first 700 chars) count 1.5x, at least two matched terms, coverage ≥ 0.55. Shard copies are read through to the real file.
+ * Scores sit on the same scale as the sgrep path (so weights compose) but the CALLER applies the stricter LEXICAL_MIN_SCORE.
+ */
+export function lexicalRank(query: string, corpora: Corpus[], maxFiles = 4000): RecallHit[] {
+  const terms = [...new Set((query.toLowerCase().match(/[a-z0-9][a-z0-9_.-]{2,}/g) ?? []).filter((t) => !STOP.has(t)))];
+  if (terms.length < 2) return [];
+  interface Doc { corpus: Corpus; abs: string; hit: Set<string>; head: Set<string>; t: string }
+  const docs: Doc[] = []; const srcdirs = new Map<string, string | null>(); let seen = 0;
+  const walk = (corpus: Corpus, dir: string): void => {
     let ents: fs.Dirent[]; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of ents) {
       if (seen > maxFiles) return;
       const p = path.join(dir, e.name);
-      if (e.isDirectory()) { walk(p); continue; }
-      if (!e.name.endsWith('.md')) continue;
+      if (e.isDirectory()) { walk(corpus, p); continue; }
+      if (!e.name.endsWith('.md') || e.name.includes('.agent-home-conflict') || (corpus.label === 'skill' && e.name !== 'SKILL.md')) continue;
       seen++;
-      let t: string; try { t = fs.readFileSync(p, 'utf8').slice(0, 300_000).toLowerCase(); } catch { continue; }
-      const hit = terms.filter((x) => t.includes(x));
-      if (hit.length >= 3) {
-        const i = t.indexOf(hit[0]!); const ln = t.slice(0, i).split('\n').length;
-        out.push({ label: corpus.label, file: p, abs: p, start: ln, end: ln + 8, text: t.slice(Math.max(0, i - 80), i + 220),
-          score: round4(Math.min(1.1, 0.8 + 0.02 * hit.length) * corpus.weight * recallWeight(corpus.label, p)) });
-      }
+      let t: string; try { t = fs.readFileSync(p, 'utf8').slice(0, 120_000).toLowerCase(); } catch { continue; }
+      let abs = p;
+      if (corpus.label === 'memory' || corpus.label === 'peer-memory') abs = realMemoryPath(p, srcdirs);
+      else if (corpus.label === 'skill') { try { abs = fs.readFileSync(path.join(dir, '.src'), 'utf8').trim() || p; } catch { /* unstaged */ } }
+      const head = t.slice(0, 700);
+      docs.push({ corpus, abs, hit: new Set(terms.filter((x) => t.includes(x))), head: new Set(terms.filter((x) => head.includes(x))), t });
     }
   };
-  walk(corpus.dir);
-  return out.sort((a, b) => b.score - a.score).slice(0, 6);
+  for (const c of corpora) walk(c, c.dir);
+  if (!docs.length) return [];
+  const N = docs.length; const idf = new Map<string, number>();
+  for (const x of terms) { const df = docs.reduce((n, d) => n + (d.hit.has(x) ? 1 : 0), 0); idf.set(x, Math.log(1 + (N - df + 0.5) / (df + 0.5))); }
+  const tot = [...idf.values()].reduce((a, b) => a + b, 0) || 1;
+  const out: RecallHit[] = [];
+  for (const d of docs) {
+    if (d.hit.size < 2) continue;
+    let cov = 0; for (const x of d.hit) cov += (idf.get(x) ?? 0) * (d.head.has(x) ? 1.5 : 1);
+    cov /= tot; if (cov < LEXICAL_MIN_COVERAGE) continue;
+    const first = [...d.hit].sort((a, b) => (idf.get(b) ?? 0) - (idf.get(a) ?? 0))[0]!; const i = d.t.indexOf(first); const ln = d.t.slice(0, i).split('\n').length;
+    out.push({ label: d.corpus.label, file: d.abs, abs: d.abs, start: ln, end: ln + 8, text: d.t.slice(Math.max(0, i - 80), i + 220),
+      score: round4(Math.min(1.25, 0.6 + 0.42 * cov) * d.corpus.weight * recallWeight(d.corpus.label, d.abs)) });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 12);
 }
+
+/** One corpus, no floor: the lexical ranker over a single directory (kept for callers/tests that rank one store). */
+export function lexicalHits(query: string, corpus: Corpus, maxFiles = 4000): RecallHit[] { return lexicalRank(query, [corpus], maxFiles).slice(0, 6); }
 
 function description(abs: string): string {
   try {
@@ -231,18 +320,49 @@ export function mergeHits(parts: RecallHit[][]): RecallHit[] {
   return [...bySubject.values()].sort((a, b) => b.score - a.score);
 }
 
-export async function recallQuery(query: string, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; corpora?: Corpus[]; sgrep?: string | null } = {}): Promise<RecallHit[]> {
+export type RecallMode = 'sgrep' | 'lexical-fallback';
+export interface RecallQueryOpts { env?: NodeJS.ProcessEnv; projectDir?: string; corpora?: Corpus[]; sgrep?: string | null; budgetMs?: number; sgrepTimeoutMs?: number }
+
+/**
+ * A retired checkpoint is never injected: a memory whose header says HISTORY ONLY / SUPERSEDED, or another session's compaction file
+ * (`resume-<8 hex>-…`), even when the prompt asks for a resume (a weight is not enough there); a `session-resume-*` file only when the prompt says "resume".
+ */
+function injectable(h: RecallHit, asksResume: boolean): boolean {
+  if (h.label === 'skill' || h.label === 'knowledge') return true;
+  const b = path.basename(h.abs);
+  if (/^resume-[0-9a-f]{8}-/.test(b) || isHistoryOnly(h.abs)) return false;
+  if (b.startsWith('session-resume-')) return asksResume;
+  return true;
+}
+
+/**
+ * Rank the corpora against the query. sgrep gets `budgetMs` for the WHOLE call; if it has not answered (a cold or dirty index is rebuilding) the pure-TS
+ * lexical ranker answers instead (stricter floor, mode 'lexical-fallback'), so a recall call never holds a prompt for the length of an index rebuild.
+ * The sgrep children keep going (a killed cold build is finished detached by warmSgrep) but no further sgrep process is started once we gave up.
+ */
+export async function recallQueryDetailed(query: string, opts: RecallQueryOpts = {}): Promise<{ hits: RecallHit[]; mode: RecallMode }> {
   try {
-    const env = opts.env ?? process.env; const q = (query ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
-    if (q.length < 8) return [];
-    const corpora = opts.corpora ?? discoverCorpora(env, opts.projectDir); if (!corpora.length) return [];
+    const env = opts.env ?? process.env; const q = stripMachineText(query).replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (q.length < 8) return { hits: [], mode: 'sgrep' };
+    const corpora = opts.corpora ?? discoverCorpora(env, opts.projectDir); if (!corpora.length) return { hits: [], mode: 'sgrep' };
     const bin = opts.sgrep === undefined ? sgrepBinary(env) : opts.sgrep;
+    const asksResume = /resume/i.test(q);
+    const lexical = (): { hits: RecallHit[]; mode: RecallMode } => ({ hits: mergeHits([lexicalRank(q, corpora).filter((h) => h.score >= LEXICAL_MIN_SCORE)]).filter((h) => injectable(h, asksResume)), mode: 'lexical-fallback' });
+    if (!bin) return lexical();
     const cacheDir = path.join(env.CORTEX_HOME || env.HOME || os.homedir(), '.cache', 'sgrep-recall');
     try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { /* best effort */ }
-    const parts = await Promise.all(corpora.map((c) => (bin ? runSgrep(bin, q, c, cacheDir) : Promise.resolve(lexicalHits(q, c)))));
-    return mergeHits(parts);
-  } catch { return []; }
+    let abandoned = false; const parts: RecallHit[][] = new Array(corpora.length).fill(null).map(() => []); let next = 0;
+    const worker = async (): Promise<void> => { for (let i = next++; i < corpora.length && !abandoned; i = next++) parts[i] = await runSgrep(bin, q, corpora[i]!, cacheDir, opts.sgrepTimeoutMs); };
+    const all = Promise.all(Array.from({ length: Math.min(SGREP_CONCURRENCY, corpora.length) }, worker)).then(() => true);
+    let timer: NodeJS.Timeout | undefined;
+    const budget = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), opts.budgetMs ?? SGREP_BUDGET_MS); });
+    const answered = await Promise.race([all, budget]); if (timer) clearTimeout(timer);
+    if (!answered) { abandoned = true; return lexical(); }
+    return { hits: mergeHits(parts).filter((h) => injectable(h, asksResume)), mode: 'sgrep' };
+  } catch { return { hits: [], mode: 'sgrep' }; }
 }
+
+export async function recallQuery(query: string, opts: RecallQueryOpts = {}): Promise<RecallHit[]> { return (await recallQueryDetailed(query, opts)).hits; }
 
 export function formatRecallContext(hits: RecallHit[]): string | null {
   if (!hits.length) return null;
@@ -259,7 +379,7 @@ export function formatRecallContext(hits: RecallHit[]): string | null {
 /** Per-session bookkeeping: total injections capped, a file not repeated within COOLDOWN_PROMPTS prompts. */
 export class RecallSession {
   private prompts = 0; private injections = 0; private seen = new Map<string, number>();
-  constructor(private readonly max: number = 6, private readonly minScore: number = 0.85) {}
+  constructor(private readonly max: number = 6, private readonly minScore: number = DEFAULT_MIN_SCORE) {}
   choose(hits: RecallHit[]): RecallHit[] {
     this.prompts++;
     if (this.injections >= this.max) return [];
@@ -275,13 +395,14 @@ export class RecallSession {
 }
 
 /** The whole step the orchestrator calls: returns the context text to queue, or null. Dark ⇒ null without touching disk or spawning. */
-export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number) => void } = {}): Promise<string | null> {
+export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode) => void } = {}): Promise<string | null> {
   const env = opts.env ?? process.env;
   if (!recallEnabled(env) || !shouldRecallPrompt(prompt, source)) return null;
   try {
-    const chosen = session.choose(await recallQuery(prompt, { env, projectDir: opts.projectDir }));
+    const r = await recallQueryDetailed(stripMachineText(prompt), { env, projectDir: opts.projectDir });
+    const chosen = session.choose(r.hits);
     const text = formatRecallContext(chosen);
-    if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
+    if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
     return text;
   } catch { return null; }
 }

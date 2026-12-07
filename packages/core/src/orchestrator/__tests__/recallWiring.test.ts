@@ -57,7 +57,7 @@ describe('RECALL engagement evidence (bench doctrine: an arm must bank that its 
     await new Promise((r) => setTimeout(r, 20));
     expect(events.length).toBe(1);
     const e = events[0]; expect(e.kind).toBe('steering_injected'); expect(e.sessionId).toBe('s1');
-    expect(e.detail.kind).toBe('recall'); expect(e.detail.n).toBe(1); expect(e.detail.files).toEqual(['feedback-never-push.md']);
+    expect(e.detail.kind).toBe('recall'); expect(e.detail.source).toBe('sgrep'); expect(e.detail.n).toBe(1); expect(e.detail.files).toEqual(['feedback-never-push.md']);
     expect(typeof e.detail.chars).toBe('number'); expect(e.detail.scores.length).toBe(1);
     expect(JSON.stringify(e)).not.toContain('Never push the workspace git');   // description/body text is never banked
   });

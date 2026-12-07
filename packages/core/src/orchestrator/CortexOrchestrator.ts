@@ -12750,12 +12750,12 @@ export class CortexOrchestrator {
       const text = await recallForPrompt(flattenPromptText(content), this.hooks.sessionSource, this.recallSession, {
         projectDir: this.config.projectPath,
         // Engagement evidence banked per session (bench doctrine: an arm that cannot show its treatment fired is a second control). NO content: names, scores, sizes.
-        onChosen: (hits, chars) => {
+        onChosen: (hits, chars, mode) => {
           const store = this.getDecisionStore();
           if (!store) return;
           const mix: Record<string, number> = {}; for (const h of hits) mix[h.label] = (mix[h.label] ?? 0) + 1;
           void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: {
-            kind: 'recall', n: hits.length, chars, mix, files: hits.map((h) => pathBasename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6),
+            kind: 'recall', source: mode, n: hits.length, chars, mix, files: hits.map((h) => pathBasename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6),
           } }).catch(() => {});
         },
       });

@@ -87,6 +87,23 @@ function readPolicyRaw(): string {
   return 'auto';
 }
 
+/** Subcommands that are infrastructure, not a model conversation (canon sync, schedule, secrets, config …). A stale version must NEVER block them:
+ *  2026-12-06 the 4.141.5 release made every launchd job that shells out to `cortex` (canon-sync, schedule list) exit 75 for ~4 h on m2.
+ *  Model-driving ones (a prompt, agent, run, autoresearch, message, tmux) keep the hard stop. Same list as bin/cortex.js COMMANDER_SUBCOMMANDS minus those. */
+export const INFRA_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'models', 'mcp', 'config', 'permissions', 'context', 'tools', 'middleware', 'artifact', 'cache', 'system-messages',
+  'update', 'uninstall', 'setup', 'secrets', 'canon', 'features', 'sessions', 'server', 'browser', 'desktop', 'schedule',
+  'browser-secrets', 'hooks', 'ask',
+]);
+/** error → warn for an infrastructure invocation (first non-flag argument is the subcommand; unknown flag shapes stay strict). */
+export function policyForInvocation(policy: UpdatePolicy, argv: readonly string[] = process.argv): UpdatePolicy {
+  if (policy !== 'error') return policy;
+  const rest = argv.slice(2); let i = 0;
+  while (i < rest.length && (rest[i] === '--quiet' || rest[i] === '-q' || rest[i] === '--json')) i++;   // value-less flags only
+  const first = rest[i];
+  return first && INFRA_SUBCOMMANDS.has(first) ? 'warn' : policy;
+}
+
 /** Resolve the effective policy: 'auto' → warn when interactive, error when programmatic. */
 export function resolvePolicy(): UpdatePolicy {
   const raw = readPolicyRaw();
@@ -176,7 +193,7 @@ export async function checkForUpdate(): Promise<void> {
     // extension dirs), version-gated so package updates propagate. Independent of update policy.
     syncBuiltinScaffold();
 
-    const policy = resolvePolicy();
+    const policy = policyForInvocation(resolvePolicy());
     if (policy === 'off') return;
 
     const current = getCurrentVersion();

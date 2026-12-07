@@ -10,6 +10,7 @@ import path from 'path';
 import {
   shouldRecallPrompt, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
+  stageMemory, stripMachineText, recallQueryDetailed, recallMinScore, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
 
 let home: string;
@@ -159,3 +160,142 @@ describe('retired (HISTORY ONLY / SUPERSEDED) memories are demoted', () => {
   });
 });
 
+
+// ───────────────────────────── 2026-12-07 port of the Python recall fixes ─────────────────────────────
+/** A memory dir big enough to be sharded: `n` small files + any extras. */
+function bigMemory(dir: string, n = 100, extra: Record<string, string> = {}) {
+  for (let i = 0; i < n; i++) write(path.join(dir, `note-${String(i).padStart(3, '0')}.md`), `---\nname: note-${i}\ndescription: filler number ${i}\n---\nfiller body ${i} alpha beta gamma`);
+  for (const [f, c] of Object.entries(extra)) write(path.join(dir, f), c);
+}
+const stagedFiles = (dirs: string[]) => dirs.flatMap((d) => fs.readdirSync(d).filter((f) => f.endsWith('.md')).map((f) => path.join(d, f)));
+const hangingSgrep = (h: string) => { const b = path.join(h, '.cortex/bin/sgrep'); write(b, '#!/bin/sh\nexec sleep 2\n'); fs.chmodSync(b, 0o755); return b; };
+
+describe('sharded staging of big memory directories (fix 1)', () => {
+  it('a directory under the threshold is indexed as is; at or over it the files are spread over shard dirs that keep mtime and a .srcdir', () => {
+    const small = path.join(home, 'small'); bigMemory(small, SHARD_MIN_FILES - 1);
+    expect(stageMemory(small, home)).toEqual([small]);
+    const big = path.join(home, 'big'); bigMemory(big, 100);
+    const shards = stageMemory(big, home);
+    expect(shards.length).toBeGreaterThan(1); expect(shards.length).toBeLessThanOrEqual(MEMORY_SHARDS);
+    for (const d of shards) { expect(d.startsWith(path.join(home, '.cache', 'sgrep-recall', 'mem-shards'))).toBe(true); expect(fs.readFileSync(path.join(d, '.srcdir'), 'utf8')).toBe(big); }
+    const copies = stagedFiles(shards); expect(copies.length).toBe(100);
+    const f = copies[0]!; expect(fs.statSync(f).mtimeMs).toBeCloseTo(fs.statSync(path.join(big, path.basename(f))).mtimeMs, -1);
+    expect(stagedFiles(stageMemory(big, home)).sort()).toEqual(copies.sort());   // deterministic: the same file always lands in the same shard
+  });
+  it('one changed file re-stages ONLY its shard (the point: sgrep re-indexes only a dirty shard)', async () => {
+    const big = path.join(home, 'big'); bigMemory(big, 100);
+    const before = new Map(stagedFiles(stageMemory(big, home)).map((f) => [f, fs.statSync(f).ctimeMs] as const));
+    const victim = path.join(big, 'note-042.md'); fs.appendFileSync(victim, '\nlearned something new\n'); const t = new Date(Date.now() + 10_000); fs.utimesSync(victim, t, t);
+    await new Promise((r) => setTimeout(r, 20));
+    const after = stagedFiles(stageMemory(big, home)); const changed = after.filter((f) => fs.statSync(f).ctimeMs !== before.get(f));
+    expect(changed.map((f) => path.basename(f))).toEqual(['note-042.md']);
+    expect(fs.readFileSync(changed[0]!, 'utf8')).toContain('learned something new');
+  });
+  it('removes the staged copy of a deleted memory and ignores merge-conflict artefacts', () => {
+    const big = path.join(home, 'big'); bigMemory(big, 100, { 'note-x.agent-home-conflict-1.md': 'merge junk' });
+    const first = stagedFiles(stageMemory(big, home)); expect(first.length).toBe(100); expect(first.some((f) => f.includes('conflict'))).toBe(false);
+    fs.rmSync(path.join(big, 'note-007.md')); const second = stagedFiles(stageMemory(big, home));
+    expect(second.length).toBe(99); expect(second.some((f) => f.endsWith('note-007.md'))).toBe(false);
+  });
+  it('a staging failure falls back to the real directory', () => {
+    const big = path.join(home, 'big'); bigMemory(big, 100);
+    write(path.join(home, '.cache'), 'a FILE where the cache directory should be');   // mkdir under it fails
+    expect(stageMemory(big, home)).toEqual([big]);
+  });
+  it('discoverCorpora indexes the shards instead of the directory (small stores unchanged)', () => {
+    bigMemory(path.join(home, '.cortex/memory'), 100);
+    const cs = discoverCorpora({ HOME: home } as NodeJS.ProcessEnv).filter((c) => c.label === 'memory');
+    expect(cs.length).toBeGreaterThan(1); for (const c of cs) { expect(c.dir).toContain('mem-shards'); expect(c.weight).toBe(1); }
+  });
+  it('a hit in a shard is reported with the REAL file and weighed against the REAL header (HISTORY ONLY demotion)', () => {
+    const big = path.join(home, 'big'); bigMemory(big, 100, { 'session-resume-old.md': '---\nname: old\ndescription: "checkpoint"\n---\nbody', 'feedback-live.md': '---\nname: live\n---\nbody' });
+    const shards = stageMemory(big, home); const shardOf = (n: string) => shards.find((d) => fs.existsSync(path.join(d, n)))!;
+    fs.writeFileSync(path.join(big, 'session-resume-old.md'), '---\nname: old\ndescription: "HISTORY ONLY (rolled)"\n---\nbody');   // retired AFTER staging: the staged copy is stale
+    const row = (n: string) => ({ path: n, start: 1, end: 5, content: 'x', scores: { semantic: 0.9, bm25: 20 } });
+    const old = parseSgrep(JSON.stringify([row('session-resume-old.md')]), { label: 'memory', dir: shardOf('session-resume-old.md'), weight: 1 });
+    expect(old[0]!.abs).toBe(path.join(big, 'session-resume-old.md')); expect(old[0]!.file).toBe(old[0]!.abs); expect(old[0]!.score).toBeCloseTo(1.3 * 0.45, 3);
+    const live = parseSgrep(JSON.stringify([row('feedback-live.md')]), { label: 'memory', dir: shardOf('feedback-live.md'), weight: 1 });
+    expect(live[0]!.abs).toBe(path.join(big, 'feedback-live.md')); expect(live[0]!.score).toBeCloseTo(1.3 * 1.06, 3);
+  });
+});
+
+describe('lexical fallback + never stall a prompt (fix 3)', () => {
+  const LEX_Q = 'the quarantine reindexer stalls after a memory write';
+  function lexMemory(): Corpus {
+    const dir = path.join(home, '.cortex/memory'); bigMemory(dir, 90, {
+      'feedback-quarantine-reindexer.md': '---\nname: feedback-quarantine-reindexer\ndescription: the quarantine reindexer stalls after a memory write\n---\nbody about it',
+      'project-two-terms.md': '---\nname: p\ndescription: unrelated\n---\n' + 'x '.repeat(900) + ' quarantine reindexer',
+    }); return { label: 'memory', dir, weight: 1 };
+  }
+  it('lexicalHits ranks by rarity-weighted coverage, head terms count 1.5x, needs two matched terms and a coverage floor', () => {
+    const c = lexMemory(); const hits = lexicalHits(LEX_Q, c);
+    expect(hits[0]!.abs).toBe(path.join(c.dir, 'feedback-quarantine-reindexer.md')); expect(hits[0]!.score).toBeGreaterThanOrEqual(LEXICAL_MIN_SCORE);
+    expect(hits.some((h) => h.abs.endsWith('project-two-terms.md'))).toBe(false);   // 2 terms, both outside the head: coverage below the floor
+    expect(lexicalHits('quarantine only', c)).toEqual([]);                          // one usable term
+    expect(lexicalHits('what should we do about the weather today', c)).toEqual([]);
+  });
+  it('sgrep that does not answer within the budget ⇒ the lexical ranker answers, labelled lexical-fallback, within the budget', async () => {
+    const c = lexMemory(); const bin = hangingSgrep(home);
+    const t0 = Date.now(); const r = await recallQueryDetailed(LEX_Q, { env: { HOME: home, PATH: '' } as NodeJS.ProcessEnv, sgrep: bin, budgetMs: 300, sgrepTimeoutMs: 1500 });
+    expect(Date.now() - t0).toBeLessThan(1200); expect(r.mode).toBe('lexical-fallback');
+    expect(path.basename(r.hits[0]!.abs)).toBe('feedback-quarantine-reindexer.md'); expect(r.hits[0]!.score).toBeGreaterThanOrEqual(LEXICAL_MIN_SCORE); expect(c.dir).toBeTruthy();
+  });
+  it('the fallback applies a stricter floor than the sgrep path: a loose match yields nothing', async () => {
+    lexMemory(); const bin = hangingSgrep(home);
+    const r = await recallQueryDetailed('quarantine reindexer', { env: { HOME: home, PATH: '' } as NodeJS.ProcessEnv, sgrep: bin, budgetMs: 200, sgrepTimeoutMs: 1500 });
+    expect(r.mode).toBe('lexical-fallback'); expect(r.hits.every((h) => h.score >= LEXICAL_MIN_SCORE)).toBe(true);
+    expect(LEXICAL_MIN_SCORE).toBeGreaterThan(recallMinScore());
+  });
+  it('an sgrep that answers in time is reported as mode sgrep', async () => {
+    const mem = path.join(home, '.cortex/memory'); write(path.join(mem, 'feedback-a.md'), '---\nname: a\n---\nbody');
+    const b = path.join(home, '.cortex/bin/sgrep'); write(b, `#!/bin/sh\nprintf '%s' '[{"path":"feedback-a.md","start":1,"end":2,"content":"c","scores":{"semantic":0.8,"bm25":10}}]'\n`); fs.chmodSync(b, 0o755);
+    const r = await recallQueryDetailed('a long enough query about feedback a', { env: { HOME: home, PATH: '' } as NodeJS.ProcessEnv });
+    expect(r.mode).toBe('sgrep'); expect(r.hits.length).toBe(1);
+  });
+  it('banks the answering path: onChosen receives the mode', async () => {
+    const mem = path.join(home, '.cortex/memory'); write(path.join(mem, 'feedback-a.md'), '---\nname: a\ndescription: d\n---\nbody');
+    const b = path.join(home, '.cortex/bin/sgrep'); write(b, `#!/bin/sh\nprintf '%s' '[{"path":"feedback-a.md","start":1,"end":2,"content":"c","scores":{"semantic":0.8,"bm25":10}}]'\n`); fs.chmodSync(b, 0o755);
+    let seen = ''; await recallForPrompt('a long enough query about feedback a', 'new', new RecallSession(6, 0.85), { env: { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv, onChosen: (_h, _c, mode) => { seen = String(mode); } });
+    expect(seen).toBe('sgrep');
+  });
+});
+
+describe('machine text and retired checkpoints (fix 4)', () => {
+  const NOTE = '<task-notification>\n<task-id>abc</task-id>\n<summary>Background command "Release 4.141.5 progress" completed</summary>\n</task-notification>';
+  it('stripMachineText removes task notifications, system reminders and command output', () => {
+    expect(stripMachineText(`${NOTE}\n<system-reminder>hook says hi</system-reminder>\n<local-command-stdout>ok</local-command-stdout> real question here`)).toBe('real question here');
+  });
+  it('a prompt that is only machine text is skipped; machine text plus a real question is recalled on the question alone', () => {
+    expect(shouldRecallPrompt(NOTE, 'new')).toBe(false);
+    expect(shouldRecallPrompt(`${NOTE}\n<system-reminder>${'x'.repeat(80)}</system-reminder>`, 'new')).toBe(false);
+    expect(shouldRecallPrompt('[SYSTEM NOTIFICATION] your background job finished with exit code 0', 'new')).toBe(false);
+    expect(shouldRecallPrompt(`${NOTE}\nhow do I run the signed-in admin work loop login`, 'new')).toBe(true);
+  });
+  it('recallForPrompt: notification-only never spawns sgrep; with a question the stripped text is the query', async () => {
+    const mem = path.join(home, '.cortex/memory'); write(path.join(mem, 'feedback-a.md'), '---\nname: a\ndescription: d\n---\nbody');
+    const mark = path.join(home, 'args'); const b = path.join(home, '.cortex/bin/sgrep');
+    write(b, `#!/bin/sh\nprintf '%s\\n' "$@" >> "${mark}"\nprintf '%s' '[]'\n`); fs.chmodSync(b, 0o755);
+    const env = { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv;
+    expect(await recallForPrompt(NOTE, 'new', new RecallSession(), { env })).toBeNull(); expect(fs.existsSync(mark)).toBe(false);
+    await recallForPrompt(`${NOTE}\nhow do I run the signed-in admin work loop login`, 'new', new RecallSession(), { env });
+    const args = fs.readFileSync(mark, 'utf8'); expect(args).toContain('how do I run the signed-in admin work loop login'); expect(args).not.toContain('task-notification');
+  });
+  it('a HISTORY ONLY / SUPERSEDED memory and another session\'s compaction file are never returned, even for a "resume" prompt; a live checkpoint is, only when asked', async () => {
+    const mem = path.join(home, '.cortex/memory'); const live = 'session-resume-2026-12-07.md';
+    write(path.join(mem, 'session-resume-2026-11-29.md'), '---\nname: o\ndescription: "HISTORY ONLY (rolled)"\n---\nb');
+    write(path.join(mem, 'project-old.md'), '---\nname: po\ndescription: "SUPERSEDED by project-new"\n---\nb');
+    write(path.join(mem, 'resume-a6a8b721-1234-4abc-9def-0123456789ab.md'), '---\nname: r\n---\nb'); write(path.join(mem, live), '---\nname: l\ndescription: CURRENT ENTRY POINT\n---\nb');
+    const rows = ['session-resume-2026-11-29.md', 'project-old.md', 'resume-a6a8b721-1234-4abc-9def-0123456789ab.md', live].map((p) => ({ path: p, start: 1, end: 2, content: 'c', scores: { semantic: 1.2, bm25: 20 } }));
+    const b = path.join(home, '.cortex/bin/sgrep'); write(b, `#!/bin/sh\nprintf '%s' '${JSON.stringify(rows)}'\n`); fs.chmodSync(b, 0o755);
+    const env = { HOME: home, PATH: '' } as NodeJS.ProcessEnv;
+    const asked = (await recallQueryDetailed('please resume where we left off with the work please', { env })).hits.map((h) => path.basename(h.abs));
+    expect(asked).toEqual([live]);
+    expect((await recallQueryDetailed('what is the plan for the rollout of the new feature', { env })).hits).toEqual([]);
+  });
+});
+
+describe('score floor default', () => {
+  it('CORTEX_RECALL_MIN_SCORE default is the measured floor', () => {
+    expect(recallMinScore({} as NodeJS.ProcessEnv)).toBe(0.8); expect(recallMinScore({ CORTEX_RECALL_MIN_SCORE: '0.9' } as NodeJS.ProcessEnv)).toBe(0.9);
+  });
+});
