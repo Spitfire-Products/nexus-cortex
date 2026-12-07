@@ -3,10 +3,11 @@
  * `<CORTEX_HOME|~>/.cortex/bin` — the directory the Bash tool prepends to its PATH (executors/utils/killGuard.ts harnessBinDir) and
  * the orient scaffold advertises ("-- search: prefer rg … | sgrep …"). Nothing ships INSIDE the npm package: each tool is a pinned
  * release asset downloaded at first run (or `cortex tools install`), verified against a pinned sha256, extracted with the host's
- * `tar`. Sources: sgrep from the in-house release store github.com/Spitfire-Products/cortex-tools (public; Linux AND macOS arm64
- * builds of context-dot-dev/sgrep at one pinned commit — upstream's own macOS tarball is cut from the v0.3.0 tag and lacks the flags
- * the orient line relies on), ripgrep from BurntSushi/ripgrep releases. An asset is identified by its sha256, not its version string:
- * a changed pin re-installs even when the version is unchanged.
+ * `tar`. Sources: sgrep from the in-house release store github.com/Spitfire-Products/cortex-tools (public; Linux x64 AND macOS
+ * arm64/x64 builds of our fork Spitfire-Products/sgrep, branch `spitfire-build` @ b3416b54d21e = upstream main + incremental
+ * re-indexing (upstream PR context-dot-dev/sgrep#28); the Linux musl build uses mimalloc as its allocator — upstream's own macOS
+ * tarball is cut from the v0.3.0 tag and lacks the flags the orient line relies on), ripgrep from BurntSushi/ripgrep releases. An asset is identified by its sha256 AND the manifest version string (the
+ * binary's own `--version` is never compared — the inc1 build still prints 0.3.0): a changed pin re-installs either way.
  *
  * Policy (canonical setting CORTEX_TOOLS_AUTO_INSTALL): auto (default — install missing/outdated tools on startup, TTL-gated, best-effort,
  * never blocks the CLI on a network failure) | off (never download; `cortex tools install` still works explicitly). Bench containers run
@@ -28,22 +29,24 @@ export type ToolsPolicy = 'auto' | 'off';
 export interface InstallResult { tool: string; status: 'installed' | 'up-to-date' | 'unsupported' | 'failed'; version?: string; error?: string }
 export interface StatusRow { tool: string; pinned: string; installed: string | null; path: string; supported: boolean }
 
-const CT = 'https://github.com/Spitfire-Products/cortex-tools/releases/download/sgrep-0.3.0';
+const CT = 'https://github.com/Spitfire-Products/cortex-tools/releases/download/sgrep-0.3.0-inc1';
 const RG = 'https://github.com/BurntSushi/ripgrep/releases/download/15.2.0';
 const rg = (triple: string, ext = 'tar.gz') => `${RG}/ripgrep-15.2.0-${triple}.${ext}`;
 
 /** Pinned versions + per-platform assets. Bump here (and the LEDGER line in .env) to roll a tool forward. */
 export const TOOLS_MANIFEST: ToolManifest = {
   sgrep: {
-    version: '0.3.0',
+    // Manifest version is '0.3.0-inc1' although the binary still prints `sgrep 0.3.0`: nothing compares the two (installOne compares
+    // state.version AND state.sha256 with the pin), and the distinct string makes `cortex tools status` show the old install as outdated.
+    version: '0.3.0-inc1',
     assets: {
-      // static musl build runs on every x86_64 Linux (glibc and Alpine alike)
-      'linux-x64': { url: `${CT}/sgrep-0.3.0-x86_64-linux-musl`, sha256: '07c4d2f90bdd600811070c1d7b9a77e9c1ffeccaff51e7a60d98d943e05215e8', kind: 'bin' },
-      // built by cortex-tools' macOS job from the SAME pinned commit: upstream's own macOS tarball is the v0.3.0 TAG, which predates
-      // --explain/--stdin/--rg-json (both report 0.3.0 — the sha pin below is what tells them apart)
-      'darwin-arm64': { url: `${CT}/sgrep-0.3.0-aarch64-darwin`, sha256: '4605e996e88d8455244dfc767ab0f58494a0dcf0a403902aec36927cc16bc975', kind: 'bin' },
+      // static musl build (mimalloc allocator) runs on every x86_64 Linux (glibc and Alpine alike)
+      'linux-x64': { url: `${CT}/sgrep-0.3.0-inc1-x86_64-linux-musl`, sha256: '0fda49c470b31663f8c8acefe65c615580044be7ac076e8c556a50259efd4058', kind: 'bin' },
+      // built by cortex-tools' macOS job from the same fork commit: upstream's own macOS tarball is the v0.3.0 TAG, which predates
+      // --explain/--stdin/--rg-json, and the pre-inc1 builds lack incremental re-indexing (all report 0.3.0 — the pin tells them apart)
+      'darwin-arm64': { url: `${CT}/sgrep-0.3.0-inc1-aarch64-darwin`, sha256: 'cbf43c806cdac6f6873b8a9559ff4c1f51d30162e7f93f57c45fa1173db66744', kind: 'bin' },
       // Intel macOS (minimum macOS 11.0), cross-compiled by cortex-tools' macOS job from the same pin (targets=macos-x64, 2026-11-05)
-      'darwin-x64': { url: `${CT}/sgrep-0.3.0-x86_64-darwin`, sha256: '85e837d7f3550680aabdd1259eee32cf78fe307fe4a62fb0b16c3da001348de7', kind: 'bin' },
+      'darwin-x64': { url: `${CT}/sgrep-0.3.0-inc1-x86_64-darwin`, sha256: 'e9e6a89371fc349635fadddf67068b3fbe6342b0e9fc79ccf54863f315c54398', kind: 'bin' },
     },
   },
   rg: {
