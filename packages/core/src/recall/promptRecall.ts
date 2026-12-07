@@ -41,9 +41,16 @@ export function shouldRecallPrompt(prompt: string, source: string | null | undef
   return true;
 }
 
+/** A memory whose own header says HISTORY ONLY / SUPERSEDED is a retired checkpoint: it must never outrank its successor (m2-cortex 12-06). */
+export function isHistoryOnly(file: string): boolean {
+  try { const fd = fs.openSync(file, 'r'); try { const buf = Buffer.alloc(1500); const n = fs.readSync(fd, buf, 0, 1500, 0); return /HISTORY ONLY|SUPERSEDED/.test(buf.toString('utf8', 0, n)); } finally { fs.closeSync(fd); } } catch { return false; }
+}
+
 export function recallWeight(label: Corpus['label'], file: string): number {
   const b = path.basename(file);
   if (label === 'skill' || label === 'knowledge') return 1;
+  if (isHistoryOnly(file)) return 0.45;
+  if (/^resume-[0-9a-f]{8}-/.test(b)) return 0.45;                // another session's compaction checkpoint (m2-cortex 12-07: ranked #1 for the wrong session)
   if (b.startsWith('session-resume-')) return 0.7;               // history: its lessons live in the topic memories
   if (b === 'ARCHIVE_INDEX.md' || b === 'MEMORY.md' || b === 'MEMORY.archive.md') return 0.8;
   if (/^(feedback|reference|project|stdb-|workspace-)/.test(b)) return 1.06;

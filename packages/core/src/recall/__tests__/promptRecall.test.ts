@@ -8,7 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  shouldRecallPrompt, tryWarmLock, recallWeight, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
+  shouldRecallPrompt, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
 } from '../promptRecall.js';
 
@@ -40,6 +40,7 @@ describe('scoring', () => {
   it('weights: topic memories up, history and index down', () => {
     expect(recallWeight('memory', '/m/feedback-x.md')).toBe(1.06);
     expect(recallWeight('memory', '/m/session-resume-2026-12-04.md')).toBe(0.7);
+    expect(recallWeight('memory', '/m/resume-a6a8b721-1234-4abc-9def-0123456789ab.md')).toBe(0.45);   // foreign compaction checkpoint
     expect(recallWeight('memory', '/m/MEMORY.md')).toBe(0.8);
     expect(recallWeight('skill', '/s/SKILL.md')).toBe(1);
   });
@@ -146,3 +147,15 @@ describe('cold-index warm lock', () => {
     fs.rmSync(d, { recursive: true, force: true });
   });
 });
+
+describe('retired (HISTORY ONLY / SUPERSEDED) memories are demoted', () => {
+  it('a memory whose header says HISTORY ONLY weighs 0.45 and never outranks the live successor', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hist-'));
+    const old = path.join(d, 'session-resume-2026-11-29.md'); const live = path.join(d, 'session-resume-2026-12-06.md');
+    fs.writeFileSync(old, '---\nname: x\ndescription: "HISTORY ONLY (rolled to the next file) — old checkpoint"\n---\nbody'); fs.writeFileSync(live, '---\nname: y\ndescription: "CURRENT ENTRY POINT"\n---\nbody');
+    expect(isHistoryOnly(old)).toBe(true); expect(isHistoryOnly(live)).toBe(false);
+    expect(recallWeight('memory', old)).toBe(0.45); expect(recallWeight('memory', live)).toBe(0.7);
+    fs.rmSync(d, { recursive: true, force: true });
+  });
+});
+
