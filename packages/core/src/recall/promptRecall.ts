@@ -22,12 +22,12 @@ import os from 'os';
 import path from 'path';
 
 export interface RecallHit { label: 'memory' | 'peer-memory' | 'skill' | 'knowledge'; file: string; abs: string; start: number; end: number; score: number; text: string; name?: string }
-export interface Corpus { label: RecallHit['label']; dir: string; weight: number }
+export interface Corpus { label: RecallHit['label']; dir: string; weight: number; /** a staged checkpoint directory: searched only when the prompt asks for a resume */ checkpoint?: boolean }
 
 export const recallEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env.CORTEX_RECALL === 'true';
 const num = (v: string | undefined, d: number, min = 0): number => { const n = Number(v); return Number.isFinite(n) && n >= min ? n : d; };
 /** 0.85 → 0.80 (2026-12-07): scores are lower inside the small memory shards (the bm25 part depends on corpus statistics). Measured on the labelled set: first-hit 28/37 flat from 0.60 to 0.80 but 27/37 at 0.85; 0/8 negatives at every floor (they top out at 0.51). */
-export const DEFAULT_MIN_SCORE = 0.8;
+export const DEFAULT_MIN_SCORE = 0.65;   // 12-08 field: correct hits on both Macs scored 0.72–0.73 on typed questions; 0.8 dropped them
 export const recallMinScore = (env: NodeJS.ProcessEnv = process.env): number => num(env.CORTEX_RECALL_MIN_SCORE, DEFAULT_MIN_SCORE);
 export const recallMaxInjections = (env: NodeJS.ProcessEnv = process.env): number => Math.floor(num(env.CORTEX_RECALL_MAX, 6, 1));
 /** Whole injected block (intro + 3 hits). 1400 -> 2400 (2026-12-08): each hit now carries a ~350-char passage on top of its path + description (3 x ~(120 header + 300 desc + 350 passage) + the intro); 1400 held only the pointers. */
@@ -76,6 +76,10 @@ export function shouldRecallPrompt(prompt: string, source: string | null | undef
 export function isHistoryOnly(file: string): boolean {
   try { const fd = fs.openSync(file, 'r'); try { const buf = Buffer.alloc(1500); const n = fs.readSync(fd, buf, 0, 1500, 0); return /HISTORY ONLY|SUPERSEDED/.test(buf.toString('utf8', 0, n)); } finally { fs.closeSync(fd); } } catch { return false; }
 }
+
+/** A session checkpoint: this harness's `session-resume-*` or another session's compaction file `resume-<8 hex>-…`. */
+export const isCheckpointName = (b: string): boolean => b.startsWith('session-resume-') || /^resume-[0-9a-f]{8}-/.test(b);
+export const CHECKPOINT_SHARD = 'ckpt';
 
 export function recallWeight(label: Corpus['label'], file: string): number {
   const b = path.basename(file);
@@ -129,14 +133,23 @@ export function stageSkills(home: string): string | null {
 export function stageMemory(dir: string, home: string, shards: number = MEMORY_SHARDS): string[] {
   let names: string[];
   try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.md') && !f.includes('.agent-home-conflict')).sort(); } catch { return [dir]; }
-  if (names.length < SHARD_MIN_FILES || shards < 2) return [dir];
+  // Checkpoints (session-resume-*, resume-<session>-*) are huge and quote everything, so their chunks took sgrep's top-n slots and pushed the
+  // small memory that answers the question out of the result (m2-cortex 12-08: 3 of 3 top slots = its own checkpoint). They get their OWN staged
+  // directory (`ckpt`), which is only searched when the prompt asks for a resume.
+  const ckpt = names.filter(isCheckpointName);
+  const small = names.length < SHARD_MIN_FILES || shards < 2;
+  if (small && !ckpt.length) return [dir];
+  if (small) shards = 1;
+  if (ckpt.length) names = names.filter((f) => !isCheckpointName(f));
   try {
     const root = path.join(home, '.cache', 'sgrep-recall', 'mem-shards', createHash('md5').update(fs.realpathSync(dir)).digest('hex').slice(0, 8));
-    const want = new Map<number, Set<string>>(); const n = BigInt(shards);
+    const want = new Map<number, Set<string>>(); const n = BigInt(Math.max(1, shards));
     for (const f of names) { const k = Number(BigInt('0x' + createHash('md5').update(f).digest('hex')) % n); (want.get(k) ?? want.set(k, new Set()).get(k)!).add(f); }
     const out: string[] = [];
-    for (let k = 0; k < shards; k++) {
-      const sd = path.join(root, String(k).padStart(2, '0')); const fs_ = want.get(k) ?? new Set<string>();
+    if (ckpt.length || fs.existsSync(path.join(root, CHECKPOINT_SHARD))) want.set(shards, new Set(ckpt));
+    for (let k = 0; k <= shards; k++) {
+      if (k === shards && !want.has(k)) continue;
+      const sd = path.join(root, k === shards ? CHECKPOINT_SHARD : String(k).padStart(2, '0')); const fs_ = want.get(k) ?? new Set<string>();
       if (!fs_.size && !fs.existsSync(sd)) continue;
       fs.mkdirSync(sd, { recursive: true });
       const marker = path.join(sd, '.srcdir'); let cur = ''; try { cur = fs.readFileSync(marker, 'utf8'); } catch { /* new shard */ }
@@ -168,7 +181,7 @@ export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir
     try {
       if (!fs.statSync(dir).isDirectory()) return;
       const real = fs.realpathSync(dir); if (seen.has(real)) return; seen.add(real);
-      if (label === 'memory' || label === 'peer-memory') { for (const d of stageMemory(dir, home)) out.push({ label, dir: d, weight }); return; }   // big stores: shards
+      if (label === 'memory' || label === 'peer-memory') { for (const d of stageMemory(dir, home)) out.push(path.basename(d) === CHECKPOINT_SHARD ? { label, dir: d, weight, checkpoint: true } : { label, dir: d, weight }); return; }   // big stores: shards
       out.push({ label, dir, weight });
     } catch { /* absent */ }
   };
@@ -297,7 +310,7 @@ async function waitForWarm(corpora: Corpus[], cacheDir: string, maxMs: number): 
 function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string, timeoutMs: number = SGREP_TIMEOUT_MS): Promise<RecallHit[]> {
   return new Promise((resolve) => {
     try {
-      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', corpus.label === 'skill' ? '24' : '6', query, corpus.dir], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', corpus.label === 'skill' ? '24' : '10', query, corpus.dir], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => {
           if (!err) return resolve(parseSgrep(String(stdout), corpus));
           if ((err as NodeJS.ErrnoException & { killed?: boolean }).killed) warmSgrep(bin, corpus, cacheDir);   // cold index: finish the build behind, the caller already answered lexically
@@ -465,9 +478,9 @@ export async function recallQueryDetailed(query: string, opts: RecallQueryOpts =
   try {
     const env = opts.env ?? process.env; const q = stripMachineText(query).replace(/\s+/g, ' ').trim().slice(0, 500);
     if (q.length < 8) return { hits: [], mode: 'sgrep' };
-    const corpora = opts.corpora ?? discoverCorpora(env, opts.projectDir); if (!corpora.length) return { hits: [], mode: 'sgrep' };
-    const bin = opts.sgrep === undefined ? sgrepBinary(env) : opts.sgrep;
     const asksResume = /resume/i.test(q);
+    const corpora = (opts.corpora ?? discoverCorpora(env, opts.projectDir)).filter((c) => asksResume || !c.checkpoint); if (!corpora.length) return { hits: [], mode: 'sgrep' };
+    const bin = opts.sgrep === undefined ? sgrepBinary(env) : opts.sgrep;
     let wait = { warm: false, waitedMs: 0 };
     const lexical = (): RecallResult => ({ ...wait, hits: mergeHits([lexicalRank(q, corpora).filter((h) => h.score >= LEXICAL_MIN_SCORE)]).filter((h) => injectable(h, asksResume)), mode: 'lexical-fallback' });
     if (!bin) return lexical();
@@ -526,10 +539,40 @@ export const RECALL_WINDOW_PROMPTS = 40;
 /** Why the last choose() injected nothing (null when it injected). Banked as a `recall_skipped` event so "no injection" is never ambiguous. */
 export type RecallSkipReason = 'cap' | 'no-hits' | 'below-floor' | 'cooldown';
 
+const HISTORY_Q = new RegExp([
+  String.raw`\b(?:did|have|had|were|was)\s+(?:we|you|i)\s+(?:already|ever|previously|before|decided?|discuss\w*|talk\w*|agree\w*|done|built|tried|added|fixed|shipped|set|made|written|said|told|asked|mention\w*|covered|handled|addressed|looked|seen|changed|used|run|ran)\b`,
+  String.raw`\bhave\s+we\b`, String.raw`\bwhat\s+(?:did|have)\s+(?:we|you|i)\b`, String.raw`\bwhat\s+(?:was|were)\s+(?:decided|agreed|said|the\s+(?:decision|plan|reason|outcome))\b`,
+  String.raw`\b(?:why|when|where|how|who)\s+(?:did|have|had|was|were)\s+(?:we|you|i|that|this|it|they)\b[^?.]{0,60}\b(?:decide\w*|choose|chose|pick\w*|add\w*|remove\w*|build|built|start\w*|stop\w*|work\w*|change\w*|make|made|use|used|set|fix\w*|break|broke|fail\w*|happen\w*|ship\w*|write|wrote|create\w*|delete\w*|disable\w*|enable\w*)\b`,
+  String.raw`\bwho\s+decided\b`, String.raw`\bwho\s+(?:said|asked|wrote|built|added|changed|set)\b`, String.raw`\bwhen\s+did\s+we\b`, String.raw`\bwhy\s+did\s+we\b`, String.raw`\bhow\s+did\b[^?.]{0,50}\bwork\b`,
+  String.raw`\balready\s+(?:been\s+)?(?:done|addressed|built|fixed|covered|handled|tried|decided|discussed|solved|implemented|looked|investigated|answered|written|exist\w*)\b`,
+  String.raw`\b(?:previously|last\s+time|in\s+the\s+past|a\s+while\s+ago|earlier\s+(?:today|this\s+week|session)|yesterday|last\s+(?:week|night|session))\b`,
+].join('|'), 'i');
+/** The prompt reads as a question about EARLIER work or an earlier decision (same rule as agent-home recall.py `looks_like_history`). */
+export function looksLikeHistory(q: string): boolean { return HISTORY_Q.test(q ?? ''); }
+const HISTORY_FILLER = new Set('already ever previously before decided decide discussed earlier yesterday last time past while week night session work worked working about again remember recall'.split(' '));
+/** Up to `n` search terms from a prompt: stop words and history filler out, longest first. */
+export function historyTerms(q: string, n = 4): string[] {
+  const ts = [...new Set(((q ?? '').toLowerCase().match(/[a-z][a-z0-9_.-]{3,}/g) ?? []).map((t) => t.replace(/[.-]+$/, '')))].filter((t) => t.length >= 4 && !STOP.has(t) && !HISTORY_FILLER.has(t));
+  return ts.sort((a, b) => b.length - a.length || a.localeCompare(b)).slice(0, n);
+}
+/** `CORTEX_RECALL_HISTORY_POINTER` (default on while recall is on): a prior-work question gets a line telling the agent to search the session record. */
+export const historyPointerEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|false|off|no)$/i.test(String(env.CORTEX_RECALL_HISTORY_POINTER ?? '').trim());
+/** Memory only holds what somebody wrote down; the session record holds everything that was said. Operator 12-08: "what about things that you didnt write memories for?" */
+export function historyPointer(q: string): string | null {
+  if (!looksLikeHistory(q)) return null;
+  const terms = historyTerms(q); if (terms.length < 2) return null;
+  return `HISTORY (automatic): this reads as a question about earlier work or an earlier decision, and it may never have been written to memory. Before answering or re-deriving it, search the session record: SearchConversationHistory with terms like ${terms.map((t) => `"${t}"`).join(', ')} (this and earlier sessions of this project), then CanonListSessions / CanonPullSession for sessions of other agents and harnesses (find the tools with SearchTools if they are not loaded). If nothing turns up, say it is not recorded.`;
+}
+/** A history pointer is not repeated within this many prompts. */
+export const HISTORY_POINTER_COOLDOWN = 5;
+
 /** Per-session bookkeeping: at most `max` injections per RECALL_WINDOW_PROMPTS prompts, a file not repeated within COOLDOWN_PROMPTS prompts. */
 export class RecallSession {
   private prompts = 0; private injectedAt: number[] = []; private seen = new Map<string, number>();
   lastSkip: RecallSkipReason | null = null;
+  private lastPointerAt = -99; private pointerPrompts = 0;
+  /** True at most once per HISTORY_POINTER_COOLDOWN prompts (call once per prompt). */
+  pointerDue(): boolean { this.pointerPrompts++; if (this.pointerPrompts - this.lastPointerAt <= HISTORY_POINTER_COOLDOWN) return false; this.lastPointerAt = this.pointerPrompts; return true; }
   constructor(private readonly max: number = 6, private readonly minScore: number = DEFAULT_MIN_SCORE) {}
   choose(hits: RecallHit[]): RecallHit[] {
     this.prompts++; this.lastSkip = null;
@@ -550,17 +593,20 @@ export class RecallSession {
 }
 
 /** The whole step the orchestrator calls: returns the context text to queue, or null. Dark ⇒ null without touching disk or spawning. */
-export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number; warm?: boolean; waitedMs?: number }) => void } = {}): Promise<string | null> {
+export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number; topFile?: string; warm?: boolean; waitedMs?: number }) => void; onPointer?: (chars: number, terms: number) => void } = {}): Promise<string | null> {
   const env = opts.env ?? process.env;
   if (!recallEnabled(env)) return null;
-  const skipped = (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number; warm?: boolean; waitedMs?: number } = {}): null => { try { opts.onSkipped?.(reason, detail); } catch { /* observability never breaks recall */ } return null; };
+  const skipped = (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number; topFile?: string; warm?: boolean; waitedMs?: number } = {}): null => { try { opts.onSkipped?.(reason, detail); } catch { /* observability never breaks recall */ } return null; };
   if (!shouldRecallPrompt(prompt, source)) return skipped('ineligible');
   try {
-    const r = await recallQueryDetailed(stripMachineText(prompt), { env, projectDir: opts.projectDir });
+    const q = stripMachineText(prompt);
+    let pointer: string | null = null;
+    if (historyPointerEnabled(env)) { const p = historyPointer(q); if (p && session.pointerDue()) { pointer = p; try { opts.onPointer?.(p.length, historyTerms(q).length); } catch { /* observability never breaks recall */ } } }
+    const r = await recallQueryDetailed(q, { env, projectDir: opts.projectDir });
     const chosen = session.choose(r.hits);
     const text = formatRecallContext(chosen);
     if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode, { warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
-    if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score, warm: !!r.warm, waitedMs: r.waitedMs ?? 0 });
-    return text;
+    if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score, topFile: r.hits[0] ? path.basename(r.hits[0].abs) : undefined, warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }) ?? pointer;
+    return pointer ? `${text}\n${pointer}` : text;
   } catch { return skipped('error'); }
 }

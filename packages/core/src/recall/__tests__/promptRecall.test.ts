@@ -10,7 +10,7 @@ import path from 'path';
 import {
   shouldRecallPrompt, RECALL_WINDOW_PROMPTS, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
-  stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
+  stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, looksLikeHistory, historyTerms, historyPointer, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
 
 let home: string;
@@ -430,7 +430,7 @@ describe('machine text and retired checkpoints (fix 4)', () => {
 
 describe('score floor default', () => {
   it('CORTEX_RECALL_MIN_SCORE default is the measured floor', () => {
-    expect(recallMinScore({} as NodeJS.ProcessEnv)).toBe(0.8); expect(recallMinScore({ CORTEX_RECALL_MIN_SCORE: '0.9' } as NodeJS.ProcessEnv)).toBe(0.9);
+    expect(recallMinScore({} as NodeJS.ProcessEnv)).toBe(0.65); expect(recallMinScore({ CORTEX_RECALL_MIN_SCORE: '0.9' } as NodeJS.ProcessEnv)).toBe(0.9);
   });
 });
 
@@ -471,3 +471,54 @@ describe('recall cap is a rolling rate and skips are explained (operator 12-08)'
     expect(r).toBeNull(); expect(seen).toEqual(['ineligible']);
   });
 });
+
+describe('checkpoints get their own staged directory (m2-cortex 12-08: its checkpoint took every top slot)', () => {
+  it('a small directory with a checkpoint is staged: topic memories in one dir, checkpoints in `ckpt`', () => {
+    const d = path.join(home, 'smallck'); bigMemory(d, 5, { 'session-resume-2026-12-08.md': 'checkpoint body', 'resume-a6a8b721-x.md': 'other session', 'feedback-live.md': 'live' });
+    const dirs = stageMemory(d, home); const ck = dirs.find((x) => path.basename(x) === 'ckpt')!; const main = dirs.filter((x) => x !== ck);
+    expect(ck).toBeTruthy(); expect(fs.readdirSync(ck).filter((f) => f.endsWith('.md')).sort()).toEqual(['resume-a6a8b721-x.md', 'session-resume-2026-12-08.md']);
+    expect(main.length).toBe(1); expect(stagedFiles(main).some((f) => /resume-/.test(path.basename(f)))).toBe(false); expect(stagedFiles(main).length).toBe(6);
+    fs.rmSync(path.join(d, 'session-resume-2026-12-08.md')); fs.rmSync(path.join(d, 'resume-a6a8b721-x.md'));
+    expect(stagedFiles(stageMemory(d, home)).some((f) => /resume-/.test(path.basename(f)))).toBe(false);   // stale checkpoint copies are removed
+  });
+  it('a big directory keeps its checkpoints out of the shards', () => {
+    const d = path.join(home, 'bigck'); bigMemory(d, 100, { 'session-resume-2026-12-08.md': 'checkpoint body' });
+    const dirs = stageMemory(d, home); const ck = dirs.filter((x) => path.basename(x) === 'ckpt');
+    expect(ck.length).toBe(1); expect(stagedFiles(dirs.filter((x) => !ck.includes(x))).length).toBe(100);
+  });
+  it('the checkpoint directory is searched only when the prompt asks for a resume', async () => {
+    const seenDirs: string[] = []; const log = path.join(home, 'sgrep-calls.log');
+    const bin = path.join(home, 'fake-sgrep'); write(bin, `#!/bin/sh\nfor a; do last="$a"; done\necho "$last" >> ${log}\necho '[]'\n`); fs.chmodSync(bin, 0o755);
+    const corpora = [{ label: 'memory' as const, dir: path.join(home, 'm0'), weight: 1 }, { label: 'memory' as const, dir: path.join(home, 'ckpt'), weight: 1, checkpoint: true }];
+    for (const c of corpora) fs.mkdirSync(c.dir, { recursive: true });
+    await recallQueryDetailed('why is the recall cap six per session', { env: { HOME: home } as NodeJS.ProcessEnv, corpora, sgrep: bin, warmWaitMs: 0 });
+    seenDirs.push(...fs.readFileSync(log, 'utf8').trim().split('\n')); expect(seenDirs).toEqual([path.join(home, 'm0')]);
+    fs.writeFileSync(log, '');
+    await recallQueryDetailed('where did the last session resume from', { env: { HOME: home } as NodeJS.ProcessEnv, corpora, sgrep: bin, warmWaitMs: 0 });
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n').sort()).toEqual([path.join(home, 'ckpt'), path.join(home, 'm0')].sort());
+  });
+});
+
+describe('history pointer (operator 12-08: "what about things that you didnt write memories for?")', () => {
+  it('recognises prior-work questions and leaves ordinary tasks alone', () => {
+    for (const q of ['did we already decide who restarts the cortex TUI after a release?', 'why did we disable the canon verify workflow', 'what was decided about the recall floor', 'how did the canon watcher authenticate work before']) expect(looksLikeHistory(q)).toBe(true);
+    for (const q of ['fix the typo in the readme', 'run the recall tests and report the result', 'what is the capital of France']) expect(looksLikeHistory(q)).toBe(false);
+  });
+  it('names search terms and the tools; needs at least two terms', () => {
+    const p = historyPointer('did we already decide who restarts the cortex TUI after a release?')!;
+    expect(p).toContain('SearchConversationHistory'); expect(p).toContain('CanonListSessions'); expect(p).toContain('"restarts"'); expect(p).toContain('"release"');
+    expect(historyTerms('did we already decide who restarts the cortex TUI after a release?')).not.toContain('already');
+    expect(historyPointer('did we already fix it')).toBeNull();
+  });
+  it('is injected with or without memory hits, at most once per five prompts, and can be turned off', async () => {
+    const env = { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv; const s = new RecallSession(6, 5); let fired = 0;
+    const ask = () => recallForPrompt('did we already decide who restarts the cortex TUI after a release?', 'new', s, { env, onPointer: () => { fired++; } });
+    const first = await ask(); expect(first).toContain('HISTORY (automatic)'); expect(fired).toBe(1);
+    expect(await ask()).toBeNull(); expect(fired).toBe(1);
+    for (let i = 0; i < 4; i++) await ask();
+    expect(await ask()).toContain('HISTORY (automatic)'); expect(fired).toBe(2);
+    expect(await recallForPrompt('did we already decide who restarts the cortex TUI after a release?', 'new', new RecallSession(6, 5), { env: { ...env, CORTEX_RECALL_HISTORY_POINTER: 'false' } })).toBeNull();
+    expect(await recallForPrompt('[scheduled [mail poll]] [mail poll] did we already decide who restarts the cortex TUI', null, new RecallSession(6, 5), { env })).toBeNull();
+  });
+});
+

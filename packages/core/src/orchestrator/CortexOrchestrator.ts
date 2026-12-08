@@ -12888,6 +12888,11 @@ export class CortexOrchestrator {
           if (!store) return;
           void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'recall_skipped' as any, detail: { reason, ...detail } }).catch(() => {});
         },
+        onPointer: (chars, terms) => {
+          const store = this.getDecisionStore();
+          if (!store) return;
+          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: { kind: 'recall-history-pointer', chars, terms } }).catch(() => {});
+        },
       });
       if (text) this.hooks.queueContext('UserPromptSubmit', text);
     } catch { /* recall never breaks a turn */ }
