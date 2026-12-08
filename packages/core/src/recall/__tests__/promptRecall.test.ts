@@ -299,3 +299,14 @@ describe('score floor default', () => {
     expect(recallMinScore({} as NodeJS.ProcessEnv)).toBe(0.8); expect(recallMinScore({ CORTEX_RECALL_MIN_SCORE: '0.9' } as NodeJS.ProcessEnv)).toBe(0.9);
   });
 });
+
+describe('scheduled-wrapper prompts never get recall (m2-cortex 12-07)', () => {
+  it('skips a prompt that starts with the scheduler wrapper', () => {
+    expect(shouldRecallPrompt('[scheduled [mail poll]] [mail poll] CONTEXT FIRST (operator 2026-11-28): every scheduled run can be a brand-new session. read the entry-point checkpoint', null)).toBe(false);
+    expect(shouldRecallPrompt('[scheduled [self-check]] [self-check] CONTEXT FIRST: read the entry-point checkpoint and report versions', undefined)).toBe(false);
+    expect(shouldRecallPrompt('[scheduled nightly] summarise the open work for the operator please', null)).toBe(false);
+  });
+  it('still recalls for an ordinary prompt that merely mentions a schedule', () => {
+    expect(shouldRecallPrompt('how is the scheduled mail poll job configured on this machine?', null)).toBe(true);
+  });
+});

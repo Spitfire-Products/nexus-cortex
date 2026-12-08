@@ -58,7 +58,10 @@ export function shouldRecallPrompt(prompt: string, source: string | null | undef
   const p = stripMachineText(prompt);
   if (p.length < 20) return false;
   if (source === 'schedule') return false;
-  const poll = /^\[(idle cache-warm|session-monitor|desktop-feedback loop|mail poll|self-check|wake-check|resume-check)/i;
+  // The scheduler wraps its prompts as `[scheduled [mail poll]] [mail poll] …` (m2-cortex 12-07: all 6 trial injections were keyed on that
+  // boilerplate because the old pattern only matched a prompt that STARTS with the bare tag).
+  const poll = /^(\[scheduled\b[^\n]{0,80}?\]\]?\s*)?\[(idle cache-warm|session-monitor|desktop-feedback loop|mail poll|self-check|wake-check|resume-check)/i;
+  if (/^\[scheduled\b/i.test(p)) return false;
   if (poll.test(p) || poll.test((prompt ?? '').trim()) || /^\[SYSTEM NOTIFICATION/.test(p)) return false;
   return true;
 }
