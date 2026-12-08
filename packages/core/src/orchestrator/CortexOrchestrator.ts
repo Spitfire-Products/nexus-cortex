@@ -89,7 +89,7 @@ import { applyToolProfile, resolveToolProfile, resolveToolAnchor, resolveFramePr
 import { sliceReadFile, decideSliceBlock, sliceReadStep } from './sliceBlock.js';
 import type { ChunkRead } from '../training/chunkReadProgression.js';
 import { normalizeEndTurnInput, TurnEvidence, evaluateEndTurnGates, buildMissingEndTurnReminder, userHaltShortCircuit } from './endTurnGates.js';
-import { resolveCompactionResume, pickDropped, buildCompactionResumeReminder, isCompactionResumeMessage, resolveTaskText, resumeMemoryTargetTokens, coversAll, buildRollingSeedMessage, memoryIndexLine, upsertMemoryIndex, scaleEstimateToRequestView, approxCharsOf, anchoredRequestEstimate, findResumeUsageAnchor, deferUnanchoredFirstPassCompaction, resolveCompactionHandoffQA, resolveHandoffQAMaxQuestions, runHandoffQA, type HandoffQAResult } from './compactionResume.js';
+import { resolveCompactionResume, pickDropped, buildCompactionResumeReminder, isCompactionResumeMessage, resolveTaskText, resumeMemoryTargetTokens, coversAll, buildRollingSeedMessage, memoryIndexLine, upsertMemoryIndex, scaleEstimateToRequestView, approxCharsOf, anchoredRequestEstimate, findResumeUsageAnchor, hasUnpersistedCompaction, deferUnanchoredFirstPassCompaction, resolveCompactionHandoffQA, resolveHandoffQAMaxQuestions, runHandoffQA, type HandoffQAResult } from './compactionResume.js';
 import { resolveCompactionTargetTokens } from './compactionTarget.js'; // R256
 import { resolveToolResultPruneGate, pruneGateTokens, CompactionThrashTracker } from './contextPressure.js'; // R258
 import { renderResumeMemoryPrompt, buildRebuildInstructions, resolveCheckpointBand, resolveRearmBand, renderPressureNotice } from './compactionResumeTemplate.js';
@@ -669,6 +669,8 @@ export class CortexOrchestrator {
   // only, so a resumed session started with none. resumeSession banks the LAST stored assistant record that carries a real usage.inputTokens here;
   // the first compaction pass turns it into lastUsageAnchor (it needs the request-view char size, which depends on lastKnownContextWindow).
   private pendingResumeAnchor: { promptTokens: number; record: object } | null = null;
+  /** The resumed file shows a compaction with no persisted boundary (pre-4.141.15 session): its usage records under-read the reloaded history. */
+  private resumeUnpersistedCompaction = false;
   /** Resume of a session with a persisted compaction: the FULL stored transcript (boundary records excluded), kept for display only (getMessageHistory). Cleared by any live drop. */
   private resumeDisplayBase: Message[] | null = null;
   // True from resumeSession until the first compaction pass: that pass has made no model call yet, so an UNANCHORED heuristic reading there is not trusted below the hard limit.
@@ -5400,6 +5402,9 @@ export class CortexOrchestrator {
 
     // Track whether stream completed normally (vs interrupted by ESC/abort)
     let streamCompleted = false;
+    // 2026-12-08: a provider/transport failure of the first stream used to end the turn SILENTLY (no assistant record, no error line, turnNumber not
+    // advanced - the field session 2c20983c). Keep the error; only a user abort stays quiet.
+    let streamFailure: unknown = null;
 
     // Tail-repetition doom-loop guard (grok-build port, 2026-08-01) — OPT-IN,
     // default OFF. When XAI_TAIL_LOOP_GUARD=true and the provider is xAI, watch
@@ -5437,6 +5442,7 @@ export class CortexOrchestrator {
         }
       } catch (streamError) {
         // Stream was interrupted or errored - log but don't throw yet
+        streamFailure = streamError;
         if (this.config.debug) {
           console.log(`[Orchestrator] Stream interrupted:`, streamError);
         }
@@ -5460,6 +5466,9 @@ export class CortexOrchestrator {
     // Only await finalMessage if stream completed normally
     // If stream was interrupted (ESC), skip final processing to avoid hanging/errors
     if (!streamCompleted) {
+      const name = String((streamFailure as any)?.name ?? ''); const code = String((streamFailure as any)?.code ?? '');
+      const userAbort = options.abortSignal?.aborted === true || /^(AbortError|APIUserAbortError)$/.test(name) || code === 'ABORT_ERR';
+      if (streamFailure && !userAbort) throw streamFailure; // a real provider/transport error reaches the caller (the TUI prints it); an abort stays quiet
       return; // Exit generator - don't save incomplete response
     }
 
@@ -8175,6 +8184,7 @@ export class CortexOrchestrator {
     this.pendingResumeAnchor = null;
     this.firstCompactionPassAfterResume = true;
     const found = findResumeUsageAnchor(messages, postBoundaryIndex); // only a usage record measured AFTER the last persisted compaction describes this history
+    this.resumeUnpersistedCompaction = hasUnpersistedCompaction(messages, postBoundaryIndex);   // legacy session compacted in memory only: no anchor, no deferral
     if (found) this.pendingResumeAnchor = { promptTokens: found.promptTokens, record: messages[found.index] as unknown as object };
   }
 
@@ -8266,7 +8276,7 @@ export class CortexOrchestrator {
     if (firstPass) {
       let hardLimit = 0;
       try { hardLimit = this.contextBudgetManager.calculateBudget(model, budgetOverrides).availableForHistory; } catch { hardLimit = 0; }
-      if (deferUnanchoredFirstPassCompaction({ estimateSource, currentTokens, hardLimit })) {
+      if (deferUnanchoredFirstPassCompaction({ estimateSource, currentTokens, hardLimit, unpersistedCompaction: this.resumeUnpersistedCompaction })) {
         if (this.config.debug) console.log(`[Orchestrator Context] resumed session, no usage anchor: heuristic ${currentTokens} < hard limit ${hardLimit} — compaction, pressure notice and checkpoint wait for the first real model call`);
         return;
       }

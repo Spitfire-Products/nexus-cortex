@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { CortexOrchestrator } from '../CortexOrchestrator.js';
-import { findResumeUsageAnchor, deferUnanchoredFirstPassCompaction } from '../compactionResume.js';
+import { findResumeUsageAnchor, deferUnanchoredFirstPassCompaction, hasUnpersistedCompaction } from '../compactionResume.js';
 
 
 const THRESHOLD = 451_643, HARD = 602_191;
@@ -89,3 +89,24 @@ describe('ensureHistoryFitsModel on a resumed session', () => {
     expect(t.fired).toContain('PreCompact');
   });
 });
+
+describe('a stored session compacted in memory without a boundary (field 2026-12-08, session 2c20983c)', () => {
+  const a = (n: number) => ({ type: 'assistant', usage: { inputTokens: n } }); const u = { type: 'user' };
+  it('detects the drop in real prompt tokens and refuses to anchor on the later, smaller readings', () => {
+    const legacy = [u, a(120_000), u, a(430_000), u, a(170_000), u, a(339_146)];   // 430k -> 170k: messages were dropped from the live view only
+    expect(hasUnpersistedCompaction(legacy)).toBe(true);
+    expect(findResumeUsageAnchor(legacy)).toBeNull();
+    expect(hasUnpersistedCompaction(legacy, 5)).toBe(false);                        // the drop sits before a PERSISTED boundary: the later readings are valid
+    expect(findResumeUsageAnchor(legacy, 5)).toEqual({ index: 7, promptTokens: 339_146 });
+  });
+  it('ordinary growth, small sessions and mild dips are not a compaction', () => {
+    expect(hasUnpersistedCompaction([u, a(10_000), u, a(60_000), u, a(200_000), u, a(180_000)])).toBe(false);
+    expect(hasUnpersistedCompaction([u, a(40_000), u, a(9_000)])).toBe(false);     // under 50k: never compacted
+    expect(hasUnpersistedCompaction([u, { type: 'assistant' }, u, a(0)])).toBe(false);
+  });
+  it('such a resume is never deferred: the heuristic is the only reading and it is acted on', () => {
+    expect(deferUnanchoredFirstPassCompaction({ estimateSource: 'heuristic', currentTokens: 500_000, hardLimit: 602_000 })).toBe(true);
+    expect(deferUnanchoredFirstPassCompaction({ estimateSource: 'heuristic', currentTokens: 500_000, hardLimit: 602_000, unpersistedCompaction: true })).toBe(false);
+  });
+});
+

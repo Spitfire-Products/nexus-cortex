@@ -202,12 +202,38 @@ export function anchoredRequestEstimate(input: {
   return { tokens: anchorTokens + Math.max(0, Math.ceil((currentChars - anchorChars) / 4)), source: 'usage-anchored' };
 }
 
+/** A prompt this large is worth checking for a compaction drop; smaller sessions never compacted. */
+const UNPERSISTED_DROP_MIN_TOKENS = 50_000;
+/** prompt_tokens falling below this share of the previous request's = messages were dropped from the model's view between the two. */
+const UNPERSISTED_DROP_RATIO = 0.6;
+/**
+ * True when the stored usage sequence (from `minIndex`, i.e. after the last PERSISTED boundary) shows a compaction that left no boundary record:
+ * consecutive assistant records whose real prompt_tokens fall from >= 50k to under 60% of the previous one. The history loaded from such a file
+ * is larger than anything the later usage records measured, so they cannot anchor an estimate and the first pass after the resume must not be deferred.
+ */
+export function hasUnpersistedCompaction(messages: any[], minIndex = 0): boolean {
+  let prev = 0;
+  for (let i = Math.max(0, minIndex); i < (messages?.length ?? 0); i++) {
+    const m = messages[i];
+    if (m?.type !== 'assistant') continue;
+    const n = Number(m?.usage?.inputTokens ?? 0);
+    if (!(n > 0) || !Number.isFinite(n)) continue;
+    if (prev >= UNPERSISTED_DROP_MIN_TOKENS && n < prev * UNPERSISTED_DROP_RATIO) return true;
+    prev = n;
+  }
+  return false;
+}
+
 /**
  * 2026-12-08 (field: nexus-cortex 4.141.12, every /resume of a long session compacted on the first prompt at a heuristic 139%): the LAST stored
  * assistant record that carries a real usage.inputTokens > 0 (the provider's prompt_tokens of the request that produced it — the same field
  * noteRequestUsage anchors on live). Returns its index and tokens, or null when the stored session has no usage at all.
  */
 export function findResumeUsageAnchor(messages: any[], minIndex = 0): { index: number; promptTokens: number } | null {
+  // A stored session that was compacted IN MEMORY without a persisted boundary (every session written before 4.141.15) reloads ALL its messages,
+  // but its last usage record measured the much smaller compacted view. Anchoring on it under-reads the reloaded history, compaction is skipped
+  // and the whole file goes to the provider (field 2026-12-08: session 2c20983c, 1,682 records, "79%" by the anchor, request rejected, turn lost).
+  if (hasUnpersistedCompaction(messages, minIndex)) return null;
   // minIndex: the first index appended AFTER the last persisted compact_boundary (buildModelView.postBoundaryIndex) — a usage record from before
   // the cut measured the old, larger request and would over-count the compacted history.
   for (let i = (messages?.length ?? 0) - 1; i >= Math.max(0, minIndex); i--) {
@@ -225,8 +251,9 @@ export function findResumeUsageAnchor(messages: any[], minIndex = 0): { index: n
  * JSON, dropped messages replayed from the JSONL), so below the hard limit the real request is smaller still; at or above it the request could
  * overflow the window, so compaction proceeds. An unknown limit (<= 0) never defers — today's behaviour.
  */
-export function deferUnanchoredFirstPassCompaction(i: { estimateSource: 'usage-anchored' | 'heuristic'; currentTokens: number; hardLimit: number }): boolean {
+export function deferUnanchoredFirstPassCompaction(i: { estimateSource: 'usage-anchored' | 'heuristic'; currentTokens: number; hardLimit: number; unpersistedCompaction?: boolean }): boolean {
   if (i.estimateSource === 'usage-anchored') return false;
+  if (i.unpersistedCompaction) return false;   // the file holds more than the model ever saw at once: the heuristic is the only reading there is, act on it
   if (!(i.hardLimit > 0)) return false;
   return i.currentTokens < i.hardLimit;
 }
