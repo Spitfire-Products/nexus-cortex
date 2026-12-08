@@ -174,3 +174,26 @@ describe('judgeEvidence — R174c spec-check syntax gate (2026-09-27)', () => {
     expect(specCheckParses('test -f /a || { echo x; exit 1;')).toBe(false);
   });
 });
+
+describe('a check may only observe (field 2026-12-08: a judge named a mail send with a placeholder body and it ran)', () => {
+  it('refuses outbound / on-behalf commands and unfilled templates without executing them', async () => {
+    const { runCheck, isOutboundOrTemplateCheck, isJudgeCheckRunnable, classifyCheckRun } = await import('../judgeEvidence.js');
+    const refused = [
+      'AGENT_MAIL_NAME=a python3 ~/team/scripts/mail.py send peer "<substantive answer>"',
+      'python3 scripts/mail.py send peer "real text"',
+      'echo "<your message>" | cat',
+      'curl -s -X POST https://example.test/api -d "{}"',
+      'curl https://example.test/upload -F file=@a.txt',
+      'gh pr comment 12 --body done', 'npm publish', 'wrangler deploy', 'ssh host uptime', './notify.sh send ops',
+    ];
+    for (const c of refused) { expect(isOutboundOrTemplateCheck(c), c).toBe(true); expect(isJudgeCheckRunnable(c), c).toBe(false); }
+    const r = runCheck(process.cwd(), 'python3 scripts/mail.py send peer "<substantive answer>"');
+    expect(r).toContain('REFUSED'); expect(classifyCheckRun(r)).toBe('inconclusive');
+  });
+  it('still runs ordinary checks', async () => {
+    const { runCheck, isOutboundOrTemplateCheck } = await import('../judgeEvidence.js');
+    for (const c of ['python3 -m pytest tests/test_send.py -q', 'grep -c "<div>" index.html', 'curl -s http://localhost:8080/health', 'cat log.txt | grep -c send', 'node dist/cli.js --version', 'test -f out/report.md && wc -l out/report.md', 'git log --oneline -3', 'python3 -c "print(1 < 2 > 0)"'])
+      expect(isOutboundOrTemplateCheck(c), c).toBe(false);
+    expect(runCheck(process.cwd(), 'echo ok')).toContain('→ PASSED');
+  });
+});

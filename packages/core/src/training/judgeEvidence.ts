@@ -179,6 +179,21 @@ export function detectCheckCommand(cwd: string): string | null {
 }
 
 /** Run a check command bounded by the config; returns a labeled, capped result the judge can cite. */
+/** Commands that reach OUT of the box or act on someone's behalf: a judge-named check must only observe. */
+const CHECK_OUTBOUND_RE = new RegExp([
+  String.raw`(^|[\s;&|(/])(sendmail|mailx?|msmtp|mutt|ssh|scp|sftp|rsync|telnet|nc|ncat)\b`,
+  String.raw`\b[\w./~-]*mail[\w-]*\.(py|sh|js|mjs|ts|rb|pl)\b[^|;&]*\b(send|reply|forward|post)\b`,
+  String.raw`(^|[\s;&|(])(\.{0,2}/\S+|[\w~-]\S*\.(py|sh|js|mjs|ts))\s+(send|publish|deploy|post|notify|broadcast)\b`,
+  String.raw`\bcurl\b[^|;&]*(\s-X\s*(POST|PUT|PATCH|DELETE)\b|\s(-d|--data\S*|-F|--form\S*|-T|--upload-file)\b)`,
+  String.raw`\bwget\b[^|;&]*--(post|method|body)`,
+  String.raw`\bgh\s+(pr|issue|release|repo|workflow|api)\s+(create|comment|merge|close|edit|delete|run|review)\b`,
+  String.raw`\b(npm|pnpm|yarn)\s+publish\b`, String.raw`\b(wrangler|vercel|netlify|firebase|flyctl|spacetime)\s+(deploy|publish|delete)\b`,
+  String.raw`\b(docker|podman)\s+push\b`, String.raw`\bkubectl\s+(apply|delete|create|patch|scale)\b`,
+].join('|'), 'i');
+/** An unfilled template slot such as `<substantive answer>` or `<your message>`: the judge wrote a pattern, not a command. */
+const CHECK_PLACEHOLDER_RE = /<\s*(?:[A-Za-z][\w-]*\s+[\w -]{1,40}|your[\w -]{0,30}|name|path|file|message|text|answer|id|addr|address|recipient|subject|body|placeholder|todo|\.\.\.)\s*>/i;
+
+
 /**
  * R166b (2026-09-17): classify a runCheck() result as EVIDENCE. Only a check that ran to completion, exited non-zero AND printed
  * something is a failure the veto may rest on. A timeout is inconclusive (a slow legitimate check is not a defect), and a
@@ -198,6 +213,9 @@ export function classifyCheckRun(result: string): CheckClass {
 }
 
 export function runCheck(cwd: string, cmd: string, cfg: JudgeGroundingConfig = resolveJudgeGroundingConfig()): string {
+  // Every caller (spec checks, judge-named checks, the investigation loop, plan checks) goes through here, so the observe-only rule cannot be
+  // missed by one of them: the 2026-12-08 mail was sent from the evidence-veto path, which had no filter at all.
+  if (isOutboundOrTemplateCheck(cmd)) return `CHECK RUN: \`${cmd}\` → ${CHECK_REFUSED_NOTE}`;
   const t0 = Date.now();
   let out = '';
   let code = 0;
@@ -230,6 +248,24 @@ export function specCheckParses(cmd: string): boolean {
 export function isInvestigateCommandAllowed(cmd: string): boolean {
   return !INVESTIGATE_DENY_RE.test(String(cmd ?? ''));
 }
+
+/**
+ * May the harness run a CHECK line a judge named? Only when it observes: not a mutating command (INVESTIGATE_DENY_RE), not an outbound /
+ * on-behalf action (mail, post, publish, deploy, upload, remote shell) and not an unfilled template. Field 2026-12-08: an EndTurn judge named
+ * a mail-send command with the body `<substantive answer>` as its "check" and the harness executed it — a content-free mail left the box under
+ * the agent's identity. A refused check is reported as REFUSED and counts as inconclusive, never as a pass or a failure.
+ */
+export function isJudgeCheckRunnable(cmd: string): boolean {
+  const c = String(cmd ?? '');
+  return isInvestigateCommandAllowed(c) && !isOutboundOrTemplateCheck(c);
+}
+/** The part of the rule every check run enforces (runCheck): an outbound / on-behalf action or an unfilled template never executes. */
+export function isOutboundOrTemplateCheck(cmd: string): boolean {
+  const c = String(cmd ?? '');
+  return CHECK_OUTBOUND_RE.test(c) || CHECK_PLACEHOLDER_RE.test(c);
+}
+/** What runCheck returns instead of running such a command. Neither PASSED nor FAILED: classifyCheckRun reads it as inconclusive. */
+export const CHECK_REFUSED_NOTE = 'REFUSED (a check may only observe: no sends, posts, publishes, deploys or unfilled templates)';
 
 /** R170: read a bounded slice of one workspace file for the judge. `spec` = `path` or `path:START-END` (1-based, inclusive).
  *  The path must resolve INSIDE cwd (no escapes, no absolute paths outside it); binary and oversize files are refused. Pure-ish (fs only). */
