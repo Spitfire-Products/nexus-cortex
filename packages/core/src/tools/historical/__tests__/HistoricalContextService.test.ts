@@ -53,9 +53,11 @@ describe('HistoricalContextService', () => {
   describe('Search History', () => {
     it('should search history and return formatted context', async () => {
 
+      // The session ends with the in-flight turn (the question that triggered the search), which is never a result.
+      const inFlight = { id: 'msg-3', role: 'user', content: 'React', timestamp: new Date('2024-01-01T10:02:00Z').toISOString() } as CanonicalMessage;
       const result = await service.searchHistory('React', {
         sessionId,
-        recentMessages: mockMessages
+        recentMessages: [...mockMessages, inFlight]
       });
 
       expect(result.type).toBe('search');

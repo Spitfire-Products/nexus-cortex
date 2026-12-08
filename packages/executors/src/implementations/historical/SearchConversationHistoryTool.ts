@@ -8,10 +8,11 @@
 import { BaseTool, type ToolResult } from '../../base/index.js';
 import { SchemaValidator } from '../../utils/SchemaValidator.js';
 import type { ExecutorConfig } from '../../base/ToolRegistry.js';
-import type { SearchConversationHistoryInput, SearchResult } from '@nexus-cortex/types';
+import type { SearchConversationHistoryInput } from '@nexus-cortex/types';
 import {
   SearchConversationHistoryTool as CoreSearchTool,
-  JSONLHistoryStore,
+  scanSessionStore,
+  type SearchResult,
 } from '@nexus-cortex/core';
 
 /**
@@ -61,7 +62,9 @@ Use this tool to:
 - Search across all historical session data (default behavior)
 - Locate specific topics or information from past interactions
 
-By default searches ALL sessions. Use searchScope parameter to limit to current session only.`,
+By default searches ALL sessions. Use searchScope parameter to limit to current session only.
+
+Query with the plain words the decision would use (a few key terms, not a full sentence; word forms are matched: restart/restarted). Hits come back ranked by how many of your terms they hold and how rare those terms are, as role + time + record + an excerpt of the matching sentences. Your current question and this tool's own calls are never returned; user and assistant text rank above tool output.`,
       {
         type: 'object',
         properties: {
@@ -205,46 +208,13 @@ By default searches ALL sessions. Use searchScope parameter to limit to current 
         };
       }
 
-      // Get storage directory and create history store
+      // Bounded scan of the session store: stat-only listing, newest first, hard caps on files and bytes (the current session is always read).
       const storageDir = this.getStorageDir();
       const workspaceRoot = (this.config as any).workspaceRoot || storageDir;
-      const historyStore = new JSONLHistoryStore({ baseDir: storageDir });
-
-      // Determine which sessions to search
       const searchScope = params.searchScope || 'all';
-      let sessionIdsToSearch: string[] = [];
-
-      if (searchScope === 'current') {
-        // Search only current session
-        sessionIdsToSearch = [sessionId];
-      } else if (searchScope === 'all') {
-        // Search all sessions
-        const allSessions = await historyStore.listSessions();
-        sessionIdsToSearch = allSessions.map((s: any) => s.sessionId);
-      } else if (Array.isArray(searchScope)) {
-        // Search specific session IDs
-        sessionIdsToSearch = searchScope;
-      }
-
-      // Load messages from all sessions in scope
-      const allMessages: any[] = [];
-      const sessionMessageCounts: Record<string, number> = {};
-
-      for (const sid of sessionIdsToSearch) {
-        try {
-          const messages = await historyStore.loadSession(sid);
-          // Tag each message with its source session ID for cross-session search
-          const taggedMessages = messages.map(msg => ({
-            ...msg,
-            _sourceSessionId: sid
-          }));
-          allMessages.push(...taggedMessages);
-          sessionMessageCounts[sid] = messages.length;
-        } catch (error) {
-          // Skip sessions that can't be loaded
-          console.warn(`Failed to load session ${sid}: ${error}`);
-        }
-      }
+      const scan = await scanSessionStore(storageDir, sessionId, searchScope);
+      const sessionIdsToSearch = scan.sources.map((x) => x.sessionId);
+      const allMessages = { length: scan.sources.reduce((n, x) => n + x.messages.length, 0) };
 
       if (allMessages.length === 0) {
         return {
@@ -276,7 +246,7 @@ By default searches ALL sessions. Use searchScope parameter to limit to current 
         includeCompacted: params.includeCompacted,
       };
 
-      const results = await coreTool.execute(input, sessionId, allMessages);
+      const results = await coreTool.executeSources(input, sessionId, scan.sources);
 
       // Check for abort
       if (signal.aborted) {
@@ -289,7 +259,8 @@ By default searches ALL sessions. Use searchScope parameter to limit to current 
       }
 
       // Format results
-      const formattedOutput = this.formatResults(results, params.query);
+      const formattedOutput = this.formatResults(results, params.query) +
+        (scan.truncated ? `\n(Scan limit reached: searched the ${scan.filesScanned} most recent sessions; older ones were not read. Narrow with timeRange or pass explicit session ids in searchScope.)\n` : '');
 
       return {
         ...this.createSuccessResult(formattedOutput),
@@ -301,6 +272,8 @@ By default searches ALL sessions. Use searchScope parameter to limit to current 
           resultCount: results.length,
           query: params.query,
           searchScope: searchScope,
+          scanTruncated: scan.truncated,
+          bytesScanned: scan.bytesScanned,
         },
       };
     } catch (error: any) {
@@ -354,7 +327,8 @@ By default searches ALL sessions. Use searchScope parameter to limit to current 
 
       sessionResults.forEach((result) => {
         globalIndex++;
-        lines.push(`${globalIndex}. Turn ${result.turnNumber} (${result.timestamp.toLocaleString()})\n`);
+        const when = isNaN(result.timestamp.getTime()) ? 'unknown time' : result.timestamp.toISOString();
+        lines.push(`${globalIndex}. ${result.role ?? (result.isCompacted ? 'summary' : 'message')} - ${when} - record ${result.recordIndex ?? result.turnNumber - 1}${result.userTurn ? ` (turn ${result.userTurn})` : ''}\n`);
         if (resultsBySession.size === 1) {
           lines.push(` Session: ${result.sessionId}\n`);
         }

@@ -4,7 +4,8 @@
  * a graph missing from the working tree (sparse checkout) is read from the git objects with `git show HEAD:projects/<id>/graph.json`.
  */
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { listNativeStreams, type NativeStream } from './canonHistory.js';
 
@@ -35,13 +36,38 @@ export function graphIds(store: string): string[] {
   return [...ids].sort();
 }
 
+/** Blob id of every `projects/<id>/graph.json` in the HEAD tree (one git call). */
+function graphBlobIds(store: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const lt = git(store, ['ls-tree', '-r', 'HEAD', 'projects/']);
+  if (lt) for (const l of lt.split('\n')) { const m = /^\d+ blob ([0-9a-f]{40,64})\tprojects\/([^/]+)\/graph\.json$/.exec(l); if (m) out.set(m[2]!, m[1]!); }
+  return out;
+}
+
+/** Where graphs read out of git objects are kept between calls (content-addressed by blob id, so a changed graph is simply a new file). */
+export function graphBlobCacheDir(): string { return join(process.env.CANON_GRAPH_CACHE_DIR || join(homedir(), '.cache', 'nexus-canon', 'graph-blobs')); }
+
+/**
+ * A graph that is not in the working tree (sparse checkout): from the blob cache when this exact blob was read before, else `git show` once and
+ * cached. Field 12-08: 34 graphs answered from git objects on every call made `who` take 40 s on a sparse store (1.4 s with graphs on disk).
+ */
+function graphFromGit(store: string, id: string, blobs: Map<string, string>): string | null {
+  const sha = blobs.get(id);
+  const dir = graphBlobCacheDir(); const file = sha ? join(dir, `${sha}.json`) : null;
+  if (file) { try { return readFileSync(file, 'utf8'); } catch { /* not cached yet */ } }
+  const raw = git(store, ['show', `HEAD:projects/${id}/graph.json`]);
+  if (raw && file) { try { mkdirSync(dir, { recursive: true }); const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, raw); renameSync(tmp, file); } catch { /* cache is best effort */ } }
+  return raw;
+}
+
 export function loadGraphIndex(store: string): GraphIndex {
   const ix: GraphIndex = { graphs: {}, files: [], project: new Map(), edges: new Map() };
   const fidx = new Map<string, number>();
+  const blobs = graphBlobIds(store);
   for (const id of graphIds(store)) {
     let raw: string | null = null; let from: 'tree' | 'git' = 'tree';
     try { raw = readFileSync(join(store, 'projects', id, 'graph.json'), 'utf8'); } catch { /* not in the working tree */ }
-    if (raw === null) { raw = git(store, ['show', `HEAD:projects/${id}/graph.json`]); from = 'git'; }
+    if (raw === null) { raw = graphFromGit(store, id, blobs); from = 'git'; }
     if (!raw || !raw.trim()) continue;
     let g: any; try { g = JSON.parse(raw); } catch { continue; }
     ix.graphs[id] = from;
@@ -56,6 +82,8 @@ export function loadGraphIndex(store: string): GraphIndex {
       if (!ix.project.has(u)) ix.project.set(u, id);
     }
   }
+  // Drop cached blobs no graph points at any more (a regenerated graph has a new blob id).
+  try { const live = new Set([...blobs.values()].map((x) => `${x}.json`)); for (const f of readdirSync(graphBlobCacheDir())) if (f.endsWith('.json') && !live.has(f)) rmSync(join(graphBlobCacheDir(), f), { force: true }); } catch { /* no cache dir */ }
   return ix;
 }
 

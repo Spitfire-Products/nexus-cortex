@@ -11,7 +11,7 @@ import {
   shouldRecallPrompt, RECALL_WINDOW_PROMPTS, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
   kickHistoryBuild, rescoreHistory, extraDirs, isConflictFile, historyShardDirs, canonStoreDir, historyDocsDir, historyEnabled,
-  stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, looksLikeHistory, historyTerms, historyPointer, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
+  stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, focusPassage, looksLikeHistory, historyTerms, historyPointer, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
 
 let home: string;
@@ -564,7 +564,7 @@ describe('session-history corpus from the user\'s own canon store (2026-12-08)',
     const hs = (i: number, score: number) => hit({ label: 'history', abs: `/h/${i}.md`, file: `/h/${i}.md`, score });
     const ms = (i: number, score: number) => hit({ abs: `/m/${i}.md`, file: `/m/${i}.md`, score });
     const out = new RecallSession(6, 0.65).choose([hs(1, 0.9), hs(2, 0.88), hs(3, 0.87), ms(1, 0.8), ms(2, 0.7)]);
-    expect(out.map((h) => h.abs)).toEqual(['/h/1.md', '/m/1.md', '/m/2.md']);
+    expect(out.map((h) => h.abs)).toEqual(['/m/1.md', '/m/2.md', '/h/1.md']);
     expect(out.filter((h) => h.label === 'history').length).toBe(1);
     expect(new RecallSession(6, 0.65).choose([hs(1, 0.9), hs(2, 0.88)]).length).toBe(1);
   });
@@ -643,3 +643,47 @@ describe('CORTEX_RECALL_EXTRA_DIRS (generic replacement for team-layout corpora)
     for (const n of ['note.md', 'conflict-resolution.md', 'my-conflict-notes.md', 'note.conflict.md', 'a.b-conflict/note.md']) expect(isConflictFile(n)).toBe(false);
   });
 });
+
+describe('curated memory reads before session history (field 12-08)', () => {
+  it('a history hit that outscores the memory is still listed after it, and does not count for the isolated-top rule', () => {
+    const h = (o: Partial<RecallHit>): RecallHit => ({ label: 'memory', file: '/m.md', abs: '/m.md', start: 1, end: 2, text: 't', score: 0.9, ...o });
+    const out = new RecallSession(6, 0.65).choose([h({ label: 'history', abs: '/h.md', file: '/h.md', score: 0.9 }), h({ abs: '/a.md', file: '/a.md', score: 0.8369 }), h({ abs: '/b.md', file: '/b.md', score: 0.7883 })]);
+    expect(out.map((x) => x.label)).toEqual(['memory', 'memory', 'history']);
+    // a lone curated hit under the floor, far ahead of the next curated one, is still admitted although a history hit sits above it
+    const iso = new RecallSession(6, 0.85).choose([h({ label: 'history', abs: '/h.md', file: '/h.md', score: 0.9 }), h({ abs: '/a.md', file: '/a.md', score: 0.83 }), h({ abs: '/b.md', file: '/b.md', score: 0.11 })]);
+    expect(iso.map((x) => x.abs)).toEqual(['/a.md', '/h.md']);
+  });
+});
+
+describe('budget expiry keeps the corpora that answered (field 12-08: a cold corpus cost the whole call its semantic hits)', () => {
+  it('returns the fast corpus\'s sgrep hits in mode sgrep-partial while a slow corpus is still running', async () => {
+    const fast = path.join(home, 'fast'); const slow = path.join(home, 'slow'); fs.mkdirSync(fast, { recursive: true }); fs.mkdirSync(slow, { recursive: true });
+    write(path.join(fast, 'feedback-rule.md'), '---\nname: rule\ndescription: the rule\n---\nbody');
+    const row = JSON.stringify([{ path: 'feedback-rule.md', start: 1, end: 3, content: 'body', scores: { semantic: 0.7, bm25: 10 } }]);
+    const bin = path.join(home, 'split-sgrep'); write(bin, `#!/bin/sh\nfor a; do last="$a"; done\ncase "$last" in *slow*) exec sleep 3;; esac\necho '${row}'\n`); fs.chmodSync(bin, 0o755);
+    const corpora = [{ label: 'memory' as const, dir: fast, weight: 1 }, { label: 'memory' as const, dir: slow, weight: 1 }];
+    const r = await recallQueryDetailed('what is the rule about restarts after a release', { env: { HOME: home } as NodeJS.ProcessEnv, corpora, sgrep: bin, warmWaitMs: 0, budgetMs: 600 });
+    expect(r.mode).toBe('sgrep-partial'); expect(r.hits.map((h) => path.basename(h.abs))).toEqual(['feedback-rule.md']);
+  });
+  it('still falls back to the lexical ranker when nothing answered in time', async () => {
+    const slow = path.join(home, 'slow2'); fs.mkdirSync(slow, { recursive: true });
+    const bin = path.join(home, 'hang-sgrep'); write(bin, '#!/bin/sh\nexec sleep 3\n'); fs.chmodSync(bin, 0o755);
+    const r = await recallQueryDetailed('what is the rule about restarts after a release', { env: { HOME: home } as NodeJS.ProcessEnv, corpora: [{ label: 'memory' as const, dir: slow, weight: 1 }], sgrep: bin, warmWaitMs: 0, budgetMs: 400 });
+    expect(r.mode).toBe('lexical-fallback');
+  });
+});
+
+describe('the excerpt shows the sentences that answer the prompt (field 12-08)', () => {
+  it('moves the window to the best-matching sentences when the key line sits past the budget', () => {
+    const filler = 'This note starts with background that does not matter here. It goes on for a while about unrelated housekeeping and dates. More filler follows so the first window is used up entirely by text nobody asked about.';
+    const key = 'After a release the home session orders the restart of each TUI; no operator go is needed.';
+    const out = focusPassage(`${filler} ${key} Trailing remark.`, 'who orders the TUI restart after a release', 160);
+    expect(out.startsWith('…')).toBe(true); expect(out).toContain('home session orders the restart');
+  });
+  it('keeps the opening when it already matches best, when the passage fits, or when there is no query', () => {
+    expect(focusPassage('The restart is ordered by home. Other text. More text here.', 'who orders the restart', 40).startsWith('The restart')).toBe(true);
+    expect(focusPassage('short passage', 'anything at all', 100)).toBe('short passage');
+    expect(focusPassage('one. two. three. four. five. six.', undefined, 12)).toBe('one. two. t…');
+  });
+});
+

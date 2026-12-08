@@ -9,8 +9,8 @@
  */
 
 import type { Message } from '../../session/MessageTypes.js';
-import { isSystemMessage } from '../../session/MessageTypes.js';
 import { StoredCompactionManager } from '../../conversation/StoredCompactionManager.js';
+import { searchHistory, tokenizeHistoryText, historyExcerpt, type HistorySource } from './historySearch.js';
 
 /**
  * Input schema for SearchConversationHistory tool
@@ -59,6 +59,15 @@ export interface SearchResult {
 
   /** Message ID */
   messageId?: string;
+
+  /** Who wrote the record: user / assistant text, or tool traffic (down-weighted). */
+  role?: 'user' | 'assistant' | 'tool_use' | 'tool_result' | 'system';
+
+  /** 0-based record index in the session file (turnNumber is this + 1). */
+  recordIndex?: number;
+
+  /** Ordinal of the user turn the record belongs to. */
+  userTurn?: number;
 }
 
 /**
@@ -77,7 +86,7 @@ export class SearchConversationHistoryTool {
   static get definition() {
     return {
       name: 'SearchConversationHistory',
-      description: 'Search through conversation history including compacted boundaries',
+      description: 'Search through conversation history including compacted boundaries. Term-based (BM25), stemmed; the current question and this tool\'s own calls are excluded',
       input_schema: {
         type: 'object',
         properties: {
@@ -110,241 +119,81 @@ export class SearchConversationHistoryTool {
   }
 
   /**
-   * Execute the search
+   * Execute the search over messages of one or more sessions. Messages tagged `_sourceSessionId` (or carrying `timeline.sessionId`) are grouped
+   * per session so record indexes are per file; untagged messages belong to `sessionId`. The in-flight turn of `sessionId` is never returned.
    */
   async execute(
     input: SearchConversationHistoryInput,
     sessionId: string,
     recentMessages: Message[]
   ): Promise<SearchResult[]> {
-    const results: SearchResult[] = [];
-    const queryLower = input.query.toLowerCase();
-    const maxResults = input.maxResults || 10;
-
-    // Search recent uncompacted messages
-    const recentResults = this.searchRecentMessages(
-      recentMessages,
-      queryLower,
-      input.timeRange,
-      sessionId
-    );
-    results.push(...recentResults);
-
-    // Search compacted boundaries if requested
-    if (input.includeCompacted !== false) {
-      const compactedResults = await this.searchCompactedMessages(
-        sessionId,
-        queryLower,
-        input.timeRange
-      );
-      results.push(...compactedResults);
+    const groups = new Map<string, any[]>();
+    for (const m of recentMessages as any[]) {
+      const sid = m?._sourceSessionId || sessionId || 'unknown';
+      let g = groups.get(sid); if (!g) groups.set(sid, g = []);
+      g.push(m);
     }
+    const sources: HistorySource[] = [...groups].map(([sid, messages]) => ({ sessionId: sid, messages }));
+    return this.executeSources(input, sessionId, sources);
+  }
 
-    // Sort by relevance score and timestamp
-    results.sort((a, b) => {
-      if (Math.abs(a.relevanceScore - b.relevanceScore) > 10) {
-        return b.relevanceScore - a.relevanceScore;
-      }
-      return b.timestamp.getTime() - a.timestamp.getTime();
+  /** Same search over per-session sources (what the executor passes after a bounded scan of the session store). */
+  async executeSources(
+    input: SearchConversationHistoryInput,
+    sessionId: string,
+    sources: HistorySource[]
+  ): Promise<SearchResult[]> {
+    const maxResults = input.maxResults || 10;
+    const results: SearchResult[] = searchHistory(sources, input.query, {
+      maxResults,
+      timeRange: input.timeRange,
+      currentSessionId: sessionId,
+      includeCompacted: input.includeCompacted,
     });
 
-    // Return top N results
+    // Stored compaction summaries (older harness versions): term-matched, lower weight than the transcript itself.
+    if (input.includeCompacted !== false) {
+      try {
+        const compacted = await this.searchCompactedMessages(sessionId, input.query, input.timeRange);
+        results.push(...compacted);
+      } catch { /* no compaction store: the transcript search stands alone */ }
+    }
+
+    results.sort((a, b) => b.relevanceScore - a.relevanceScore || b.timestamp.getTime() - a.timestamp.getTime());
     return results.slice(0, maxResults);
   }
 
   /**
-   * Search recent uncompacted messages
-   */
-  private searchRecentMessages(
-    messages: Message[],
-    queryLower: string,
-    timeRange?: { start: Date; end: Date },
-    sessionId?: string
-  ): SearchResult[] {
-    const results: SearchResult[] = [];
-
-    messages.forEach((message, index) => {
-      // Apply time range filter
-      if (timeRange) {
-        const messageTime = new Date(message.timestamp);
-        if (messageTime < timeRange.start || messageTime > timeRange.end) {
-          return;
-        }
-      }
-
-      // Calculate relevance score
-      let score = 0;
-      let matchedContent = '';
-
-      // Search in message content
-      const content = this.extractMessageContent(message);
-      if (content && content.toLowerCase().includes(queryLower)) {
-        score += 50;
-        matchedContent = this.extractPreview(content, queryLower);
-      }
-
-      if (score > 0) {
-        // Extract source session ID from tagged message (for cross-session search)
-        // or fall back to timeline.sessionId or provided sessionId
-        const sourceSessionId = (message as any)._sourceSessionId
-          || (message as any).timeline?.sessionId
-          || sessionId
-          || 'unknown';
-
-        results.push({
-          sessionId: sourceSessionId,
-          turnNumber: index + 1,
-          timestamp: new Date(message.timestamp),
-          preview: matchedContent,
-          relevanceScore: Math.min(100, score),
-          isCompacted: false,
-          messageId: (message as any).uuid || (message as any).id
-        });
-      }
-    });
-
-    return results;
-  }
-
-  /**
-   * Search compacted messages
+   * Stored compaction summaries (legacy store). Term-based like the transcript search; capped below a direct transcript hit because a
+   * summary is a derivative of text the transcript still holds.
    */
   private async searchCompactedMessages(
     sessionId: string,
-    queryLower: string,
+    query: string,
     timeRange?: { start: Date; end: Date }
   ): Promise<SearchResult[]> {
+    const qTerms = new Set(tokenizeHistoryText(query));
+    if (qTerms.size === 0) return [];
+    const compactions = await this.compactionManager.queryCompactions({ sessionId, status: 'active' });
     const results: SearchResult[] = [];
-
-    // Query compactions for this session
-    const compactions = await this.compactionManager.searchCompactions(
-      queryLower,
-      sessionId
-    );
-
-    for (const compaction of compactions) {
-      // Apply time range filter
-      if (timeRange) {
-        const compactionTime = new Date(compaction.timestamp);
-        if (compactionTime < timeRange.start || compactionTime > timeRange.end) {
-          continue;
-        }
-      }
-
-      // Calculate relevance based on where match was found
-      let score = 0;
-      let preview = '';
-
-      // Check compressed summary
-      if (compaction.summaries.compressed.toLowerCase().includes(queryLower)) {
-        score += 30;
-        preview = this.extractPreview(compaction.summaries.compressed, queryLower);
-      }
-
-      // Check standard summary
-      if (compaction.summaries.standard.toLowerCase().includes(queryLower)) {
-        score += 40;
-        if (!preview) {
-          preview = this.extractPreview(compaction.summaries.standard, queryLower);
-        }
-      }
-
-      // Check detailed summary
-      if (compaction.summaries.detailed.toLowerCase().includes(queryLower)) {
-        score += 20;
-        if (!preview) {
-          preview = this.extractPreview(compaction.summaries.detailed, queryLower);
-        }
-      }
-
-      // Check metadata
-      const metadata = compaction.summaries.metadata;
-      if (metadata.topics.some(t => t.toLowerCase().includes(queryLower))) {
-        score += 50;
-        if (!preview) {
-          preview = `Topic: ${metadata.topics.find(t =>
-            t.toLowerCase().includes(queryLower)
-          )}`;
-        }
-      }
-
-      if (score > 0) {
-        // Add result for the compaction boundary
-        results.push({
-          sessionId: sessionId,
-          turnNumber: compaction.timeline.turnRange.start,
-          timestamp: new Date(compaction.timestamp),
-          preview: preview || compaction.summaries.compressed.substring(0, 150),
-          relevanceScore: Math.min(100, score),
-          isCompacted: true,
-          compactionId: compaction.id
-        });
-      }
+    for (const c of compactions) {
+      const when = new Date(c.timestamp);
+      if (timeRange && (when < timeRange.start || when > timeRange.end)) continue;
+      const md = c.summaries.metadata;
+      const text = [c.summaries.standard, c.summaries.detailed, c.summaries.compressed, ...md.topics, ...md.decisions].filter(Boolean).join('\n');
+      const have = new Set(tokenizeHistoryText(text));
+      let hit = 0; for (const t of qTerms) if (have.has(t)) hit++;
+      if (hit < Math.min(2, qTerms.size)) continue;
+      results.push({
+        sessionId,
+        turnNumber: c.timeline.turnRange.start,
+        timestamp: when,
+        preview: historyExcerpt(text, qTerms),
+        relevanceScore: Math.round(40 * hit / qTerms.size),
+        isCompacted: true,
+        compactionId: c.id,
+      });
     }
-
     return results;
-  }
-
-  /**
-   * Extract content from any message type
-   * Combines all searchable content (content + tool_use + tool_result)
-   */
-  private extractMessageContent(msg: Message): string {
-    const msgAny = msg as any;
-    const parts: string[] = [];
-
-    // Handle flat content (CanonicalMessage, test fixtures)
-    if (msgAny.content && typeof msgAny.content === 'string') {
-      parts.push(msgAny.content);
-    }
-
-    // Handle SystemMessage
-    if (isSystemMessage(msg) && msg.content) {
-      parts.push(msg.content);
-    }
-
-    // Handle nested message.content (real Message types)
-    if ('message' in msg && msg.message.content) {
-      if (typeof msg.message.content === 'string') {
-        parts.push(msg.message.content);
-      } else {
-        parts.push(JSON.stringify(msg.message.content));
-      }
-    }
-
-    // Handle tool_use - ALWAYS include if present
-    if (msgAny.tool_use) {
-      parts.push(JSON.stringify(msgAny.tool_use));
-    }
-
-    // Handle tool_result - ALWAYS include if present
-    if (msgAny.tool_result) {
-      parts.push(JSON.stringify(msgAny.tool_result));
-    }
-
-    // Combine all parts with space separator
-    return parts.join(' ');
-  }
-
-  /**
-   * Extract a preview around the matched query
-   */
-  private extractPreview(content: string, query: string, maxLength: number = 150): string {
-    const index = content.toLowerCase().indexOf(query);
-    if (index === -1) {
-      return content.substring(0, maxLength);
-    }
-
-    // Get context around the match
-    const start = Math.max(0, index - 50);
-    const end = Math.min(content.length, index + query.length + 50);
-
-    let preview = content.substring(start, end);
-
-    // Add ellipsis if truncated
-    if (start > 0) preview = '...' + preview;
-    if (end < content.length) preview = preview + '...';
-
-    return preview;
   }
 }

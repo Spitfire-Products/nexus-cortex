@@ -149,6 +149,7 @@ describe('graph queries (read-only; tree first, git objects second)', () => {
     rmSync(join(store, 'projects', 'p2'), { recursive: true });
   });
   it('who / related / timeline read both sources and never write', async () => {
+    process.env.CANON_GRAPH_CACHE_DIR = join(root, 'gcache');   // never the real home cache
     const before = readdirSync(join(store, 'projects')).sort();
     const q = openGraphQuery(store)!;
     expect(q.index.graphs).toEqual({ p1: 'tree', p2: 'git' });
@@ -164,6 +165,16 @@ describe('graph queries (read-only; tree first, git objects second)', () => {
     expect(t.sessions).toBe(2); expect(t.months).toEqual({ '2026-11': 2 });
     expect(readdirSync(join(store, 'projects')).sort()).toEqual(before);
     expect(openGraphQuery(join(root, 'nope'))).toBeNull();
+  });
+  it('a graph read out of git objects is cached by blob id and reused', async () => {
+    process.env.CANON_GRAPH_CACHE_DIR = join(root, 'gcache2');
+    expect(openGraphQuery(store)!.index.graphs).toEqual({ p1: 'tree', p2: 'git' });
+    const cached = readdirSync(join(root, 'gcache2')).filter((f) => f.endsWith('.json'));
+    expect(cached.length).toBe(1);                                   // only the git-only graph is cached
+    writeFileSync(join(root, 'gcache2', 'deadbeef.json'), '{}');     // a stale blob from an older graph
+    const again = openGraphQuery(store)!;
+    expect(graphWho(again, 'only-in-git').sessions).toBe(1);
+    expect(readdirSync(join(root, 'gcache2')).filter((f) => f.endsWith('.json'))).toEqual(cached);   // reused, stale one pruned
   });
   it('the verbs are reachable on the standalone bin entry and print JSON', async () => {
     const lines: string[] = []; const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.join(' ')); });

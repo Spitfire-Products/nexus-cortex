@@ -567,7 +567,8 @@ export function mergeHits(parts: RecallHit[][]): RecallHit[] {
   return [...bySubject.values()].sort((a, b) => b.score - a.score);
 }
 
-export type RecallMode = 'sgrep' | 'lexical-fallback';
+/** 'sgrep-partial' = the budget ran out with some corpora answered: their semantic hits are kept, the unanswered curated corpora are covered lexically. */
+export type RecallMode = 'sgrep' | 'sgrep-partial' | 'lexical-fallback';
 export interface RecallQueryOpts { env?: NodeJS.ProcessEnv; projectDir?: string; corpora?: Corpus[]; sgrep?: string | null; budgetMs?: number; sgrepTimeoutMs?: number; warmWaitMs?: number }
 
 /**
@@ -602,12 +603,22 @@ export async function recallQueryDetailed(query: string, opts: RecallQueryOpts =
     try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { /* best effort */ }
     wait = await waitForWarm(corpora, cacheDir, opts.warmWaitMs ?? WARM_WAIT_MS);   // first prompt(s) only: a warm is building the index, the 2.5 s budget would lose to it
     let abandoned = false; const parts: RecallHit[][] = new Array(corpora.length).fill(null).map(() => []); let next = 0;
-    const worker = async (): Promise<void> => { for (let i = next++; i < corpora.length && !abandoned; i = next++) parts[i] = await runSgrep(bin, q, corpora[i]!, cacheDir, opts.sgrepTimeoutMs); };
+    const done: boolean[] = new Array(corpora.length).fill(false);
+    const worker = async (): Promise<void> => { for (let i = next++; i < corpora.length && !abandoned; i = next++) { parts[i] = await runSgrep(bin, q, corpora[i]!, cacheDir, opts.sgrepTimeoutMs); done[i] = true; } };
     const all = Promise.all(Array.from({ length: Math.min(SGREP_CONCURRENCY, corpora.length) }, worker)).then(() => true);
     let timer: NodeJS.Timeout | undefined;
     const budget = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), opts.budgetMs ?? SGREP_BUDGET_MS); });
     const answered = await Promise.race([all, budget]); if (timer) clearTimeout(timer);
-    if (!answered) { abandoned = true; return lexical(); }
+    if (!answered) {
+      abandoned = true;
+      // Keep what sgrep already answered (field 12-08, a slow machine's first prompt: one cold corpus cost the whole call its semantic hits, and the
+      // lexical ranker alone found nothing). The corpora still running are covered lexically, except session history (never ranked lexically).
+      const answeredParts = parts.filter((_, i) => done[i]);
+      if (!answeredParts.some((p) => p.length)) return lexical();
+      const pending = corpora.filter((c, i) => !done[i] && c.label !== 'history');
+      const lex = pending.length ? lexicalRank(q, pending).filter((h) => h.score >= LEXICAL_MIN_SCORE) : [];
+      return { ...wait, hits: mergeHits([...answeredParts, lex]).filter((h) => injectable(h, asksResume)), mode: 'sgrep-partial' };
+    }
     return { ...wait, hits: mergeHits(parts).filter((h) => injectable(h, asksResume)), mode: 'sgrep' };
   } catch { return { hits: [], mode: 'sgrep' }; }
 }
@@ -624,6 +635,30 @@ function passageOf(text: string, desc: string): string {
   return t;
 }
 const cut = (t: string, max: number): string => (t.length <= max ? t : `${t.slice(0, Math.max(0, max - 1)).trimEnd()}…`);
+/**
+ * The part of a passage that answers the prompt: when the passage is longer than the excerpt budget, the run of consecutive sentences that carries
+ * the most distinct prompt terms (ties: the earliest), instead of the first N characters (field 12-08: the key line sat past the window).
+ */
+export function focusPassage(passage: string, query: string | undefined, max: number): string {
+  if (passage.length <= max || !query) return cut(passage, max);
+  const terms = new Set(tokenizeIdentifier(query).filter((w) => w.length >= 3 && !STOP.has(w)).map(stemTerm));
+  if (!terms.size) return cut(passage, max);
+  const sentences = passage.split(/(?<=[.!?:;])\s+(?=\S)/).filter((x) => x.length);
+  if (sentences.length < 2) return cut(passage, max);
+  const hits = sentences.map((x) => new Set(tokenizeIdentifier(x).map(stemTerm).filter((w) => terms.has(w))));
+  let best = { from: 0, to: 0, score: -1 };
+  for (let i = 0; i < sentences.length; i++) {
+    const seen = new Set<string>(); let len = 0;
+    for (let j = i; j < sentences.length; j++) {
+      len += sentences[j]!.length + (j > i ? 1 : 0);
+      if (len > max - 2 && j > i) break;
+      for (const w of hits[j]!) seen.add(w);
+      if (seen.size > best.score) best = { from: i, to: j, score: seen.size };
+    }
+  }
+  if (best.score <= 0 || best.from === 0) return cut(passage, max);
+  return cut(`…${sentences.slice(best.from, best.to + 1).join(' ')}`, max);
+}
 
 const RECALL_INTRO = 'RECALL (automatic — local memory/skills/knowledge ranked against THIS prompt; each line carries an EXCERPT of the matching passage, not the whole file: open the file for the full text and verify against primaries before acting; "never"/"mine to run" lines are the operator\'s standing rules):';
 
@@ -650,7 +685,7 @@ export function formatRecallContext(hits: RecallHit[], query?: string): string |
     let line = desc ? `${head} — ${desc}` : head;
     const room = cap - used - 1 - line.length - 4;   // \n separators + the "\n  > " lead
     const budget = Math.min(PASSAGE_CHARS, room);
-    if (passage && budget >= MIN_PASSAGE_CHARS) line += `\n  > ${cut(passage, budget)}`;
+    if (passage && budget >= MIN_PASSAGE_CHARS) line += `\n  > ${focusPassage(passage, query, budget)}`;
     else if (!desc && passage) line = `${head} — ${cut(passage, Math.max(0, Math.min(300, cap - used - 1 - head.length - 3)))}`;
     if (used + 1 + line.length > MAX_CHARS_PER_INJECTION) { if (lines.length) break; line = cut(line, cap - used - 1); }
     lines.push(line); used += 1 + line.length;
@@ -688,7 +723,7 @@ export const historyPointerEnabled = (env: NodeJS.ProcessEnv = process.env): boo
 export function historyPointer(q: string, canonTools = false): string | null {
   if (!looksLikeHistory(q)) return null;
   const terms = historyTerms(q); if (terms.length < 2) return null;
-  const canon = canonTools ? ', then CanonListSessions / CanonPullSession for sessions of other agents and harnesses (find the tools with SearchTools if they are not loaded)' : '';
+  const canon = canonTools ? ', then CanonListSessions / CanonPullSession for sessions of other agents and harnesses (find the tools with SearchTools if they are not loaded; if a tool is refused as not yet available, run one shell command first and ask again)' : '';
   return `HISTORY (automatic): this reads as a question about earlier work or an earlier decision, and it may never have been written to memory. Before answering or re-deriving it, search the session record: SearchConversationHistory with terms like ${terms.map((t) => `"${t}"`).join(', ')} (this and earlier sessions of this project)${canon}. If nothing turns up, say it is not recorded.`;
 }
 /** A history pointer is not repeated within this many prompts. */
@@ -710,9 +745,12 @@ export class RecallSession {
     // 12-05 proof finding: the absolute score FALLS with query length (a 150-char prompt with boilerplate scored the right memory 0.83 vs 0.98 for
     // its short form), so a fixed floor alone silently dropped a clear #1. An ISOLATED top hit (well above a lower floor AND far ahead of #2) is
     // admitted too; ties between several related memories still need the full floor.
-    const top = hits[0]; const second = hits[1]?.score ?? 0;
+    // The isolated-top rule is about CURATED hits (memory / skills / knowledge): raw session history is scored on another scale and must not make a
+    // curated #1 look crowded, nor be admitted through it.
+    const curated = hits.filter((h) => h.label !== 'history');
+    const top = curated[0]; const second = curated[1]?.score ?? 0;
     const isolated = !!top && top.score >= ISOLATED_MIN_SCORE && top.score - second >= ISOLATED_MIN_GAP;
-    const passing = hits.filter((h, i) => h.score >= this.minScore || (i === 0 && isolated));
+    const passing = hits.filter((h) => h.score >= this.minScore || (h === top && isolated));
     // Session history may take at most HISTORY_MAX_SLOTS of the TOP_K slots, so the long tail cannot crowd out curated memory.
     const out: RecallHit[] = []; let hist = 0;
     for (const h of passing) {
@@ -721,6 +759,9 @@ export class RecallSession {
       if (h.label === 'history') { if (hist >= HISTORY_MAX_SLOTS) continue; hist++; }
       out.push(h);
     }
+    // Curated memory always reads first: a history excerpt is context for it, never the headline (field 12-08: a history hit at its 0.90 cap was
+    // listed above the memory that states the rule).
+    out.sort((x, y) => Number(x.label === 'history') - Number(y.label === 'history'));
     if (out.length) { this.injectedAt.push(this.prompts); for (const h of out) this.seen.set(h.abs, this.prompts); }
     else this.lastSkip = passing.length ? 'cooldown' : 'below-floor';
     return out;

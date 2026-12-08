@@ -6,6 +6,7 @@
  */
 
 export * from './SearchConversationHistory.js';
+export * from './historySearch.js';
 export * from './GetConversationSegment.js';
 export * from './ListCompactionBoundaries.js';
 export * from './RequestHistoricalContext.js';

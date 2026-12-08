@@ -1198,7 +1198,9 @@ Use this tool to:
 - Search across all historical session data (default behavior)
 - Locate specific topics or information from past interactions
 
-By default searches ALL sessions. Use searchScope parameter to limit to current session only.`,
+By default searches ALL sessions. Use searchScope parameter to limit to current session only.
+
+Query with the plain words the decision would use (a few key terms, not a full sentence; word forms are matched: restart/restarted). Hits come back ranked by how many of your terms they hold and how rare those terms are, as role + time + record + an excerpt of the matching sentences. Your current question and this tool's own calls are never returned; user and assistant text rank above tool output.`,
     schema: {
       type: 'object',
       properties: {
