@@ -88,7 +88,7 @@ import { applyToolProfile, resolveToolProfile, resolveToolAnchor, resolveFramePr
 import { sliceReadFile, decideSliceBlock, sliceReadStep } from './sliceBlock.js';
 import type { ChunkRead } from '../training/chunkReadProgression.js';
 import { normalizeEndTurnInput, TurnEvidence, evaluateEndTurnGates, buildMissingEndTurnReminder, userHaltShortCircuit } from './endTurnGates.js';
-import { resolveCompactionResume, pickDropped, buildCompactionResumeReminder, isCompactionResumeMessage, resolveTaskText, resumeMemoryTargetTokens, coversAll, buildRollingSeedMessage, memoryIndexLine, upsertMemoryIndex, scaleEstimateToRequestView, approxCharsOf, anchoredRequestEstimate, resolveCompactionHandoffQA, resolveHandoffQAMaxQuestions, runHandoffQA, type HandoffQAResult } from './compactionResume.js';
+import { resolveCompactionResume, pickDropped, buildCompactionResumeReminder, isCompactionResumeMessage, resolveTaskText, resumeMemoryTargetTokens, coversAll, buildRollingSeedMessage, memoryIndexLine, upsertMemoryIndex, scaleEstimateToRequestView, approxCharsOf, anchoredRequestEstimate, findResumeUsageAnchor, deferUnanchoredFirstPassCompaction, resolveCompactionHandoffQA, resolveHandoffQAMaxQuestions, runHandoffQA, type HandoffQAResult } from './compactionResume.js';
 import { resolveCompactionTargetTokens } from './compactionTarget.js'; // R256
 import { resolveToolResultPruneGate, pruneGateTokens, CompactionThrashTracker } from './contextPressure.js'; // R258
 import { renderResumeMemoryPrompt, buildRebuildInstructions, resolveCheckpointBand, resolveRearmBand, renderPressureNotice } from './compactionResumeTemplate.js';
@@ -664,6 +664,12 @@ export class CortexOrchestrator {
   // R132 HB-COMPACTION-ESTIMATE: the last REAL prompt_tokens the provider reported + the request-view char size at that moment.
   // ensureHistoryFitsModel anchors its estimate here (anchor + grown chars/4) instead of the ~5-7x over-reading heuristic.
   private lastUsageAnchor: { promptTokens: number; requestChars: number } | null = null;
+  // 2026-12-08 (field: every /resume of a long session compacted on the first prompt, on a heuristic estimate): the anchor above lives in memory
+  // only, so a resumed session started with none. resumeSession banks the LAST stored assistant record that carries a real usage.inputTokens here;
+  // the first compaction pass turns it into lastUsageAnchor (it needs the request-view char size, which depends on lastKnownContextWindow).
+  private pendingResumeAnchor: { promptTokens: number; record: object } | null = null;
+  // True from resumeSession until the first compaction pass: that pass has made no model call yet, so an UNANCHORED heuristic reading there is not trusted below the hard limit.
+  private firstCompactionPassAfterResume = false;
   /** HB-TURN-STATUS: running background shells (executors' BackgroundProcessRegistry, wired by OrchestratorFactory). */
   private backgroundShellsProvider: (() => readonly StatusShell[]) | null = null;
   /** HB-TURN-STATUS: status tails appended this turn (banked once per turn as a turn_status event). */
@@ -7527,6 +7533,7 @@ export class CortexOrchestrator {
     this.currentModelId = modelId;
     this.bankFeatureExposureOnce(sessionId);
     this.messageHistory = messages;
+    this.seedResumeCompactionState(messages);
     // Messages have nested structure: m.message.role
     this.turnNumber = messages.filter((m: any) => (m.message || m).role === 'user').length;
 
@@ -8125,6 +8132,15 @@ export class CortexOrchestrator {
     } catch { /* keep the previous anchor */ }
   }
 
+  /** Resume: forget the previous session's anchor and bank the stored session's last real prompt_tokens (see pendingResumeAnchor). */
+  private seedResumeCompactionState(messages: Message[]): void {
+    this.lastUsageAnchor = null;
+    this.pendingResumeAnchor = null;
+    this.firstCompactionPassAfterResume = true;
+    const found = findResumeUsageAnchor(messages);
+    if (found) this.pendingResumeAnchor = { promptTokens: found.promptTokens, record: messages[found.index] as unknown as object };
+  }
+
   private async ensureHistoryFitsModel(model: ModelConfig): Promise<void> {
     // Capture the active model's context window for request-build-time
     // pruning (pruneAgedForRequest) — set before any early return so the
@@ -8149,6 +8165,20 @@ export class CortexOrchestrator {
     // aged-pruned view (68K real tokens). Compaction must judge what the request sends, or the checkpoint rung and the proactive drop
     // fire on a false reading and re-fire every iteration (tokensAfter stays above the threshold). Scale the estimate by the
     // pruned-view/raw char ratio; below the pruner's 50%-utilization gate the ratio is 1 and nothing changes.
+    // Resumed session: turn the stored usage record into the anchor exactly as noteRequestUsage measured it live — the request view of the history
+    // BEFORE that assistant record (its prompt). Messages from the record on (its reply, later tool results, the new prompt) are the chars/4 delta.
+    if (this.pendingResumeAnchor) {
+      const pending = this.pendingResumeAnchor; this.pendingResumeAnchor = null;
+      if (!this.lastUsageAnchor) {
+        try {
+          const idx = this.messageHistory.indexOf(pending.record as Message);
+          if (idx > 0) {
+            const requestChars = approxCharsOf(this.convertToCanonicalMessages(this.messageHistory.slice(0, idx)));
+            if (requestChars > 0) this.lastUsageAnchor = { promptTokens: pending.promptTokens, requestChars };
+          }
+        } catch { /* no anchor: the first-pass guard below still protects the resume */ }
+      }
+    }
     let requestRatio = 1;
     let currentTokens: number = rawEstimate;
     // R132 HB-COMPACTION-ESTIMATE: anchor on the last real prompt_tokens when one exists (the heuristic over-read ~5-7x:
@@ -8189,6 +8219,20 @@ export class CortexOrchestrator {
 
     if (this.config.debug) {
       console.log(`[Orchestrator Context] Current tokens: ${currentTokens}, Threshold: ${threshold} (tool reserve: ${this.currentToolTokens})`);
+    }
+
+    // First pass after a resume with NO usable anchor (the stored session carried no real usage): the heuristic reads the whole stored record
+    // (uuid/timestamps/usage/base64 and, since compaction is never written back to the JSONL, messages an earlier compaction dropped) and over-read
+    // 1.8x in the field. No model call has happened yet, so act only when even that reading reaches the HARD limit (availableForHistory, above the
+    // trigger): a request that big could overflow, anything below it waits for the first real call, whose prompt_tokens anchors every later pass.
+    const firstPass = this.firstCompactionPassAfterResume; this.firstCompactionPassAfterResume = false;
+    if (firstPass) {
+      let hardLimit = 0;
+      try { hardLimit = this.contextBudgetManager.calculateBudget(model, budgetOverrides).availableForHistory; } catch { hardLimit = 0; }
+      if (deferUnanchoredFirstPassCompaction({ estimateSource, currentTokens, hardLimit })) {
+        if (this.config.debug) console.log(`[Orchestrator Context] resumed session, no usage anchor: heuristic ${currentTokens} < hard limit ${hardLimit} — compaction, pressure notice and checkpoint wait for the first real model call`);
+        return;
+      }
     }
 
     await this.notifyContextPressure(currentTokens, threshold); // CORTEX_PRESSURE_NOTICE (dark): tell the AGENT to write its memories; independent of the helper checkpoint below

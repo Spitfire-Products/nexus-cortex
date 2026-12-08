@@ -202,6 +202,33 @@ export function anchoredRequestEstimate(input: {
   return { tokens: anchorTokens + Math.max(0, Math.ceil((currentChars - anchorChars) / 4)), source: 'usage-anchored' };
 }
 
+/**
+ * 2026-12-08 (field: nexus-cortex 4.141.12, every /resume of a long session compacted on the first prompt at a heuristic 139%): the LAST stored
+ * assistant record that carries a real usage.inputTokens > 0 (the provider's prompt_tokens of the request that produced it — the same field
+ * noteRequestUsage anchors on live). Returns its index and tokens, or null when the stored session has no usage at all.
+ */
+export function findResumeUsageAnchor(messages: any[]): { index: number; promptTokens: number } | null {
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.type !== 'assistant') continue;
+    const n = Number(m?.usage?.inputTokens ?? 0);
+    if (n > 0 && Number.isFinite(n)) return { index: i, promptTokens: n };
+  }
+  return null;
+}
+
+/**
+ * First compaction pass after a resume, estimate NOT usage-anchored: defer (no compaction, pressure notice or checkpoint) unless the heuristic
+ * reaches the hard limit (the budget's availableForHistory, which sits ABOVE the compaction threshold). The heuristic over-reads (stored-record
+ * JSON, dropped messages replayed from the JSONL), so below the hard limit the real request is smaller still; at or above it the request could
+ * overflow the window, so compaction proceeds. An unknown limit (<= 0) never defers — today's behaviour.
+ */
+export function deferUnanchoredFirstPassCompaction(i: { estimateSource: 'usage-anchored' | 'heuristic'; currentTokens: number; hardLimit: number }): boolean {
+  if (i.estimateSource === 'usage-anchored') return false;
+  if (!(i.hardLimit > 0)) return false;
+  return i.currentTokens < i.hardLimit;
+}
+
 /** Char size of a canonical/request-shaped message list, the same way pruneAgedForRequest measures it. */
 /**
  * R149 HB-COMPACTION-IMAGE-CHARS (2026-09-14, tb4-flash-v2): a base64 image block is NOT prompt text — a 1 MB screenshot
