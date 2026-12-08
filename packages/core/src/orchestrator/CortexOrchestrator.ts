@@ -61,6 +61,7 @@ import { ModelAliasResolver } from '../models/registry/ModelAliasResolver.js';
 // Phase 2.2.1: Timeline and History Storage
 import { SessionTimeline } from '../session/SessionTimeline.js';
 import { JSONLHistoryStore } from '../session/JSONLHistoryStore.js';
+import { buildCompactBoundaryRecord, buildModelView, isCortexCompactBoundary } from '../session/compactBoundary.js';
 import { ErrorDetector } from '../utils/ErrorDetector.js';
 
 // Phase 2.2.4: Checkpoint Management
@@ -668,6 +669,8 @@ export class CortexOrchestrator {
   // only, so a resumed session started with none. resumeSession banks the LAST stored assistant record that carries a real usage.inputTokens here;
   // the first compaction pass turns it into lastUsageAnchor (it needs the request-view char size, which depends on lastKnownContextWindow).
   private pendingResumeAnchor: { promptTokens: number; record: object } | null = null;
+  /** Resume of a session with a persisted compaction: the FULL stored transcript (boundary records excluded), kept for display only (getMessageHistory). Cleared by any live drop. */
+  private resumeDisplayBase: Message[] | null = null;
   // True from resumeSession until the first compaction pass: that pass has made no model call yet, so an UNANCHORED heuristic reading there is not trusted below the hard limit.
   private firstCompactionPassAfterResume = false;
   /** HB-TURN-STATUS: running background shells (executors' BackgroundProcessRegistry, wired by OrchestratorFactory). */
@@ -7108,7 +7111,10 @@ export class CortexOrchestrator {
       // For now, just use sliding window (keep recent messages)
       const keepCount = Math.floor(this.messageHistory.length * 0.7); // Keep 70%
       const dropped = this.messageHistory.length - keepCount;
+      const beforeTrim = currentTokens;
       this.messageHistory = this.messageHistory.slice(-keepCount);
+      this.resumeDisplayBase = null;
+      await this.persistCompactBoundary({ mode: 'model_switch', kept: this.messageHistory, droppedCount: dropped, reminder: null, tokensBefore: beforeTrim, tokensAfter: Math.max(1, Math.round(currentTokens * (keepCount / Math.max(1, keepCount + dropped)))) });
 
       contextAdjustment = {
         strategy,
@@ -7365,6 +7371,7 @@ export class CortexOrchestrator {
     this.currentModelId = modelId;
     this.bankFeatureExposureOnce(sessionId);
     this.messageHistory = [];
+    this.resumeDisplayBase = null;
     this.turnNumber = 0;
 
     // Round 6 (Opus self-audit finding): canonicalConversionCache must be
@@ -7457,6 +7464,12 @@ export class CortexOrchestrator {
     // feeds the TUI history view + session export, never the model request, so
     // the reminders must not surface to a human. Returns sanitized copies; the
     // model-facing messageHistory objects are untouched. See displayHistorySanitizer.
+    if (this.resumeDisplayBase) {
+      // Resumed after a persisted compaction: show the whole stored transcript (as before the boundary existed), then whatever the live
+      // history gained since (new objects only — the kept ones are the same objects as in the base).
+      const base = this.resumeDisplayBase; const inBase = new Set<Message>(base);
+      return sanitizeHistoryForDisplay([...base, ...this.messageHistory.filter((m) => !inBase.has(m))]);
+    }
     return sanitizeHistoryForDisplay([...this.messageHistory]);
   }
 
@@ -7532,8 +7545,13 @@ export class CortexOrchestrator {
     this.currentConversationId = conversationId;
     this.currentModelId = modelId;
     this.bankFeatureExposureOnce(sessionId);
-    this.messageHistory = messages;
-    this.seedResumeCompactionState(messages);
+    // Persisted compaction (2026-12-08): the model resumes with the history it last saw — the messages after the LAST compact_boundary plus the
+    // kept ones and the resume reminder — not the whole append-only file. `messages` (the full transcript) still drives the turn count, the
+    // timeline replay and the returned messageCount; the TUI keeps showing the full transcript through getMessageHistory (resumeDisplayBase).
+    const modelView = buildModelView(messages);
+    this.messageHistory = modelView.messages;
+    this.resumeDisplayBase = modelView.boundary ? messages.filter((m) => !isCortexCompactBoundary(m)) : null;
+    this.seedResumeCompactionState(modelView.messages, modelView.postBoundaryIndex);
     // Messages have nested structure: m.message.role
     this.turnNumber = messages.filter((m: any) => (m.message || m).role === 'user').length;
 
@@ -7686,6 +7704,7 @@ export class CortexOrchestrator {
     // Update orchestrator state with resumed conversation
     this.currentConversationId = result.conversation.id;
     this.messageHistory = result.messages;
+    this.resumeDisplayBase = null;
     this.turnNumber = result.checkpoint.turnNumber;
 
     // Update current model if specified
@@ -8132,12 +8151,30 @@ export class CortexOrchestrator {
     } catch { /* keep the previous anchor */ }
   }
 
+  /**
+   * Append the durable `compact_boundary` record for a compaction that dropped messages from the in-memory history (see session/compactBoundary.ts).
+   * Append-only and best-effort: a failed write leaves today's behaviour (the next resume reloads the file). When the resume reminder could not be
+   * appended, the boundary carries its text so a resume still hands the model its memory.
+   */
+  private async persistCompactBoundary(i: { mode: 'proactive' | 'model_switch'; kept: any[]; droppedCount: number; reminder: { id: string; text: string; appended: boolean } | null; tokensBefore: number; tokensAfter: number }): Promise<void> {
+    if (!this.currentSessionId) return;
+    try {
+      const record = buildCompactBoundaryRecord({
+        uuid: uuidv4(), timestamp: new Date().toISOString(), mode: i.mode, turn: this.turnNumber, droppedCount: i.droppedCount, kept: i.kept,
+        reminderId: i.reminder?.id ?? null, ...(i.reminder && !i.reminder.appended ? { reminderText: i.reminder.text } : {}),
+        tokensBefore: i.tokensBefore, tokensAfter: i.tokensAfter,
+        timeline: { sessionId: this.currentSessionId, conversationId: this.currentConversationId, turnNumber: this.turnNumber },
+      });
+      await this.historyStore.appendMessage(this.currentSessionId, record as unknown as Message);
+    } catch { /* best-effort */ }
+  }
+
   /** Resume: forget the previous session's anchor and bank the stored session's last real prompt_tokens (see pendingResumeAnchor). */
-  private seedResumeCompactionState(messages: Message[]): void {
+  private seedResumeCompactionState(messages: Message[], postBoundaryIndex = 0): void {
     this.lastUsageAnchor = null;
     this.pendingResumeAnchor = null;
     this.firstCompactionPassAfterResume = true;
-    const found = findResumeUsageAnchor(messages);
+    const found = findResumeUsageAnchor(messages, postBoundaryIndex); // only a usage record measured AFTER the last persisted compaction describes this history
     if (found) this.pendingResumeAnchor = { promptTokens: found.promptTokens, record: messages[found.index] as unknown as object };
   }
 
@@ -8367,6 +8404,9 @@ export class CortexOrchestrator {
 
       // Update message history with selected messages (dropping any OLDER compaction reminder — the new one supersedes it)
       this.messageHistory = compactionResume ? selectedMessages.filter((m) => !isCompactionResumeMessage(m)) : selectedMessages;
+      const keptForBoundary = this.messageHistory.slice();       // what the model keeps, reminder excluded — the persisted boundary replays exactly this
+      let persistedReminder: { id: string; text: string; appended: boolean } | null = null;
+      this.resumeDisplayBase = null;                            // a live drop supersedes the resume-time display transcript
 
       if (dropped.length > 0) this.lastPressureBand = resolveRearmBand(newTokenCount, threshold); // CORTEX_PRESSURE_NOTICE re-arms like the checkpoint rung
       if (compactionResume && dropped.length > 0) {
@@ -8389,7 +8429,9 @@ export class CortexOrchestrator {
           model: { id: model.id, provider: model.provider, apiPattern: model.api.pattern },
         } as any;
         this.messageHistory = [reminder, ...this.messageHistory];
-        try { await this.historyStore.appendMessage(this.currentSessionId, reminder); } catch { /* best-effort */ }
+        let reminderAppended = true;
+        try { await this.historyStore.appendMessage(this.currentSessionId, reminder); } catch { reminderAppended = false; /* best-effort; the boundary then carries the text */ }
+        persistedReminder = { id: (reminder as any).uuid, text, appended: reminderAppended };
         this.writeResumeMemoryFile(text, `compaction at turn ${this.turnNumber}, ${dropped.length} messages dropped, memory=${memorySource}`);
         if (this.compactionThrash.record(this.turnNumber)) { // R258: Claude Code's rule — refilled within 3 turns, 3 times in a row
           console.warn(`[Orchestrator Context] COMPACTION THRASH: the context refilled to the threshold within 3 turns of the previous compaction, 3 times in a row (turn ${this.turnNumber}, ${currentTokens} → ${newTokenCount} tokens). A tool output or file read is probably too large for the window.`);
@@ -8405,6 +8447,11 @@ export class CortexOrchestrator {
                     workspaceStateChars: workspaceState.length, sessionPath: sessionPath ?? null, ...(handoffQA ? { handoffQA } : {}) },
         }).catch(() => {});
         if (this.config.debug) console.log(`[Orchestrator Context] resume reminder injected (${resumeText.length} chars memory, task pinned=${taskText.length > 0})`);
+      }
+      // 2026-12-08: persist the drop. The file stays append-only (every message is still on disk); this ONE record tells a later /resume which
+      // messages the model kept, so the resumed history is the post-compaction one instead of the whole file again.
+      if (dropped.length > 0) {
+        await this.persistCompactBoundary({ mode: 'proactive', kept: keptForBoundary, droppedCount: dropped.length, reminder: persistedReminder, tokensBefore: currentTokens, tokensAfter: newTokenCount });
       }
       compactedForHooks = true;
 

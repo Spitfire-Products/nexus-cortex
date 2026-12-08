@@ -207,8 +207,10 @@ export function anchoredRequestEstimate(input: {
  * assistant record that carries a real usage.inputTokens > 0 (the provider's prompt_tokens of the request that produced it — the same field
  * noteRequestUsage anchors on live). Returns its index and tokens, or null when the stored session has no usage at all.
  */
-export function findResumeUsageAnchor(messages: any[]): { index: number; promptTokens: number } | null {
-  for (let i = (messages?.length ?? 0) - 1; i >= 0; i--) {
+export function findResumeUsageAnchor(messages: any[], minIndex = 0): { index: number; promptTokens: number } | null {
+  // minIndex: the first index appended AFTER the last persisted compact_boundary (buildModelView.postBoundaryIndex) — a usage record from before
+  // the cut measured the old, larger request and would over-count the compacted history.
+  for (let i = (messages?.length ?? 0) - 1; i >= Math.max(0, minIndex); i--) {
     const m = messages[i];
     if (m?.type !== 'assistant') continue;
     const n = Number(m?.usage?.inputTokens ?? 0);
