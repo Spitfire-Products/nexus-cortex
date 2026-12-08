@@ -17,7 +17,7 @@ afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const job = (o: Partial<ScheduleJob> = {}): ScheduleJob => ({ tag: '[mail poll]', everyMin: 5, prompt: 'read your mail', ...o });
 
-function harness(over: { idle?: boolean; lastKey?: number; now?: number; peek?: string } = {}) {
+function harness(over: { idle?: boolean; lastKey?: number; now?: number; env?: NodeJS.ProcessEnv; when?: (cmd: string, t: number) => Promise<boolean>; cmds?: string[] } = {}) {
   const turns: string[] = []; const notes: string[] = [];
   let now = over.now ?? 10_000_000;
   const state = { idle: over.idle ?? true, lastKey: over.lastKey ?? 0 };
@@ -26,7 +26,7 @@ function harness(over: { idle?: boolean; lastKey?: number; now?: number; peek?: 
     lastUserActivityMs: () => state.lastKey,
     runTurn: async (p) => { turns.push(p); },
     notify: (l) => notes.push(l),
-  }, { ui: 'neoncortex', file, ownerFile, now: () => now, peek: async () => over.peek ?? 'no new mail for x' });
+  }, { ui: 'neoncortex', file, ownerFile, now: () => now, env: over.env ?? {}, when: over.when ?? (async (c) => { over.cmds?.push(c); return true; }) });
   return { s, turns, notes, state, setNow: (n: number) => { now = n; } };
 }
 
@@ -71,10 +71,14 @@ describe('InSessionScheduler.tick', () => {
     h.state.lastKey = 10_000_000 - 61_000;
     expect(await h.s.tick()).toBe('[mail poll]');
   });
-  it('mailOnly jobs need unread mail', async () => {
-    saveJobs(file, [job({ mailOnly: true, mailName: 'm2-cortex' })]);
-    expect(await harness({ peek: 'no new mail for m2-cortex' }).s.tick()).toBe('none');
-    expect(await harness({ peek: '1 new message from workspace: hi' }).s.tick()).toBe('[mail poll]');
+  it('a legacy mailOnly job is converted to a `when` gate only when CORTEX_SCHEDULE_MAIL_PEEK_CMD is set; otherwise it never fires', async () => {
+    saveJobs(file, [job({ mailOnly: true, mailName: "o'brien" })]);
+    expect(await harness({ env: {} }).s.tick()).toBe('none');                                   // no template: blocked
+    const cmds: string[] = [];
+    const env = { CORTEX_SCHEDULE_MAIL_PEEK_CMD: 'peek --as {name} | grep .' };
+    expect(await harness({ env, cmds, when: async (c) => { cmds.push(c); return false; } }).s.tick()).toBe('none');   // gate silent
+    expect(cmds).toEqual([`peek --as 'o'\\''brien' | grep .`]);                                 // {name} shell-quoted
+    expect(await harness({ env, when: async () => true }).s.tick()).toBe('[mail poll]');
   });
   it('a second window does not run jobs while the first owns the schedule', async () => {
     saveJobs(file, [job()]);

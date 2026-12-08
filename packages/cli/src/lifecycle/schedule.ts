@@ -3,7 +3,7 @@
  * ticker share one implementation (library-first). Re-exported here for the CLI command and its tests.
  */
 export {
-  schedulesFile, scheduleOwnerFile, loadJobs, saveJobs, upsertJob, removeJob, dueJobs, stampJob, jobInvocation, mailGate, hasUnreadMail,
-  peekMailAsync, acquireTickLock, readScheduleOwner, liveScheduleOwner, claimScheduleOwner, releaseScheduleOwner, OWNER_STALE_MS,
+  schedulesFile, scheduleOwnerFile, loadJobs, saveJobs, upsertJob, removeJob, dueJobs, stampJob, jobInvocation, scheduleGate, scheduleGateAsync, jobGates, needsWhen, MAIL_PEEK_CMD_ENV,
+  acquireTickLock, readScheduleOwner, liveScheduleOwner, claimScheduleOwner, releaseScheduleOwner, OWNER_STALE_MS,
   InSessionScheduler, scheduledTurnPrompt, systemBootMs, type ScheduleJob, type ScheduleOwner,
 } from '@nexus-cortex/core';

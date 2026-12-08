@@ -1,6 +1,6 @@
 /**
  * ReconnectMcpServer — REAL in-process server, no mocks (2026-11-14). nexus-desktop runs in-process; Node caches ES modules by URL, so
- * before the mtime-tagged import a reconnect after `npm i -g` kept running the OLD version (macbook-cortex ran a task on desktop 0.11.4
+ * before the mtime-tagged import a reconnect after `npm i -g` kept running the OLD version (a field agent ran a task on desktop 0.11.4
  * after installing 0.11.5). The scenario runs in a CHILD node process against the built core (dist/), because vitest's module runner
  * ignores import-URL queries and would hide the bug either way.
  */

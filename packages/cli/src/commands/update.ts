@@ -14,7 +14,7 @@ export async function updateCli(opts: { browser?: boolean; desktop?: boolean } =
   const installed = installedOptionalPackages();
   const requested = OPTIONAL_KINDS.filter((k) => (k === 'browser' && opts.browser) || (k === 'desktop' && opts.desktop));
   const kinds = [...new Set([...installed, ...requested])];
-  // A package installed from an agent-home release can be NEWER than npm's latest: never roll it back (4.141.3).
+  // A package installed from a privately released build can be NEWER than npm's latest: never roll it back (4.141.3).
   const { update, keep } = splitOptionalUpdates(kinds, installedOptionalVersions(), latestPublished);
   const names = update.map((k) => OPTIONAL_PACKAGES[k]);
   for (const k of keep) console.log(theme.colors.highlight(`Keeping ${OPTIONAL_PACKAGES[k.kind]} ${k.installed}: it is newer than npm's latest (${k.latest}) — an update would downgrade it.`));

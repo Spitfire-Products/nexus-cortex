@@ -5,7 +5,7 @@
  */
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { listModels } from './commands/models/list.js';
 import { modelInfo } from './commands/models/info.js';
 import { modelsSearch } from './commands/models/search.js';
@@ -1498,8 +1498,8 @@ program
   .option('--prompt <text>', 'the prompt each run sends (add)')
   .option('--prompt-file <file>', 'read the prompt from a file (add)')
   .option('--when <command>', 'add: run only when this shell command exits 0 and prints something (e.g. a check for new work)')
-  .option('--mail-name <addr>', 'agent-home team mail address for --mail-only (needs ~/agent-home; most users want --when)')
-  .option('--mail-only', 'run only when that agent-home mail address has unread mail (team setup; most users want --when)')
+  .addOption(new Option('--mail-name <addr>', 'legacy: kept for existing scripts; use --when').hideHelp())
+  .addOption(new Option('--mail-only', 'legacy: kept for existing scripts; use --when').hideHelp())
   .option('--yolo', 'auto-approve tools in this job (unattended; the blacklist tier still refuses)')
   .option('--cwd <dir>', 'project directory the turn runs in (default: home)')
   .option('--session <id>', 'resume this session id (default: the server\'s current session)')

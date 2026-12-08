@@ -7,12 +7,15 @@
  *   - an open TUI (operator 11-14: "First class team member would mean through the tui. not as a subagent"): while a fuzzycortex /
  *     neoncortex window is open it OWNS the schedule — it writes a heartbeat (~/.cortex/schedule-owner.json) and runs due jobs as turns
  *     in ITS OWN session whenever it is idle. The ticker sees a live owner and stands down, so a job never runs twice.
- * mailOnly jobs fire only when the agent has unread mail (no turn, no spend otherwise). runAtStart jobs are also due once per runner start.
+ * A job with a `when` command fires only when that command exits 0 and prints something (no turn, no spend otherwise). runAtStart jobs are also due once per runner start.
  */
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFile, spawnSync } from 'child_process';
+
+/** Env lever: a shell command template that turns a LEGACY `mailOnly` job into a `when` gate (`{name}` = the job's `mailName`, shell-quoted). */
+export const MAIL_PEEK_CMD_ENV = 'CORTEX_SCHEDULE_MAIL_PEEK_CMD';
 
 export interface ScheduleJob {
   tag: string;            // e.g. "[mail poll]" — unique key
@@ -21,8 +24,8 @@ export interface ScheduleJob {
   session?: string;       // ticker: --resume <id>; omitted = a FRESH session per run (--new). The TUI always uses its own session.
   model?: string;
   cwd?: string;           // project the ticker's turn runs in (default: home)
-  mailName?: string;      // agent-home mail address for mailOnly (e.g. m2-cortex)
-  mailOnly?: boolean;     // fire only when that address has unread mail (the agent-home team mail; a convenience for that setup)
+  mailName?: string;      // LEGACY (still read from existing files): the `{name}` of CORTEX_SCHEDULE_MAIL_PEEK_CMD for a `mailOnly` job
+  mailOnly?: boolean;     // LEGACY: converted to a `when` gate at load time ONLY when CORTEX_SCHEDULE_MAIL_PEEK_CMD is set; otherwise the job never fires
   when?: string;          // generic gate: a shell command; the job fires only when it exits 0 AND prints something (2026-11-15)
   yolo?: boolean;         // ticker: auto-approve tools for this job. In a TUI the session's own approval mode applies.
   runAtStart?: boolean;   // also due ONCE each time a runner starts (TUI window opened; ticker = machine boot). everyMin 0 = start-only (2026-11-17)
@@ -95,16 +98,40 @@ export function jobInvocation(j: ScheduleJob, cortexJs: string): { args: string[
   return { args, env };
 }
 
-/** Does `peek` output (mail.py read --peek) show unread mail? */
-export const hasUnreadMail = (out: string): boolean => { const t = (out || '').trim(); return !!t && !/^no new mail/i.test(t); };
+const shellQuote = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`;
 
-/** mailOnly jobs pass only when `peek` (mail.py read --peek as the job's address) shows mail. Other jobs always pass. */
-export function mailGate(j: ScheduleJob, peek: (mailName: string) => string, when: (cmd: string) => boolean = whenGateSync): boolean {
-  if (j.when && !when(j.when)) return false;
-  return !j.mailOnly || hasUnreadMail(peek(j.mailName || ''));
+/**
+ * The shell commands a job must pass before it fires. Its own `when`, plus — for a LEGACY `mailOnly` job — the command built from
+ * CORTEX_SCHEDULE_MAIL_PEEK_CMD (`{name}` replaced by the job's shell-quoted `mailName`). `blocked` = a legacy mailOnly job with no such
+ * template in the environment: it must not fire (and `cortex schedule list` says it needs --when).
+ */
+export function jobGates(j: ScheduleJob, env: NodeJS.ProcessEnv = process.env): { gates: Array<{ cmd: string; timeoutMs: number }>; blocked: boolean } {
+  const gates: Array<{ cmd: string; timeoutMs: number }> = [];
+  if (j.when) gates.push({ cmd: j.when, timeoutMs: 60_000 });
+  if (!j.mailOnly) return { gates, blocked: false };
+  const tpl = String(env[MAIL_PEEK_CMD_ENV] ?? '').trim();
+  if (!tpl) return { gates, blocked: true };
+  gates.push({ cmd: tpl.split('{name}').join(shellQuote(j.mailName || '')), timeoutMs: 90_000 });   // the old peek had a 90 s budget (a mail pull can be slow)
+  return { gates, blocked: false };
 }
 
-/** The generic `when` gate (2026-11-15: --mail-only depended on a script only our team has). Runs the job's shell command; passes only when it
+/** A legacy mailOnly job with no CORTEX_SCHEDULE_MAIL_PEEK_CMD in the environment (shown by `cortex schedule list`). */
+export const needsWhen = (j: ScheduleJob, env: NodeJS.ProcessEnv = process.env): boolean => jobGates(j, env).blocked;
+
+/** True when every gate of the job passes (a job without gates always passes; a blocked legacy job never does). */
+export function scheduleGate(j: ScheduleJob, when: (cmd: string, timeoutMs: number) => boolean = whenGateSync, env: NodeJS.ProcessEnv = process.env): boolean {
+  const g = jobGates(j, env);
+  return !g.blocked && g.gates.every((x) => when(x.cmd, x.timeoutMs));
+}
+/** Async form of scheduleGate (never blocks a TUI render loop). */
+export async function scheduleGateAsync(j: ScheduleJob, when: (cmd: string, timeoutMs: number) => Promise<boolean> = whenGateAsync, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const g = jobGates(j, env);
+  if (g.blocked) return false;
+  for (const x of g.gates) if (!(await when(x.cmd, x.timeoutMs))) return false;
+  return true;
+}
+
+/** The generic `when` gate (2026-11-15). Runs the job's shell command; passes only when it
  *  exits 0 AND prints something. A missing / failing / silent command never fires the job (no turn, no spend). */
 export function whenGateSync(cmd: string, timeoutMs = 60_000): boolean {
   const r = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', timeout: timeoutMs });
@@ -113,16 +140,6 @@ export function whenGateSync(cmd: string, timeoutMs = 60_000): boolean {
 export function whenGateAsync(cmd: string, timeoutMs = 60_000): Promise<boolean> {
   return new Promise((resolve) => {
     execFile('sh', ['-c', cmd], { encoding: 'utf8', timeout: timeoutMs }, (err, stdout) => resolve(!err && !!String(stdout || '').trim()));
-  });
-}
-
-/** Async mail peek (never blocks a TUI render loop). '' when agent-home is not on this machine or the peek fails. */
-export function peekMailAsync(addr: string, timeoutMs = 90_000): Promise<string> {
-  const mail = path.join(os.homedir(), 'agent-home', 'scripts', 'mail.py');
-  if (!fs.existsSync(mail)) return Promise.resolve('');
-  return new Promise((resolve) => {
-    execFile('python3', [mail, 'read', '--peek'], { encoding: 'utf8', timeout: timeoutMs, env: { ...process.env, ...(addr ? { AGENT_HOME_MAIL_NAME: addr } : {}) } },
-      (_err, stdout) => resolve(String(stdout || '').trim()));
   });
 }
 
@@ -191,7 +208,9 @@ export interface InSessionSchedulerOptions {
   tickMs?: number;            // default 30 s
   idleGraceMs?: number;       // the user must have been quiet this long (default 60 s)
   file?: string; ownerFile?: string;
-  peek?: (mailName: string) => Promise<string>;
+  /** Runs one gate command; default whenGateAsync (exit 0 AND prints something). */
+  when?: (cmd: string, timeoutMs: number) => Promise<boolean>;
+  env?: NodeJS.ProcessEnv;
   now?: () => number;
 }
 
@@ -205,7 +224,7 @@ export class InSessionScheduler {
   private startedAtMs: number | undefined;   // runAtStart jobs are due once after this
   private readonly o: Required<Omit<InSessionSchedulerOptions, 'file' | 'ownerFile'>> & { file: string; ownerFile: string };
   constructor(private readonly h: InSessionSchedulerHooks, opts: InSessionSchedulerOptions) {
-    this.o = { tickMs: 30_000, idleGraceMs: 60_000, peek: peekMailAsync, now: Date.now, file: schedulesFile(), ownerFile: scheduleOwnerFile(), ...opts } as any;
+    this.o = { tickMs: 30_000, idleGraceMs: 60_000, when: whenGateAsync, env: process.env, now: Date.now, file: schedulesFile(), ownerFile: scheduleOwnerFile(), ...opts } as any;
   }
   /** Starts ticking. Off with CORTEX_TUI_SCHEDULER=off (the OS ticker keeps running the jobs headlessly then). */
   start(): void {
@@ -228,9 +247,8 @@ export class InSessionScheduler {
     if (this.running || !this.h.isIdle() || now - this.h.lastUserActivityMs() < this.o.idleGraceMs) return 'busy';
     const due = dueJobs(loadJobs(this.o.file), now, { startedAtMs: this.startedAtMs });
     for (const j of due) {
-      if (j.when && !(await whenGateAsync(j.when))) continue;
-      if (j.mailOnly && !hasUnreadMail(await this.o.peek(j.mailName || ''))) continue;
-      // re-check after the (slow) peek: the user may have started typing or a turn may have begun
+      if (!(await scheduleGateAsync(j, this.o.when, this.o.env))) continue;
+      // re-check after the (slow) gate: the user may have started typing or a turn may have begun
       if (this.running || !this.h.isIdle() || this.o.now() - this.h.lastUserActivityMs() < this.o.idleGraceMs) return 'busy';
       this.running = true;
       stampJob(this.o.file, j.tag, { lastRunMs: this.o.now(), lastRunner: `tui:${process.pid}` });   // stamp BEFORE: a crash never re-fires in a loop

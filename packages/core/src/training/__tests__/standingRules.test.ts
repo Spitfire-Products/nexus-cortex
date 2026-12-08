@@ -148,10 +148,8 @@ describe('lever + apply', () => {
     expect(loadStandingRules({ CORTEX_STANDING_RULES_FILE: dir } as NodeJS.ProcessEnv)).toEqual([]); // a directory: read error → []
   });
 
-  it('the fleet rules file (agent-home tripwires.tsv) compiles in JS when present', () => {
-    const p = path.join(os.homedir(), 'agent-home', 'scripts', 'recall', 'tripwires.tsv');
-    if (!fs.existsSync(p)) return;
-    const lines = fs.readFileSync(p, 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#')).length;
-    expect(parseStandingRules(fs.readFileSync(p, 'utf8')).length).toBe(lines);
+  it('a rules file with comments and blank lines parses to exactly its rule lines', () => {
+    const text = '# header\n\na\\b\tid1\ttext one\n  \nc\td2\ttext two\n# trailing\n';
+    expect(parseStandingRules(text).map((r) => r.id)).toEqual(['id1', 'd2']);
   });
 });

@@ -9,10 +9,10 @@
  * per-file cooldown, a character budget per injection, and a harness-specific score floor.
  *
  * DARK: CORTEX_RECALL === 'true' only; in no profile bundle. Off ⇒ nothing is read, spawned or queued. Everything fails open (never throws).
- * 2026-12-07 (port of the agent-home recall.py fixes): big memory dirs are SHARDED (sgrep rebuilds a whole directory index when any file in it changes,
+ * 2026-12-07 (port of the fixes made to the reference recall script): big memory dirs are SHARDED (sgrep rebuilds a whole directory index when any file in it changes,
  * ~11 s for 560 memories — recall returned nothing right after a memory write; a shard re-indexes in ~1 s), a call that outlives its budget is answered by
  * a pure-TS lexical ranker (never a stalled prompt), machine text is stripped from the query, and retired checkpoints are never injected.
- * Scoring mirrors agent-home scripts/recall/recall.py: (semantic + 0.02·min(bm25,40)) × weight — ABSOLUTE (sgrep's `fused` is relative to
+ * Scoring mirrors that reference script: (semantic + 0.02·min(bm25,40)) × weight — ABSOLUTE (sgrep's `fused` is relative to
  * each corpus's own top hit, so every corpus's #1 would look equal).
  */
 import { createHash } from 'crypto';
@@ -44,7 +44,7 @@ export const ISOLATED_MIN_SCORE = 0.65;
 export const ISOLATED_MIN_GAP = 0.4;
 
 /** How long recall waits for sgrep before answering lexically (the whole call, all corpora). */
-// 2026-12-08 field measurement (macbook-cortex, Intel Mac, WARM index): the sgrep pass over 17 memory shards + skills + knowledge takes ~2.8 s, so a 2.5 s
+// 2026-12-08 field measurement (Intel Mac client, WARM index): the sgrep pass over 17 memory shards + skills + knowledge takes ~2.8 s, so a 2.5 s
 // budget lost EVERY prompt to the lexical fallback by ~0.3 s. 5 s keeps the better ranker on slow machines; fast machines answer in well under 1 s.
 export const SGREP_BUDGET_MS = 5000;
 /** The per-sgrep-process cap (a killed cold build is finished detached by warmSgrep). */
@@ -88,7 +88,7 @@ export function shouldRecallPrompt(prompt: string, source: string | null | undef
   const p = stripMachineText(prompt);
   if (p.length < 20) return false;
   if (source === 'schedule') return false;
-  // The scheduler wraps its prompts as `[scheduled [mail poll]] [mail poll] …` (m2-cortex 12-07: all 6 trial injections were keyed on that
+  // The scheduler wraps its prompts as `[scheduled [mail poll]] [mail poll] …` (field 12-07: all 6 trial injections were keyed on that
   // boilerplate because the old pattern only matched a prompt that STARTS with the bare tag).
   const poll = /^(\[scheduled\b[^\n]{0,80}?\]\]?\s*)?\[(idle cache-warm|session-monitor|desktop-feedback loop|mail poll|self-check|wake-check|resume-check)/i;
   if (/^\[scheduled\b/i.test(p)) return false;
@@ -96,7 +96,7 @@ export function shouldRecallPrompt(prompt: string, source: string | null | undef
   return true;
 }
 
-/** A memory whose own header says HISTORY ONLY / SUPERSEDED is a retired checkpoint: it must never outrank its successor (m2-cortex 12-06). */
+/** A memory whose own header says HISTORY ONLY / SUPERSEDED is a retired checkpoint: it must never outrank its successor (field 12-06). */
 export function isHistoryOnly(file: string): boolean {
   try { const fd = fs.openSync(file, 'r'); try { const buf = Buffer.alloc(1500); const n = fs.readSync(fd, buf, 0, 1500, 0); return /HISTORY ONLY|SUPERSEDED/.test(buf.toString('utf8', 0, n)); } finally { fs.closeSync(fd); } } catch { return false; }
 }
@@ -109,7 +109,7 @@ export function recallWeight(label: Corpus['label'], file: string): number {
   const b = path.basename(file);
   if (label === 'skill' || label === 'knowledge' || label === 'history') return 1;
   if (isHistoryOnly(file)) return 0.45;
-  if (/^resume-[0-9a-f]{8}-/.test(b)) return 0.45;                // another session's compaction checkpoint (m2-cortex 12-07: ranked #1 for the wrong session)
+  if (/^resume-[0-9a-f]{8}-/.test(b)) return 0.45;                // another session's compaction checkpoint (field 12-07: ranked #1 for the wrong session)
   if (b.startsWith('session-resume-')) return 0.7;               // history: its lessons live in the topic memories
   if (b === 'ARCHIVE_INDEX.md' || b === 'MEMORY.md' || b === 'MEMORY.archive.md') return 0.8;
   if (/^(feedback|reference|project|stdb-|workspace-)/.test(b)) return 1.06;
@@ -123,11 +123,11 @@ export const absoluteScore = (semantic: number, bm25: number): number => semanti
  * static sgrep cannot dlopen its tree-sitter parsers for the .py/.js/.sh files inside skills, so it printed nothing, silently), skipped symlinked
  * dirs, and pulled changelogs/scripts as noise. Each staged skill keeps a `.src` file with the real path; parseSgrep remaps hits to it.
  */
-export function stageSkills(home: string): string | null {
+export function stageSkills(home: string, extraSkillRoots: string[] = []): string | null {
   const stage = path.join(home, '.cache', 'sgrep-recall', 'skills-md');
   const found = new Map<string, string>(); const names = new Set<string>(); const hashes = new Set<string>();
-  // the third root is a legacy team layout, honoured only when it exists; it will be removed (use CORTEX_RECALL_EXTRA_DIRS for knowledge directories)
-  for (const root of [path.join(home, '.claude', 'skills'), path.join(home, '.cortex', 'skills'), path.join(home, 'agent-home', 'skills')]) {
+  // extra skills roots (`skills=<dir>` entries of CORTEX_RECALL_EXTRA_DIRS) rank after the two built-in ones when a skill name repeats
+  for (const root of [path.join(home, '.claude', 'skills'), path.join(home, '.cortex', 'skills'), ...extraSkillRoots]) {
     let entries: string[] = []; try { entries = fs.readdirSync(root).sort(); } catch { continue; }
     for (const n of entries) {
       try { const f = path.join(root, n, 'SKILL.md'); if (fs.statSync(f).isFile() && !names.has(n)) {
@@ -153,13 +153,13 @@ export function stageSkills(home: string): string | null {
  * sgrep's index is all-or-nothing per directory: when any file changes, EVERY file is re-chunked and re-embedded (~11 s for 557 memories), so recall
  * found nothing for the prompt that followed a memory write. Stage a big directory into MEMORY_SHARDS shard directories (hash of the file NAME; copies
  * keep mtime; a `.srcdir` file per shard names the real directory; stale copies are removed) and index those instead: a changed file dirties ONE shard
- * (~1 s). Same layout as agent-home recall.py (`<cache>/mem-shards/<md5(realpath)[:8]>/NN`). Any staging failure ⇒ the real directory.
+ * (~1 s). Same layout as the reference recall script (`<cache>/mem-shards/<md5(realpath)[:8]>/NN`). Any staging failure ⇒ the real directory.
  */
 export function stageMemory(dir: string, home: string, shards: number = MEMORY_SHARDS): string[] {
   let names: string[];
-  try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.md') && !f.includes('.agent-home-conflict')).sort(); } catch { return [dir]; }
+  try { names = fs.readdirSync(dir).filter((f) => f.endsWith('.md') && !isConflictFile(f)).sort(); } catch { return [dir]; }
   // Checkpoints (session-resume-*, resume-<session>-*) are huge and quote everything, so their chunks took sgrep's top-n slots and pushed the
-  // small memory that answers the question out of the result (m2-cortex 12-08: 3 of 3 top slots = its own checkpoint). They get their OWN staged
+  // small memory that answers the question out of the result (field 12-08: 3 of 3 top slots = its own checkpoint). They get their OWN staged
   // directory (`ckpt`), which is only searched when the prompt asks for a resume.
   const ckpt = names.filter(isCheckpointName);
   const small = names.length < SHARD_MIN_FILES || shards < 2;
@@ -216,14 +216,21 @@ export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir
     const root = path.join(home, '.claude', 'projects');
     for (const d of fs.readdirSync(root).sort()) add('peer-memory', path.join(root, d, 'memory'), 0.6);
   } catch { /* none */ }
-  const staged = stageSkills(home); if (staged) add('skill', staged, 0.8);
-  add('knowledge', path.join(home, 'agent-home', 'knowledge'), EXTRA_DIR_WEIGHT);   // legacy team layout: kept only while the directory exists, to be removed — new installs use CORTEX_RECALL_EXTRA_DIRS
-  for (const x of extraDirs(env)) { try { if (!fs.statSync(x.dir).isDirectory()) continue; const real = fs.realpathSync(x.dir); if (seen.has(real)) continue; seen.add(real); out.push({ label: 'knowledge', tag: x.tag, dir: x.dir, weight: EXTRA_DIR_WEIGHT }); } catch { /* absent */ } }
+  const extras = extraDirs(env);
+  const staged = stageSkills(home, extras.filter(isSkillsEntry).map((x) => x.dir)); if (staged) add('skill', staged, 0.8);
+  for (const x of extras) { if (isSkillsEntry(x)) continue; try { if (!fs.statSync(x.dir).isDirectory()) continue; const real = fs.realpathSync(x.dir); if (seen.has(real)) continue; seen.add(real); out.push({ label: 'knowledge', tag: x.tag, dir: x.dir, weight: EXTRA_DIR_WEIGHT }); } catch { /* absent */ } }
   if (historyEnabled(env) && canonStoreDir(env)) for (const dir of historyShardDirs(historyDocsDir(env))) out.push({ label: 'history', dir, weight: HISTORY_WEIGHT });
   return out;
 }
 
-/** `CORTEX_RECALL_EXTRA_DIRS`: extra knowledge directories, separated by the platform path delimiter; each entry `label=dir` or just `dir`. */
+/** A markdown file a sync tool set aside after a merge conflict: a dot-segment of its name contains `-conflict` (`note.sync-conflict.md`, `note.sync-conflict-1.md`). Never recalled. */
+export function isConflictFile(name: string): boolean { return /\.[^./\\]*-conflict[^./\\]*(?=\.|$)/.test(path.basename(name)); }
+
+/** `skills=<dir>` / `skill=<dir>` in CORTEX_RECALL_EXTRA_DIRS: a skills ROOT (each subfolder holds a SKILL.md), not a knowledge directory. */
+const isSkillsEntry = (x: { tag?: string }): boolean => x.tag === 'skills' || x.tag === 'skill';
+
+/** `CORTEX_RECALL_EXTRA_DIRS`: extra directories, separated by the platform path delimiter; each entry `label=dir` or just `dir`. Knowledge
+ *  directories are searched as written (the label is shown in the injected line); the reserved label `skills` (or `skill`) names an extra SKILLS root. */
 export function extraDirs(env: NodeJS.ProcessEnv = process.env): Array<{ tag?: string; dir: string }> {
   const out: Array<{ tag?: string; dir: string }> = [];
   for (const raw of String(env.CORTEX_RECALL_EXTRA_DIRS ?? '').split(path.delimiter)) {
@@ -258,7 +265,7 @@ export function parseSgrep(stdout: string, corpus: Corpus): RecallHit[] {
   if (!Array.isArray(rows)) return [];
   const out: RecallHit[] = []; const srcdirs = new Map<string, string | null>();
   for (const r of rows) {
-    if (!r || typeof r.path !== 'string' || r.path.includes('.agent-home-conflict')) continue;
+    if (!r || typeof r.path !== 'string' || isConflictFile(r.path)) continue;
     if (corpus.label === 'skill' && path.basename(r.path) !== 'SKILL.md') continue; // real skill parents also hold scripts/changelogs/personas: noise
     let abs = path.isAbsolute(r.path) ? r.path : path.join(corpus.dir, r.path);
     if (corpus.label === 'memory' || corpus.label === 'peer-memory') abs = realMemoryPath(abs, srcdirs);   // a hit in a staged shard → the real file, BEFORE the weight reads its header
@@ -398,7 +405,7 @@ async function waitForWarm(corpora: Corpus[], cacheDir: string, maxMs: number): 
 function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string, timeoutMs: number = SGREP_TIMEOUT_MS): Promise<RecallHit[]> {
   return new Promise((resolve) => {
     try {
-      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', '40',   // sgrep lists exact-identifier matches FIRST and cuts at -n; this caller re-ranks by its own absolute score, so it asks for plenty (m2-cortex 12-08: the answering file was 10th behind 9 identifier hits)
+      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', '40',   // sgrep lists exact-identifier matches FIRST and cuts at -n; this caller re-ranks by its own absolute score, so it asks for plenty (field 12-08: the answering file was 10th behind 9 identifier hits)
         query, corpus.dir], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => {
           if (!err) { const hits = parseSgrep(String(stdout), corpus); return resolve(corpus.label === 'history' ? rescoreHistory(hits, query, corpus.weight) : hits); }
@@ -497,7 +504,7 @@ export function lexicalRank(query: string, corpora: Corpus[], maxFiles = 4000): 
       if (seen > maxFiles) return;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) { walk(corpus, p); continue; }
-      if (!e.name.endsWith('.md') || e.name.includes('.agent-home-conflict') || (corpus.label === 'skill' && e.name !== 'SKILL.md')) continue;
+      if (!e.name.endsWith('.md') || isConflictFile(e.name) || (corpus.label === 'skill' && e.name !== 'SKILL.md')) continue;
       seen++;
       let raw: string; try { raw = fs.readFileSync(p, 'utf8').slice(0, 120_000); } catch { continue; }
       let abs = p;
@@ -653,7 +660,7 @@ export function formatRecallContext(hits: RecallHit[], query?: string): string |
 }
 
 /** Rolling window (in prompts) over which CORTEX_RECALL_MAX applies. Operator 12-08: a LIFETIME cap of 6 made recall go silent for the rest
- *  of a long-lived session (m2-cortex: six injections, then nothing for hours) — the cost bound must be a RATE, not a one-off allowance. */
+ *  of a long-lived session (field: six injections, then nothing for hours) — the cost bound must be a RATE, not a one-off allowance. */
 export const RECALL_WINDOW_PROMPTS = 40;
 
 /** Why the last choose() injected nothing (null when it injected). Banked as a `recall_skipped` event so "no injection" is never ambiguous. */
@@ -667,7 +674,7 @@ const HISTORY_Q = new RegExp([
   String.raw`\balready\s+(?:been\s+)?(?:done|addressed|built|fixed|covered|handled|tried|decided|discussed|solved|implemented|looked|investigated|answered|written|exist\w*)\b`,
   String.raw`\b(?:previously|last\s+time|in\s+the\s+past|a\s+while\s+ago|earlier\s+(?:today|this\s+week|session)|yesterday|last\s+(?:week|night|session))\b`,
 ].join('|'), 'i');
-/** The prompt reads as a question about EARLIER work or an earlier decision (same rule as agent-home recall.py `looks_like_history`). */
+/** The prompt reads as a question about EARLIER work or an earlier decision (same rule as the reference recall script). */
 export function looksLikeHistory(q: string): boolean { return HISTORY_Q.test(q ?? ''); }
 const HISTORY_FILLER = new Set('already ever previously before decided decide discussed earlier yesterday last time past while week night session work worked working about again remember recall'.split(' '));
 /** Up to `n` search terms from a prompt: stop words and history filler out, longest first. */

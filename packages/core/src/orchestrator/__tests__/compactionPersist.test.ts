@@ -1,6 +1,6 @@
 /**
  * 2026-12-08 field defect: compaction was never persisted. The in-memory history lost the dropped messages but the append-only session file kept
- * every one, so a /resume reloaded all of them (m2-cortex 67dd864d: real 286,561 tokens before a restart, 427,268 -> 446,961 after, 95-99% of the
+ * every one, so a /resume reloaded all of them (a field agent 67dd864d: real 286,561 tokens before a restart, 427,268 -> 446,961 after, 95-99% of the
  * 451,724 threshold; macbook 2c20983c: one compaction per restart, pre-compaction estimates 488k -> 532k -> 626k -> 816k).
  * Now a compaction appends ONE `compact_boundary` record (kept message ids + the reminder id); resume rebuilds the model view from the LAST boundary.
  * Real JSONLHistoryStore on a temp dir; the orchestrator is a prototype shell with a fake budget manager (no model, no network).

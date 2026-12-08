@@ -5,7 +5,7 @@ semantic answer over a corpus — first the nexus-cortex library docs themselves
 then any user-specified corpus: e.g. install on a CRD server, point it at their SOP database, put a search box in front of it on the intranet.
 Name: **`@nexus-cortex/librarian`** (binary `nexus-librarian`, user verb `/ask`, `cortex ask`). License: **AGPL-3.0-only OR LicenseRef-Spitfire-Commercial**,
 same as browser/desktop (the commercial licence covers per-customer installs). It is a SEPARATE package/repo (`nexus-cortex-librarian`): excluded from
-the main export (`deploy-nexus-cortex.sh` --exclude), ignored by changesets, released like desktop (agent-home release + npm).
+the main export (`deploy-nexus-cortex.sh` --exclude), ignored by changesets, released like desktop (a private release channel + npm).
 
 ## Surfaces (one core, thin faces — the TUIs hold no logic)
 1. **MCP server** (stdio; `nexus-librarian serve --stdio`): tools `corpus_list`, `corpus_search {query, corpus?, k?}`, `corpus_answer {query, corpus?, k?}`.
@@ -36,7 +36,7 @@ Built-in corpus `cortex-docs` (later): the public docs/user guide snapshot bundl
 
 ## Measurement (skill `harness-lever-development`)
 `nexus-librarian eval cases.tsv` — query<TAB>expected file basenames (or `-` for "should surface nothing"): target-in-top-K, negatives that fire, precision. Same method as
-`agent-home/scripts/recall/tune.py` (labelled prompts, never tail precision). A retrieval change ships only with its eval numbers.
+the team's recall tuning script (labelled prompts, never tail precision). A retrieval change ships only with its eval numbers.
 
 ## Privacy / security
 Local-only by default, no telemetry. HTTP binds 127.0.0.1 unless told otherwise and requires a key; corpus paths are read-only; answers cite files, never invent them

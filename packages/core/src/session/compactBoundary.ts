@@ -1,6 +1,6 @@
 /**
  * Persisted compaction (2026-12-08). A compaction drops messages from the IN-MEMORY history only; the session file is append-only and keeps
- * every message, so a later /resume used to reload everything the compaction had dropped (field: m2-cortex 67dd864d, 286,561 real tokens before a
+ * every message, so a later /resume used to reload everything the compaction had dropped (field: a field agent 67dd864d, 286,561 real tokens before a
  * restart -> 427,268..446,961 after, 95-99% of the 451,724 threshold; macbook 2c20983c compacted once per restart, 488k -> 532k -> 626k -> 816k).
  *
  * The orchestrator now appends ONE `compact_boundary` system record per compaction that dropped messages: the ids of the messages the model

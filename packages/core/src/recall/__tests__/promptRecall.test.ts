@@ -10,7 +10,7 @@ import path from 'path';
 import {
   shouldRecallPrompt, RECALL_WINDOW_PROMPTS, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
-  kickHistoryBuild, rescoreHistory, extraDirs, historyShardDirs, canonStoreDir, historyDocsDir, historyEnabled,
+  kickHistoryBuild, rescoreHistory, extraDirs, isConflictFile, historyShardDirs, canonStoreDir, historyDocsDir, historyEnabled,
   stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, looksLikeHistory, historyTerms, historyPointer, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
 
@@ -58,10 +58,10 @@ describe('scoring', () => {
 describe('corpora + binary', () => {
   it('own harness store first, peer Claude Code store lower, skills and knowledge; symlinked dirs deduped', () => {
     write(path.join(home, '.cortex/memory/a.md'), 'x'); write(path.join(home, '.claude/projects/-p/memory/b.md'), 'y');
-    write(path.join(home, '.cortex/skills/s/SKILL.md'), 'z'); write(path.join(home, 'agent-home/knowledge/k.md'), 'k');
+    write(path.join(home, '.cortex/skills/s/SKILL.md'), 'z'); write(path.join(home, 'notes/knowledge/k.md'), 'k');
     fs.symlinkSync(path.join(home, '.cortex/skills'), path.join(home, '.claude-skills-link'));
     fs.mkdirSync(path.join(home, '.claude'), { recursive: true }); fs.symlinkSync(path.join(home, '.cortex/skills'), path.join(home, '.claude/skills'));
-    const cs = discoverCorpora({ HOME: home } as NodeJS.ProcessEnv);
+    const cs = discoverCorpora({ HOME: home, CORTEX_RECALL_EXTRA_DIRS: `knowledge=${path.join(home, 'notes/knowledge')}` } as NodeJS.ProcessEnv);
     expect(cs.map((c) => c.label)).toEqual(['memory', 'peer-memory', 'skill', 'knowledge']);
     const sk = cs.find((c) => c.label === 'skill')!;   // skills are STAGED: only SKILL.md copies, with the real path in .src
     expect(fs.readFileSync(path.join(sk.dir, 's', 'SKILL.md'), 'utf8')).toBe('z');
@@ -228,7 +228,7 @@ describe('sharded staging of big memory directories (fix 1)', () => {
     expect(fs.readFileSync(changed[0]!, 'utf8')).toContain('learned something new');
   });
   it('removes the staged copy of a deleted memory and ignores merge-conflict artefacts', () => {
-    const big = path.join(home, 'big'); bigMemory(big, 100, { 'note-x.agent-home-conflict-1.md': 'merge junk' });
+    const big = path.join(home, 'big'); bigMemory(big, 100, { 'note-x.sync-conflict-1.md': 'merge junk' });
     const first = stagedFiles(stageMemory(big, home)); expect(first.length).toBe(100); expect(first.some((f) => f.includes('conflict'))).toBe(false);
     fs.rmSync(path.join(big, 'note-007.md')); const second = stagedFiles(stageMemory(big, home));
     expect(second.length).toBe(99); expect(second.some((f) => f.endsWith('note-007.md'))).toBe(false);
@@ -435,7 +435,7 @@ describe('score floor default', () => {
   });
 });
 
-describe('scheduled-wrapper prompts never get recall (m2-cortex 12-07)', () => {
+describe('scheduled-wrapper prompts never get recall (field 12-07)', () => {
   it('skips a prompt that starts with the scheduler wrapper', () => {
     expect(shouldRecallPrompt('[scheduled [mail poll]] [mail poll] CONTEXT FIRST (operator 2026-11-28): every scheduled run can be a brand-new session. read the entry-point checkpoint', null)).toBe(false);
     expect(shouldRecallPrompt('[scheduled [self-check]] [self-check] CONTEXT FIRST: read the entry-point checkpoint and report versions', undefined)).toBe(false);
@@ -473,7 +473,7 @@ describe('recall cap is a rolling rate and skips are explained (operator 12-08)'
   });
 });
 
-describe('checkpoints get their own staged directory (m2-cortex 12-08: its checkpoint took every top slot)', () => {
+describe('checkpoints get their own staged directory (field 12-08: its checkpoint took every top slot)', () => {
   it('a small directory with a checkpoint is staged: topic memories in one dir, checkpoints in `ckpt`', () => {
     const d = path.join(home, 'smallck'); bigMemory(d, 5, { 'session-resume-2026-12-08.md': 'checkpoint body', 'resume-a6a8b721-x.md': 'other session', 'feedback-live.md': 'live' });
     const dirs = stageMemory(d, home); const ck = dirs.find((x) => path.basename(x) === 'ckpt')!; const main = dirs.filter((x) => x !== ck);
@@ -620,9 +620,26 @@ describe('CORTEX_RECALL_EXTRA_DIRS (generic replacement for team-layout corpora)
     const f = path.join(a, 'k.md'); fs.writeFileSync(f, '---\nname: k\ndescription: d\n---\nbody');
     expect(formatRecallContext([hit({ label: 'knowledge', tag: 'team', abs: f, file: f, text: 'fact' })])).toContain('- [team] ');
   });
-  it('the legacy team directory is still honoured while it exists', () => {
-    fs.mkdirSync(path.join(home, 'agent-home', 'knowledge'), { recursive: true });
-    expect(discoverCorpora({ HOME: home } as NodeJS.ProcessEnv).some((c) => c.label === 'knowledge' && c.dir.endsWith(path.join('agent-home', 'knowledge')))).toBe(true);
+  it('a team layout under the home directory is NOT read unless it is named in the lever', () => {
+    fs.mkdirSync(path.join(home, 'team', 'knowledge'), { recursive: true }); write(path.join(home, 'team', 'skills', 's1', 'SKILL.md'), 'skill body');
+    const cs = discoverCorpora({ HOME: home } as NodeJS.ProcessEnv);
+    expect(cs.some((c) => c.label === 'knowledge')).toBe(false); expect(cs.some((c) => c.label === 'skill')).toBe(false);
     expect(extraDirs({} as NodeJS.ProcessEnv)).toEqual([]);
+  });
+  it('`skills=<dir>` names an extra SKILLS root (subfolders hold SKILL.md); `knowledge=<dir>` a knowledge directory; built-in roots win a repeated name', () => {
+    const k = path.join(home, 'team', 'knowledge'); const sk = path.join(home, 'team', 'skills');
+    write(path.join(k, 'fact.md'), 'a fact'); write(path.join(sk, 'only-extra', 'SKILL.md'), 'extra skill'); write(path.join(sk, 'both', 'SKILL.md'), 'extra copy');
+    write(path.join(home, '.cortex/skills/both/SKILL.md'), 'builtin copy');
+    const env = { HOME: home, CORTEX_RECALL_EXTRA_DIRS: `knowledge=${k}${path.delimiter}skills=${sk}` } as NodeJS.ProcessEnv;
+    const cs = discoverCorpora(env);
+    expect(cs.filter((c) => c.label === 'knowledge').map((c) => [c.tag, c.dir])).toEqual([['knowledge', k]]);   // the skills root is not a knowledge corpus
+    const skill = cs.find((c) => c.label === 'skill')!;
+    expect(fs.readFileSync(path.join(skill.dir, 'only-extra', 'SKILL.md'), 'utf8')).toBe('extra skill');
+    expect(fs.readFileSync(path.join(skill.dir, 'both', 'SKILL.md'), 'utf8')).toBe('builtin copy');
+    expect(fs.readFileSync(path.join(skill.dir, 'only-extra', '.src'), 'utf8')).toBe(fs.realpathSync(path.join(sk, 'only-extra', 'SKILL.md')));
+  });
+  it('isConflictFile: a dot-segment containing -conflict marks a sync artefact; ordinary names do not', () => {
+    for (const n of ['note.sync-conflict.md', 'note.sync-conflict-1.md', 'a/b/note.sync-conflict-20260101-abc.md']) expect(isConflictFile(n)).toBe(true);
+    for (const n of ['note.md', 'conflict-resolution.md', 'my-conflict-notes.md', 'note.conflict.md', 'a.b-conflict/note.md']) expect(isConflictFile(n)).toBe(false);
   });
 });

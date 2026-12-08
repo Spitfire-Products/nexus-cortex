@@ -23,7 +23,7 @@ adapter, the steering stack (mentor/helper) and the decisions store; TUIs stay t
 ## 2. Phase 1 — `CORTEX_STANDING_RULES` (tool-time lens)
 - Rules file: `CORTEX_STANDING_RULES_FILE`, else `<CORTEX_HOME|~>/.cortex/standing-rules.tsv`. Lines `regex<TAB>id<TAB>rule[<TAB>tools]`;
   `#` comments and bad regexes are skipped (fail-open, never throws). `tools` = comma list of tool names, default `Bash,Shell`.
-  One source of truth for the fleet = agent-home `scripts/recall/tripwires.tsv` (linked to the path above by setup-client).
+  A team keeps ONE rules file and points every machine at it (a symlink to the path above, or `CORTEX_STANDING_RULES_FILE`).
 - Match key = the tool call's command text (`input.command` | `input.cmd`), heredoc bodies stripped (text written into a file is not a command).
 - Delivery = `<system-reminder>STANDING RULE (<id>): <rule></system-reminder>` prepended after every other lens; max 2 rules / result,
   ≤ 600 chars; the same rule is not repeated within `CORTEX_STANDING_RULES_COOLDOWN` tool calls of the session (default 25).
@@ -31,8 +31,8 @@ adapter, the steering stack (mentor/helper) and the decisions store; TUIs stay t
 - Gate: string `'true'` only. Not part of any profile bundle. Registered in SettingsSchema, master `.env` (+LEDGER), effectiveConfig GROUPS.
 
 ## 3. Phase 2 — `CORTEX_RECALL` (prompt-time, interactive only) — design, not yet built
-- Retrieval: sgrep from `~/.cortex/bin` over THIS harness's memory (`~/.cortex/memory`, project `.cortex/memory`) + skills + agent-home
-  knowledge, own store first (the peer Claude Code store lower), same-subject dedupe by frontmatter `name`, harness-specific score floor;
+- Retrieval: sgrep from `~/.cortex/bin` over THIS harness's memory (`~/.cortex/memory`, project `.cortex/memory`) + skills + extra
+  knowledge / skills directories (`CORTEX_RECALL_EXTRA_DIRS`), own store first (the peer Claude Code store lower), same-subject dedupe by frontmatter `name`, harness-specific score floor;
   TS lexical fallback; no Python.
 - Delivery: ONE ephemeral-budgeted attachment on the NEW user turn (tail), per-session token cap, per-file cooldown, dropped on
   compaction, never on scheduled/poll prompts, never in headless one-shot or any bench profile. Exact channel decided after the

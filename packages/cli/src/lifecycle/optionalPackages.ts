@@ -57,8 +57,8 @@ export function cmpVersions(a: string, b: string): number {
 }
 
 /**
- * 2026-12-06 (macbook-cortex: `cortex update` silently downgraded @nexus-cortex/desktop 0.11.7 -> 0.11.6). A package version shipped as an
- * agent-home RELEASE outranks npm `latest` and may never be on npm at all; `npm install -g pkg@latest` then rolls it back with no warning.
+ * 2026-12-06 (field report: `cortex update` silently downgraded @nexus-cortex/desktop 0.11.7 -> 0.11.6). A package version shipped as a
+ * privately released build outranks npm `latest` and may never be on npm at all; `npm install -g pkg@latest` then rolls it back with no warning.
  * An installed version that is NEWER than the registry's latest is therefore KEPT (and said so); older or equal is updated as before.
  * `latest` unknown (offline) -> update as before: the install fails visibly and leaves the previous version in place.
  */

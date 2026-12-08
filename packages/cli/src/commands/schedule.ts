@@ -1,6 +1,6 @@
 /**
  * `cortex schedule` — durable loops / crons for the cortex agent (2026-11-14). Core + rationale: ../lifecycle/schedule.ts.
- *   cortex schedule add "<tag>" (--every <min> | --run-at-start) (--prompt <text> | --prompt-file <f>) [--run-at-start] [--mail-name <addr> --mail-only] [--yolo] [--cwd <dir>] [--session <id>] [--model <id>]
+ *   cortex schedule add "<tag>" (--every <min> | --run-at-start) (--prompt <text> | --prompt-file <f>) [--run-at-start] [--when <cmd>] [--yolo] [--cwd <dir>] [--session <id>] [--model <id>]
  *   cortex schedule list | remove "<tag>" | enable|disable "<tag>" | run-due [--dry-run] | install | uninstall
  * `install` registers ONE OS ticker (launchd every 60 s on macOS, a crontab line on Linux) that runs `cortex schedule run-due`.
  */
@@ -9,7 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { acquireTickLock, dueJobs, jobInvocation, liveScheduleOwner, loadJobs, mailGate, removeJob, saveJobs, schedulesFile, systemBootMs, upsertJob, type ScheduleJob } from '../lifecycle/schedule.js';
+import { acquireTickLock, dueJobs, jobInvocation, liveScheduleOwner, loadJobs, needsWhen, removeJob, saveJobs, scheduleGate, schedulesFile, systemBootMs, upsertJob, type ScheduleJob } from '../lifecycle/schedule.js';
 
 const CORTEX_JS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'cortex.js');
 const LOG = path.join(os.homedir(), '.cortex', 'schedule.log');
@@ -18,13 +18,6 @@ const PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.nexus-cort
 const CRON_MARK = '# nexus-cortex schedule ticker';
 
 function log(line: string) { fs.mkdirSync(path.dirname(LOG), { recursive: true }); fs.appendFileSync(LOG, `${new Date().toISOString()} ${line}\n`); }
-
-function peekMail(addr: string): string {
-  const mail = path.join(os.homedir(), 'agent-home', 'scripts', 'mail.py');
-  if (!fs.existsSync(mail)) return '';
-  const r = spawnSync('python3', [mail, 'read', '--peek'], { encoding: 'utf8', timeout: 90_000, env: { ...process.env, ...(addr ? { AGENT_HOME_MAIL_NAME: addr } : {}) } });
-  return (r.stdout || '').trim();
-}
 
 /** PATH for the OS ticker. launchd/cron give a minimal PATH, so tools the agent relies on vanished in scheduled turns (macbook 11-14: cliclick in
  *  ~/.local/bin, screencapture in /usr/sbin; /opt/homebrew is the Apple-silicon prefix only). Use the INSTALLING shell's PATH (the user's own),
@@ -57,13 +50,13 @@ export async function scheduleCli(op: string, tag: string | undefined, o: Record
       if (!prompt || !(every >= 1 || (runAtStart && every === 0))) throw new Error('add needs --every <minutes ≥ 1> (or --run-at-start) and --prompt or --prompt-file');
       const j: ScheduleJob = { tag, everyMin: every, prompt, ...(runAtStart ? { runAtStart: true } : {}), ...(o.session ? { session: o.session } : {}), ...(o.model ? { model: o.model } : {}),
         ...(o.cwd ? { cwd: path.resolve(o.cwd) } : {}), ...(o.mailName ? { mailName: o.mailName } : {}), ...(o.when ? { when: String(o.when) } : {}), mailOnly: !!o.mailOnly, yolo: !!o.yolo, enabled: true };
-      saveJobs(file, upsertJob(jobs, j)); console.log(`[schedule] ${tag}: ${every >= 1 ? `every ${every} min` : 'only'}${runAtStart ? `${every >= 1 ? ',' : ''} at each start (window open / machine boot)` : ''}${j.mailOnly ? `, only with unread mail for ${j.mailName}` : ''}${j.when ? `, only when \`${j.when}\` prints something` : ''}${j.yolo ? ', auto-approve ON' : ''}`); return;
+      saveJobs(file, upsertJob(jobs, j)); console.log(`[schedule] ${tag}: ${every >= 1 ? `every ${every} min` : 'only'}${runAtStart ? `${every >= 1 ? ',' : ''} at each start (window open / machine boot)` : ''}${j.mailOnly ? ', legacy mail-only job (gate comes from CORTEX_SCHEDULE_MAIL_PEEK_CMD; prefer --when)' : ''}${j.when ? `, only when \`${j.when}\` prints something` : ''}${j.yolo ? ', auto-approve ON' : ''}`); return;
     }
     case 'remove': saveJobs(file, removeJob(jobs, tag || '')); console.log(`[schedule] removed ${tag}`); return;
     case 'enable': case 'disable': saveJobs(file, jobs.map((j) => j.tag === tag ? { ...j, enabled: op === 'enable' } : j)); console.log(`[schedule] ${op}d ${tag}`); return;
     case 'list': {
       if (!jobs.length) { console.log('[schedule] no jobs (cortex schedule add …)'); return; }
-      for (const j of jobs) console.log(`${j.enabled === false ? 'off' : 'on '} ${j.tag}  ${j.everyMin >= 1 ? `every ${j.everyMin} min` : 'start-only'}${j.runAtStart ? ' · at start' : ''}${j.mailOnly ? ` · mail-only (${j.mailName})` : ''}${j.when ? ` · when: ${j.when}` : ''}${j.yolo ? ' · yolo' : ''} · last ${j.lastRunMs ? new Date(j.lastRunMs).toISOString() : 'never'}${j.lastRc !== undefined ? ` rc ${j.lastRc}` : ''}`);
+      for (const j of jobs) console.log(`${j.enabled === false ? 'off' : 'on '} ${j.tag}  ${j.everyMin >= 1 ? `every ${j.everyMin} min` : 'start-only'}${j.runAtStart ? ' · at start' : ''}${j.mailOnly ? (needsWhen(j) ? ' · needs --when (legacy mail-only job)' : ' · legacy mail-only') : ''}${j.when ? ` · when: ${j.when}` : ''}${j.yolo ? ' · yolo' : ''} · last ${j.lastRunMs ? new Date(j.lastRunMs).toISOString() : 'never'}${j.lastRc !== undefined ? ` rc ${j.lastRc}` : ''}`);
       { const ow = liveScheduleOwner(); if (ow) console.log(`runner: ${ow.ui} window (pid ${ow.pid}) runs due jobs in its session while open; the ticker stands down`); }
       console.log(`ticker: ${process.platform === 'darwin' ? (fs.existsSync(PLIST) ? 'launchd installed' : 'NOT installed (cortex schedule install)') : 'crontab (cortex schedule install)'} · log ${LOG}`);
       return;
@@ -75,7 +68,7 @@ export async function scheduleCli(op: string, tag: string | undefined, o: Record
       const release = acquireTickLock(LOCK); if (!release) return;   // a previous tick's turn is still running
       try {
         for (const j of dueJobs(jobs, Date.now(), { startedAtMs: systemBootMs() })) {   // runAtStart: once per machine boot
-          if (!mailGate(j, peekMail)) continue;                        // mail-only and nothing unread: no turn, no spend
+          if (!scheduleGate(j)) continue;                              // its `when` gate (or a legacy mail-only job's converted gate) is silent: no turn, no spend
           if (o.dryRun) { console.log(`[schedule] would run ${j.tag}`); continue; }
           jobs = loadJobs(file).map((x) => x.tag === j.tag ? { ...x, lastRunMs: Date.now(), lastRunner: 'ticker' } : x); saveJobs(file, jobs);   // stamp BEFORE: a crash never re-fires in a loop
           const inv = jobInvocation(j, CORTEX_JS); const t0 = Date.now();
