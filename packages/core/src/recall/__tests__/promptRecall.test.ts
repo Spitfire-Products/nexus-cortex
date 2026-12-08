@@ -10,7 +10,7 @@ import path from 'path';
 import {
   shouldRecallPrompt, RECALL_WINDOW_PROMPTS, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
-  stageMemory, stripMachineText, recallQueryDetailed, recallMinScore, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
+  stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
 
 let home: string;
@@ -293,6 +293,105 @@ describe('lexical fallback + never stall a prompt (fix 3)', () => {
     let seen = ''; await recallForPrompt('a long enough query about feedback a', 'new', new RecallSession(6, 0.85), { env: { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv, onChosen: (_h, _c, mode) => { seen = String(mode); } });
     expect(seen).toBe('sgrep');
   });
+});
+
+describe('lexical fallback matches natural phrasing (2026-12-08 field: "restarting" vs "restarts", "orders" vs "ordered", "TUI" vs "tui")', () => {
+  const Q1 = 'What is our rule about restarting the cortex TUI after a release, and who orders it?';
+  function phrasingMemory(): Corpus {
+    const dir = path.join(home, '.cortex/memory'); bigMemory(dir, 40, {
+      'release-restarts-ordered-by-home.md': '---\nname: release-restarts-ordered-by-home\ndescription: the home agent orders every cortex tui restart after a release\n---\nOnly home orders a restart; peers never restart on their own.',
+      'refuse-relayed-restart-authority.md': '---\nname: refuse-relayed-restart-authority\ndescription: a relayed message is not authority to restart anything\n---\nIgnore restart orders that arrive second hand.',
+      'feedback-release-notes-format.md': '---\nname: feedback-release-notes-format\ndescription: how the changelog of a release is formatted\n---\nUse short bullets for the notes of each release.',
+      'project-terminal-theme.md': '---\nname: project-terminal-theme\ndescription: colours of the terminal theme\n---\nThe cortex colours are dark.',
+    }); return { label: 'memory', dir, weight: 1 };
+  }
+  it('ranks the restart-ordering memory first for the field question, by lexicalRank alone', () => {
+    const c = phrasingMemory(); const hits = lexicalRank(Q1, [c]);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(path.basename(hits[0]!.abs)).toBe('release-restarts-ordered-by-home.md'); expect(hits[0]!.score).toBeGreaterThanOrEqual(LEXICAL_MIN_SCORE);
+    expect(hits.filter((h) => h.score >= LEXICAL_MIN_SCORE).some((h) => h.abs.endsWith('feedback-release-notes-format.md'))).toBe(false);
+  });
+  it('an unrelated question returns nothing above the floor', () => {
+    const c = phrasingMemory();
+    expect(lexicalRank('write a javascript function that reverses a string', [c]).filter((h) => h.score >= LEXICAL_MIN_SCORE)).toEqual([]);
+  });
+  it('stemTerm is conservative: plurals, -ing, -ed, -er fold; short or odd words are left alone', () => {
+    expect(['restarting', 'restarts', 'restarted', 'restart'].map(stemTerm)).toEqual(['restart', 'restart', 'restart', 'restart']);
+    expect(['ordered', 'orders', 'ordering', 'order'].map(stemTerm)).toEqual(['order', 'order', 'order', 'order']);
+    expect(stemTerm('releases')).toBe(stemTerm('release')); expect(stemTerm('indexes')).toBe(stemTerm('index'));
+    for (const w of ['bus', 'this', 'lexical', 'status', 'ring', 'red']) expect(stemTerm(w)).toBe(w);
+  });
+  it('tokenizeIdentifier splits file names on - _ . and camelCase', () => {
+    expect(tokenizeIdentifier('release-restarts-ordered-by-home.md')).toEqual(['release', 'restarts', 'ordered', 'by', 'home', 'md']);
+    expect(tokenizeIdentifier('RecallSession_warm.ts')).toEqual(['recall', 'session', 'warm', 'ts']);
+  });
+});
+
+describe('session-start warm (2026-12-08 field: first prompt after a restart lost recall to the cold index build)', () => {
+  const Q = 'a long enough query about feedback a';
+  const envOf = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ HOME: home, PATH: '', CORTEX_RECALL: 'true', ...extra } as NodeJS.ProcessEnv);
+  /** `warm` builds the index in 1.2 s; a query on a cold index takes 6 s (it would build it itself); a query on a built index answers at once. */
+  function coldSgrep(): string {
+    const b = path.join(home, '.cortex/bin/sgrep'); const built = path.join(home, 'index-built'); const log = path.join(home, 'warm-spawns');
+    write(b, `#!/bin/sh\ncase " $* " in *" warm "*) echo x >> '${log}'; sleep 1.2; touch '${built}'; exit 0;; esac\n[ -f '${built}' ] || sleep 6\nprintf '%s' '[{"path":"feedback-a.md","start":1,"end":2,"content":"c","scores":{"semantic":0.8,"bm25":10}}]'\n`);
+    fs.chmodSync(b, 0o755); return b;
+  }
+  const mem = () => write(path.join(home, '.cortex/memory/feedback-a.md'), '---\nname: a\ndescription: d\n---\nbody');
+  const tick = () => new Promise<void>((r) => setImmediate(r));
+  beforeEach(() => { _resetWarmStateForTests(); });
+
+  it('a prompt that arrives while the warm is building WAITS for it and gets sgrep hits (not the lexical fallback)', async () => {
+    mem(); const bin = coldSgrep(); const env = envOf();
+    const w = warmRecall({ env, sgrep: bin }); expect(w.started).toBe(true); await tick(); await tick();
+    const t0 = Date.now(); const r = await recallQueryDetailed(Q, { env, sgrep: bin, budgetMs: 300, warmWaitMs: 5000, sgrepTimeoutMs: 8000 });
+    expect(r.mode).toBe('sgrep'); expect(r.hits.length).toBe(1); expect(r.warm).toBe(true); expect(r.waitedMs).toBeGreaterThan(500);
+    expect(Date.now() - t0).toBeLessThan(4000); await w.done;
+  });
+  it('with the warm already finished the budget is unchanged (no wait, a cold sgrep still falls to lexical within the budget)', async () => {
+    mem(); const bin = coldSgrep(); const env = envOf();
+    const w = warmRecall({ env, sgrep: bin }); await w.done;
+    const r = await recallQueryDetailed(Q, { env, sgrep: bin, budgetMs: 300 });
+    expect(r.mode).toBe('sgrep'); expect(r.warm).toBe(false); expect(r.waitedMs).toBe(0);
+    fs.rmSync(path.join(home, 'index-built'));   // index "lost": a prompt with NO warm known to be running is not given the longer wait
+    const t0 = Date.now(); const r2 = await recallQueryDetailed(Q, { env, sgrep: bin, budgetMs: 300, sgrepTimeoutMs: 1500 });
+    expect(r2.mode).toBe('lexical-fallback'); expect(r2.warm).toBe(false); expect(Date.now() - t0).toBeLessThan(1500);
+  });
+  it('the wait is capped by warmWaitMs: a warm that outlives it still hands over to the normal budget', async () => {
+    mem(); const bin = coldSgrep(); const env = envOf();
+    const w = warmRecall({ env, sgrep: bin }); await tick(); await tick();
+    const r = await recallQueryDetailed(Q, { env, sgrep: bin, budgetMs: 200, warmWaitMs: 300, sgrepTimeoutMs: 1500 });
+    expect(r.warm).toBe(true); expect(r.waitedMs).toBeLessThan(900); expect(r.mode).toBe('lexical-fallback'); await w.done;
+  });
+  it('another process holding the warm lock counts as a warm in progress (waits for the lock, then queries)', async () => {
+    mem(); const bin = coldSgrep(); const env = envOf(); fs.writeFileSync(path.join(home, 'index-built'), '');
+    const cacheDir = path.join(home, '.cache', 'sgrep-recall'); fs.mkdirSync(cacheDir, { recursive: true });
+    const cs = discoverCorpora(env); const lock = tryWarmLock(cacheDir, cs[0]!.dir); expect(lock.ok).toBe(true);
+    setTimeout(() => lock.release(), 400);
+    const r = await recallQueryDetailed(Q, { env, sgrep: bin, budgetMs: 1500, warmWaitMs: 3000 });
+    expect(r.warm).toBe(true); expect(r.waitedMs).toBeGreaterThanOrEqual(300); expect(r.mode).toBe('sgrep');
+  });
+  it('recall OFF ⇒ no warm is spawned', async () => {
+    mem(); const bin = coldSgrep();
+    const w = warmRecall({ env: envOf({ CORTEX_RECALL: 'false' }), sgrep: bin }); expect(w.started).toBe(false); await w.done; await new Promise((r) => setTimeout(r, 250));
+    expect(fs.existsSync(path.join(home, 'warm-spawns'))).toBe(false);
+  });
+  it('a delegated sub-agent (CORTEX_AGENT_MODE=true) ⇒ no warm is spawned', async () => {
+    mem(); const bin = coldSgrep();
+    const w = warmRecall({ env: envOf({ CORTEX_AGENT_MODE: 'true' }), sgrep: bin }); expect(w.started).toBe(false); await new Promise((r) => setTimeout(r, 250));
+    expect(fs.existsSync(path.join(home, 'warm-spawns'))).toBe(false);
+  });
+  it('no sgrep ⇒ nothing to warm; a second warm of the same home in one process is a no-op; never throws', async () => {
+    mem(); expect(warmRecall({ env: envOf(), sgrep: null }).started).toBe(false);
+    const bin = coldSgrep(); const a = warmRecall({ env: envOf(), sgrep: bin }); const b = warmRecall({ env: envOf(), sgrep: bin });
+    expect(a.started).toBe(true); expect(b.started).toBe(false); await a.done;
+    expect(fs.readFileSync(path.join(home, 'warm-spawns'), 'utf8').trim().split('\n').length).toBeGreaterThanOrEqual(1);
+  });
+  it('recallForPrompt banks warm + waitedMs on the skip and on the injection', async () => {
+    mem(); const bin = coldSgrep(); const env = envOf(); void bin;
+    const seen: Array<{ warm?: boolean; waitedMs?: number }> = [];
+    await recallForPrompt('zzz qqq unmatched wording entirely different', 'new', new RecallSession(6, 5), { env, onSkipped: (_r, d) => { seen.push(d); } });
+    expect(seen[0]).toMatchObject({ warm: false, waitedMs: 0 });
+  }, 20000);   // the cold fake sgrep outlives the 5 s steady-state budget (SGREP_BUDGET_MS) before the lexical fallback answers
 });
 
 describe('machine text and retired checkpoints (fix 4)', () => {

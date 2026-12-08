@@ -120,7 +120,7 @@ import { prefixMcpToolName, parseMcpToolName } from '../mcp/mcpToolNamespacing.j
 import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore.js';
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
-import { recallForPrompt, RecallSession, recallMaxInjections, recallMinScore } from '../recall/promptRecall.js';
+import { recallForPrompt, RecallSession, recallMaxInjections, recallMinScore, warmRecall } from '../recall/promptRecall.js';
 import {
   resolveConsultRung,
   resolveMentorConfig,
@@ -2104,6 +2104,10 @@ export class CortexOrchestrator {
       transcriptPath: (id) => { try { return this.historyStore.getSessionPath(id); } catch { return undefined; } },
       debug: !!this.config.debug,
     });
+
+    // Recall index warm (CORTEX_RECALL=true only; skipped in sub-agents): build the sgrep indexes in the background NOW so the first prompt finds them ready.
+    // Fire-and-forget — not awaited, cannot throw into the session. Every surface (TUI, one-shot, server) constructs the orchestrator before its first prompt.
+    if (process.env.CORTEX_RECALL === 'true') void warmRecall({ projectDir: config.projectPath });
 
     // Wire SearchToolsTool provider for deferred tool discovery.
     // The closure captures `this` so it resolves the active model's naming
@@ -12779,12 +12783,12 @@ export class CortexOrchestrator {
       const text = await recallForPrompt(flattenPromptText(content), this.hooks.sessionSource, this.recallSession, {
         projectDir: this.config.projectPath,
         // Engagement evidence banked per session (bench doctrine: an arm that cannot show its treatment fired is a second control). NO content: names, scores, sizes.
-        onChosen: (hits, chars, mode) => {
+        onChosen: (hits, chars, mode, warm) => {
           const store = this.getDecisionStore();
           if (!store) return;
           const mix: Record<string, number> = {}; for (const h of hits) mix[h.label] = (mix[h.label] ?? 0) + 1;
           void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: {
-            kind: 'recall', source: mode, n: hits.length, chars, mix, files: hits.map((h) => pathBasename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6),
+            kind: 'recall', source: mode, warm: warm?.warm ?? false, waitedMs: warm?.waitedMs ?? 0, n: hits.length, chars, mix, files: hits.map((h) => pathBasename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6),
           } }).catch(() => {});
         },
         // Why NOTHING was injected (operator 12-08: "no event" must not be ambiguous): cap | no-hits | below-floor | cooldown | ineligible | error. No content.
