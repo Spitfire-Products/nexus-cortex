@@ -41,8 +41,9 @@ describe('write-back of refreshed cookies', () => {
     expect(releasedSites()).toEqual([{ site: 'x.com', importedAt: 1_700_000_000_000 }]);
 
     // X rotated its tokens while the agent browsed; another site's cookie is in the browser too
+    const authExp = nowS() + 400 * DAY;   // captured ONCE: two nowS() calls can straddle a second boundary (CI flake 2026-12-08, off by 1 s)
     const jar = [
-      { name: 'auth_token', value: 'v-new', domain: '.x.com', path: '/', secure: true, httpOnly: true, expires: nowS() + 400 * DAY, session: false, sameSite: 'None' },
+      { name: 'auth_token', value: 'v-new', domain: '.x.com', path: '/', secure: true, httpOnly: true, expires: authExp, session: false, sameSite: 'None' },
       { name: 'ct0', value: 'v-csrf', domain: 'x.com', path: '/', secure: true, httpOnly: false, expires: -1, session: true },
       { name: 'other', value: 'v-other', domain: '.github.com', path: '/', secure: true, httpOnly: true, expires: nowS() + DAY, session: false },
     ];
@@ -54,7 +55,7 @@ describe('write-back of refreshed cookies', () => {
     expect(e.cookies.map((c) => c.name).sort()).toEqual(['auth_token', 'ct0']);   // github.com's cookie never lands in x.com
     expect(e.cookies.find((c) => c.name === 'auth_token')!.value).toBe('v-new');
     expect(e.cookies.find((c) => c.name === 'ct0')!.expires).toBeUndefined();     // a session cookie keeps no expiry
-    expect(listSites(vaultFile)[0]!.expiresAt).toBe(nowS() + 400 * DAY);
+    expect(listSites(vaultFile)[0]!.expiresAt).toBe(authExp);
 
     // the standing grant is still valid for the refreshed entry: the next release asks nobody
     let asked = false;
