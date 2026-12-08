@@ -379,33 +379,48 @@ export function formatRecallContext(hits: RecallHit[]): string | null {
   return `RECALL (automatic — local memory/skills/knowledge ranked against THIS prompt; read the file before acting on it and verify against primaries; "never"/"mine to run" lines are the operator's standing rules):\n${lines.join('\n')}`;
 }
 
-/** Per-session bookkeeping: total injections capped, a file not repeated within COOLDOWN_PROMPTS prompts. */
+/** Rolling window (in prompts) over which CORTEX_RECALL_MAX applies. Operator 12-08: a LIFETIME cap of 6 made recall go silent for the rest
+ *  of a long-lived session (m2-cortex: six injections, then nothing for hours) — the cost bound must be a RATE, not a one-off allowance. */
+export const RECALL_WINDOW_PROMPTS = 40;
+
+/** Why the last choose() injected nothing (null when it injected). Banked as a `recall_skipped` event so "no injection" is never ambiguous. */
+export type RecallSkipReason = 'cap' | 'no-hits' | 'below-floor' | 'cooldown';
+
+/** Per-session bookkeeping: at most `max` injections per RECALL_WINDOW_PROMPTS prompts, a file not repeated within COOLDOWN_PROMPTS prompts. */
 export class RecallSession {
-  private prompts = 0; private injections = 0; private seen = new Map<string, number>();
+  private prompts = 0; private injectedAt: number[] = []; private seen = new Map<string, number>();
+  lastSkip: RecallSkipReason | null = null;
   constructor(private readonly max: number = 6, private readonly minScore: number = DEFAULT_MIN_SCORE) {}
   choose(hits: RecallHit[]): RecallHit[] {
-    this.prompts++;
-    if (this.injections >= this.max) return [];
+    this.prompts++; this.lastSkip = null;
+    this.injectedAt = this.injectedAt.filter((p) => this.prompts - p < RECALL_WINDOW_PROMPTS);
+    if (this.injectedAt.length >= this.max) { this.lastSkip = 'cap'; return []; }
+    if (!hits.length) { this.lastSkip = 'no-hits'; return []; }
     // 12-05 proof finding: the absolute score FALLS with query length (a 150-char prompt with boilerplate scored the right memory 0.83 vs 0.98 for
     // its short form), so a fixed floor alone silently dropped a clear #1. An ISOLATED top hit (well above a lower floor AND far ahead of #2) is
     // admitted too; ties between several related memories still need the full floor.
     const top = hits[0]; const second = hits[1]?.score ?? 0;
     const isolated = !!top && top.score >= ISOLATED_MIN_SCORE && top.score - second >= ISOLATED_MIN_GAP;
-    const out = hits.filter((h, i) => (h.score >= this.minScore || (i === 0 && isolated)) && this.prompts - (this.seen.get(h.abs) ?? -99) > COOLDOWN_PROMPTS).slice(0, TOP_K);
-    if (out.length) { this.injections++; for (const h of out) this.seen.set(h.abs, this.prompts); }
+    const passing = hits.filter((h, i) => h.score >= this.minScore || (i === 0 && isolated));
+    const out = passing.filter((h) => this.prompts - (this.seen.get(h.abs) ?? -99) > COOLDOWN_PROMPTS).slice(0, TOP_K);
+    if (out.length) { this.injectedAt.push(this.prompts); for (const h of out) this.seen.set(h.abs, this.prompts); }
+    else this.lastSkip = passing.length ? 'cooldown' : 'below-floor';
     return out;
   }
 }
 
 /** The whole step the orchestrator calls: returns the context text to queue, or null. Dark ⇒ null without touching disk or spawning. */
-export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode) => void } = {}): Promise<string | null> {
+export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number }) => void } = {}): Promise<string | null> {
   const env = opts.env ?? process.env;
-  if (!recallEnabled(env) || !shouldRecallPrompt(prompt, source)) return null;
+  if (!recallEnabled(env)) return null;
+  const skipped = (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number } = {}): null => { try { opts.onSkipped?.(reason, detail); } catch { /* observability never breaks recall */ } return null; };
+  if (!shouldRecallPrompt(prompt, source)) return skipped('ineligible');
   try {
     const r = await recallQueryDetailed(stripMachineText(prompt), { env, projectDir: opts.projectDir });
     const chosen = session.choose(r.hits);
     const text = formatRecallContext(chosen);
     if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
+    if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score });
     return text;
-  } catch { return null; }
+  } catch { return skipped('error'); }
 }

@@ -329,7 +329,7 @@ const GROUPS: Array<{ group: string; levers: LeverSpec[] }> = [
       { key: 'CORTEX_STANDING_RULES_FILE', what: 'standing-rules TSV path (default <CORTEX_HOME|~>/.cortex/standing-rules.tsv)', codeDefault: '(unset)', kind: 'value' },
       { key: 'CORTEX_STANDING_RULES_COOLDOWN', what: 'tool calls before the same standing rule may show again in a session', codeDefault: '25', kind: 'value' },
       { key: 'CORTEX_RECALL', what: '2026-12-05 (dark): prompt-time RECALL — a built-in UserPromptSubmit source ranking local memory/skills/knowledge (sgrep) against the interactive prompt and queueing the top hits through SessionHooks (frozen per-message channel); capped per session; skips scheduled/poll prompts and sub-agents', codeDefault: 'false', kind: 'flag-true' },
-      { key: 'CORTEX_RECALL_MAX', what: 'max recall injections per session', codeDefault: '6', kind: 'value' },
+      { key: 'CORTEX_RECALL_MAX', what: 'max recall injections per rolling 40 prompts of a session (was per session lifetime until 2026-12-08)', codeDefault: '6', kind: 'value' },
       { key: 'CORTEX_RECALL_MIN_SCORE', what: 'minimum absolute score (semantic + 0.02·min(bm25,40), × weights) for a recall hit to be injected', codeDefault: '0.85', kind: 'value' },
       { key: 'ENABLE_DEFERRED_TOOL_LOADING', what: '16 curated tools offered; the rest discoverable via SearchTools', codeDefault: 'true (settings default)', kind: 'flag-not-false' },
       { key: 'CORTEX_LIFT_NUDGE', what: 'One-line signpost after the turn-1 lift pointing at SearchTools/AskForAdvice', codeDefault: 'false (cards set true)', kind: 'flag-true' },

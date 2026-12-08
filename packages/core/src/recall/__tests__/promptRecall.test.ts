@@ -8,7 +8,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
-  shouldRecallPrompt, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
+  shouldRecallPrompt, RECALL_WINDOW_PROMPTS, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
   stageMemory, stripMachineText, recallQueryDetailed, recallMinScore, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
@@ -308,5 +308,32 @@ describe('scheduled-wrapper prompts never get recall (m2-cortex 12-07)', () => {
   });
   it('still recalls for an ordinary prompt that merely mentions a schedule', () => {
     expect(shouldRecallPrompt('how is the scheduled mail poll job configured on this machine?', null)).toBe(true);
+  });
+});
+
+describe('recall cap is a rolling rate and skips are explained (operator 12-08)', () => {
+  it('frees the cap after the window instead of going silent for the rest of the session', () => {
+    const s = new RecallSession(2, 0.8);
+    expect(s.choose([hit({ abs: '/a.md', score: 0.9 })]).length).toBe(1);
+    expect(s.choose([hit({ abs: '/b.md', score: 0.9 })]).length).toBe(1);
+    expect(s.choose([hit({ abs: '/c.md', score: 0.9 })])).toEqual([]);          // capped inside the window
+    expect(s.lastSkip).toBe('cap');
+    for (let i = 0; i < RECALL_WINDOW_PROMPTS; i++) s.choose([]);               // 40 quiet prompts
+    expect(s.choose([hit({ abs: '/c.md', score: 0.9 })]).length).toBe(1);       // injects again
+    expect(s.lastSkip).toBeNull();
+  });
+  it('names why nothing was injected', () => {
+    const s = new RecallSession(6, 0.8);
+    expect(s.choose([])).toEqual([]); expect(s.lastSkip).toBe('no-hits');
+    expect(s.choose([hit({ abs: '/a.md', score: 0.5 }), hit({ abs: '/b.md', score: 0.45 })])).toEqual([]); expect(s.lastSkip).toBe('below-floor');
+    expect(s.choose([hit({ abs: '/a.md', score: 0.9 })]).length).toBe(1);
+    expect(s.choose([hit({ abs: '/a.md', score: 0.9 })])).toEqual([]); expect(s.lastSkip).toBe('cooldown');
+  });
+  it('reports an ineligible (scheduled) prompt through onSkipped', async () => {
+    const seen: string[] = [];
+    const r = await recallForPrompt('[scheduled [mail poll]] [mail poll] CONTEXT FIRST: read the entry-point checkpoint', null, new RecallSession(), {
+      env: { CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv, onSkipped: (reason) => seen.push(reason),
+    });
+    expect(r).toBeNull(); expect(seen).toEqual(['ineligible']);
   });
 });

@@ -12758,6 +12758,12 @@ export class CortexOrchestrator {
             kind: 'recall', source: mode, n: hits.length, chars, mix, files: hits.map((h) => pathBasename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6),
           } }).catch(() => {});
         },
+        // Why NOTHING was injected (operator 12-08: "no event" must not be ambiguous): cap | no-hits | below-floor | cooldown | ineligible | error. No content.
+        onSkipped: (reason, detail) => {
+          const store = this.getDecisionStore();
+          if (!store) return;
+          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'recall_skipped' as any, detail: { reason, ...detail } }).catch(() => {});
+        },
       });
       if (text) this.hooks.queueContext('UserPromptSubmit', text);
     } catch { /* recall never breaks a turn */ }
