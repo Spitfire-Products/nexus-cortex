@@ -30,7 +30,11 @@ const num = (v: string | undefined, d: number, min = 0): number => { const n = N
 export const DEFAULT_MIN_SCORE = 0.8;
 export const recallMinScore = (env: NodeJS.ProcessEnv = process.env): number => num(env.CORTEX_RECALL_MIN_SCORE, DEFAULT_MIN_SCORE);
 export const recallMaxInjections = (env: NodeJS.ProcessEnv = process.env): number => Math.floor(num(env.CORTEX_RECALL_MAX, 6, 1));
-const MAX_CHARS_PER_INJECTION = 1400;
+/** Whole injected block (intro + 3 hits). 1400 -> 2400 (2026-12-08): each hit now carries a ~350-char passage on top of its path + description (3 x ~(120 header + 300 desc + 350 passage) + the intro); 1400 held only the pointers. */
+const MAX_CHARS_PER_INJECTION = 2400;
+/** Per-hit budget for the matched passage (operator 12-08: of 18 pointers injected an agent opened ZERO files, so the substance rides in the block). */
+const PASSAGE_CHARS = 350;
+const MIN_PASSAGE_CHARS = 60;
 const TOP_K = 3;
 const COOLDOWN_PROMPTS = 10;
 /** An isolated #1 hit is injected below the full floor when it is at least this good AND this far ahead of the runner-up (see RecallSession.choose). */
@@ -367,16 +371,36 @@ export async function recallQueryDetailed(query: string, opts: RecallQueryOpts =
 
 export async function recallQuery(query: string, opts: RecallQueryOpts = {}): Promise<RecallHit[]> { return (await recallQueryDetailed(query, opts)).hits; }
 
+const norm = (t: string): string => t.replace(/\s+/g, ' ').trim();
+/** The matched chunk as one line: a leading frontmatter block dropped (the description line already carries it), whitespace collapsed, and the
+ *  description itself not repeated when the passage opens with it. */
+function passageOf(text: string, desc: string): string {
+  let t = text.replace(/^\s*---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, '');
+  t = norm(t.replace(/^\s*---\s*$/gm, ' '));
+  if (desc) { const d = norm(desc).toLowerCase(); if (t.toLowerCase().startsWith(d)) t = t.slice(d.length).replace(/^[\s.:;,—–-]+/, ''); else if (d.startsWith(t.toLowerCase())) t = ''; }
+  return t;
+}
+const cut = (t: string, max: number): string => (t.length <= max ? t : `${t.slice(0, Math.max(0, max - 1)).trimEnd()}…`);
+
+const RECALL_INTRO = 'RECALL (automatic — local memory/skills/knowledge ranked against THIS prompt; each line carries an EXCERPT of the matching passage, not the whole file: open the file for the full text and verify against primaries before acting; "never"/"mine to run" lines are the operator\'s standing rules):';
+
 export function formatRecallContext(hits: RecallHit[]): string | null {
   if (!hits.length) return null;
-  const lines: string[] = []; let used = 0;
+  const lines: string[] = []; let used = RECALL_INTRO.length;
   for (const h of hits) {
-    const body = description(h.abs) || h.text.replace(/\s+/g, ' ').trim().slice(0, 300);
-    const line = `- [${h.label}] ${h.file}:${h.start}-${h.end} (score ${h.score}) — ${body}`;
-    if (used + line.length > MAX_CHARS_PER_INJECTION && lines.length) break;
-    lines.push(line.slice(0, MAX_CHARS_PER_INJECTION)); used += line.length;
+    const desc = description(h.abs);
+    const head = `- [${h.label}] ${h.file}:${h.start}-${h.end} (score ${h.score})`;
+    const passage = passageOf(h.text, desc);
+    // Without a description the passage IS the body (as before: it was the 300-char fallback).
+    let line = desc ? `${head} — ${desc}` : head;
+    const room = MAX_CHARS_PER_INJECTION - used - 1 - line.length - 4;   // \n separators + the "\n  > " lead
+    const budget = Math.min(PASSAGE_CHARS, room);
+    if (passage && budget >= MIN_PASSAGE_CHARS) line += `\n  > ${cut(passage, budget)}`;
+    else if (!desc && passage) line = `${head} — ${cut(passage, Math.max(0, Math.min(300, MAX_CHARS_PER_INJECTION - used - 1 - head.length - 3)))}`;
+    if (used + 1 + line.length > MAX_CHARS_PER_INJECTION) { if (lines.length) break; line = cut(line, MAX_CHARS_PER_INJECTION - used - 1); }
+    lines.push(line); used += 1 + line.length;
   }
-  return `RECALL (automatic — local memory/skills/knowledge ranked against THIS prompt; read the file before acting on it and verify against primaries; "never"/"mine to run" lines are the operator's standing rules):\n${lines.join('\n')}`;
+  return `${RECALL_INTRO}\n${lines.join('\n')}`;
 }
 
 /** Rolling window (in prompts) over which CORTEX_RECALL_MAX applies. Operator 12-08: a LIFETIME cap of 6 made recall go silent for the rest

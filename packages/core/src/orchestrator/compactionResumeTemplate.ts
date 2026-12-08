@@ -111,3 +111,17 @@ export function resolveRearmBand(
   const lastBand = resolveCheckpointBand(threshold * 0.999999, threshold, env);
   return Math.max(resolveCheckpointBand(tokensAfter, threshold, env), Math.max(0, lastBand - 1));
 }
+
+/**
+ * CONTEXT-PRESSURE notice (CORTEX_PRESSURE_NOTICE, dark; operator 2026-12-08): the AGENT-facing counterpart of the helper-model checkpoint. Queued
+ * once per checkpoint band so the agent itself writes its resume checkpoint AND one memory per lesson/decision before a compaction can lose them.
+ * Pure: the orchestrator supplies the numbers and the memory directory the recall corpus reads first.
+ */
+export function renderPressureNotice(o: { band: number; pct: number; tokens: number; threshold: number; memoryDir: string }): string {
+  return (
+    `CONTEXT PRESSURE (band ${o.band}, ~${o.pct}% of the compaction threshold). Before more work: ` +
+    `(1) write or refresh your resume checkpoint in ${o.memoryDir} — state, what is done (with commit/version/path), what is outstanding with the exact next command, the operator's instructions VERBATIM, decisions pending; ` +
+    '(2) for every lesson, correction or operator decision of this session that is not yet in memory, write ONE small memory file each (frontmatter name/description/type; type feedback|project|reference) so recall can find it later — a decision that lives only in this context will be lost and re-derived; ' +
+    '(3) then continue. If a resume-session skill is installed, load it and follow it.'
+  );
+}

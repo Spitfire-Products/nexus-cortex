@@ -68,6 +68,7 @@ Each command gets the event as one JSON object on stdin. Every payload has `sess
 | `Stop` | when the agent finishes its turn | `stop_hook_active` (always `false`) |
 | `PreCompact` | before the harness compacts the conversation | `trigger` (`auto`), `tokens`, `threshold` |
 | `PostCompact` | after the compaction | `trigger`, `tokens_before` |
+| `ContextPressure` | the first time the context enters each checkpoint band (75% of the compaction threshold, then every 10%), only with `CORTEX_PRESSURE_NOTICE=true`; fires even when helper models / compaction-resume are off. Never blocks (exit 2 is only logged) | `band`, `pct`, `tokens`, `threshold` |
 | `SessionEnd` | once when a session ends: another session replaces it, the program exits, or a headless one-shot finishes | `reason`: `clear`, `resume`, `exit`, `oneshot` or `other` |
 
 About `source`:
@@ -91,7 +92,7 @@ a turn (for example `cortex models list`) fires no hooks at all.
 ```
 
 JSON without `additionalContext` adds nothing. Where the context goes:
-- `SessionStart`, `UserPromptSubmit`, `Stop` and compaction hooks: into the next prompt the model sees (for `Stop`, the next turn).
+- `SessionStart`, `UserPromptSubmit`, `Stop`, `ContextPressure` and compaction hooks: into the next prompt the model sees (for `Stop`, the next turn).
 - `PreToolUse` and `PostToolUse`: appended to the tool results of that step, so the model sees it in the very next request.
 Each piece arrives as a `<system-reminder>` block naming the event. Context added to a prompt stays attached to that prompt for the rest
 of the session, so the model still sees it on later turns. The history saved on disk keeps only the user's original prompt, and a resumed

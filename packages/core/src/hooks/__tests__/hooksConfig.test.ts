@@ -86,9 +86,9 @@ describe('validateHooksFile', () => {
   });
   it('accepts every event cortex supports', () => {
     const g = [{ hooks: [{ type: 'prompt', text: 'x' }] }];
-    const v = validateHooksFile({ SessionStart: g, PreCompact: g, PostCompact: g, UserPromptSubmit: g, PreToolUse: g, PostToolUse: g, Stop: g, SessionEnd: g }, 'f');
+    const v = validateHooksFile({ SessionStart: g, PreCompact: g, PostCompact: g, UserPromptSubmit: g, PreToolUse: g, PostToolUse: g, Stop: g, SessionEnd: g, ContextPressure: g }, 'f');
     expect(v.error).toBeUndefined();
-    expect(Object.keys(v.config!)).toHaveLength(8);
+    expect(Object.keys(v.config!)).toHaveLength(9);
   });
 });
 

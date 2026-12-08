@@ -91,7 +91,7 @@ import { normalizeEndTurnInput, TurnEvidence, evaluateEndTurnGates, buildMissing
 import { resolveCompactionResume, pickDropped, buildCompactionResumeReminder, isCompactionResumeMessage, resolveTaskText, resumeMemoryTargetTokens, coversAll, buildRollingSeedMessage, memoryIndexLine, upsertMemoryIndex, scaleEstimateToRequestView, approxCharsOf, anchoredRequestEstimate, resolveCompactionHandoffQA, resolveHandoffQAMaxQuestions, runHandoffQA, type HandoffQAResult } from './compactionResume.js';
 import { resolveCompactionTargetTokens } from './compactionTarget.js'; // R256
 import { resolveToolResultPruneGate, pruneGateTokens, CompactionThrashTracker } from './contextPressure.js'; // R258
-import { renderResumeMemoryPrompt, buildRebuildInstructions, resolveCheckpointBand, resolveRearmBand } from './compactionResumeTemplate.js';
+import { renderResumeMemoryPrompt, buildRebuildInstructions, resolveCheckpointBand, resolveRearmBand, renderPressureNotice } from './compactionResumeTemplate.js';
 import { resolveTurnStatusMode, turnStatusActive, buildTurnStatusLine, appendStatusToNewestToolResult, type StatusShell } from './turnStatus.js';
 import { browseCarryEnabled, browseCarryBlock, browseCarryApplies, lastUrlIn, sawBotWall, sawScriptedBrowser, BROWSER_WALL_LINE, countDirectBrowserCalls, directBrowseLine, directBrowseNudgeThreshold, looksMultiStepBrowseTask, directConfirmEnabled, DIRECT_CONFIRM_TEXT, browseDirectAvailable, withoutBrowseDirect, WEB_TOOL_NAMES, SOURCES_REMINDER_LINE, looksLikeReverification, reverifyGuardEnabled, REVERIFY_TEXT, REVERIFY_MAX, reverifyKey, subAgentEndTurnEnv, looksLikeProbe, probeGuardEnabled, PROBE_TEXT } from './browserWallNudge.js';
 import { resolveEndTurnIntegrityMode } from './integrityVerification.js';
@@ -625,6 +625,8 @@ export class CortexOrchestrator {
   private turnNumber: number = 0;
   /** HB-COMPACTION-RESUME v2: pressure-rung checkpoint state (once per band; reused at compaction). */
   private lastCheckpointBand = 0;
+  /** CORTEX_PRESSURE_NOTICE: highest checkpoint band already announced to the agent (independent of lastCheckpointBand: it must work with the helper checkpoint off). */
+  private lastPressureBand = 0;
   private lastResumeMemory: { text: string; tokensAt: number; turn: number; helperModelId?: string; cost: number; covered: WeakSet<object>; handoffQA?: HandoffQAResult } | null = null;
   private pinnedTaskText = '';
   /** 4.108.4: session start — the mtime floor for the non-git workspace delta at compaction. */
@@ -7964,6 +7966,30 @@ export class CortexOrchestrator {
    * - Uses ContextBudgetManager for message selection
    * - Preserves critical messages (tool calls, recent context)
    */
+  /**
+   * CORTEX_PRESSURE_NOTICE (dark, 2026-12-08): the first time the context enters each checkpoint band (resolveCheckpointBand, the same arithmetic as the
+   * helper checkpoint, but computed here independently of resumeOn / helper models) queue ONE notice telling the agent to write its resume checkpoint and
+   * one memory per lesson/decision, bank a numbers-only `pressure_notice` event, and fire the ContextPressure hook. Delivery = SessionHooks.queueContext:
+   * drained into THIS turn's request when the band is crossed at turn start (ensureHistoryFitsModel runs just before deliverHookContext), otherwise
+   * appended to the next tool-result batch (handleToolCallsWithHooks) or the next prompt. Never throws.
+   */
+  private async notifyContextPressure(currentTokens: number, threshold: number): Promise<void> {
+    if (process.env.CORTEX_PRESSURE_NOTICE !== 'true' || process.env.CORTEX_SUBAGENT) return;
+    try {
+      const band = resolveCheckpointBand(currentTokens, threshold);
+      if (band <= (this.lastPressureBand ?? 0)) return;
+      this.lastPressureBand = band;
+      if (!this.hooks.enabled()) return;
+      const pct = Math.round((currentTokens / threshold) * 100);
+      const detail = { band, pct, tokens: currentTokens, threshold };
+      const memoryDir = pathJoin(resolveCortexStateDir(this.config.projectPath || process.cwd()).dir, 'memory');
+      this.hooks.queueContext('UserPromptSubmit', renderPressureNotice({ ...detail, memoryDir }));
+      const store = this.getDecisionStore();
+      if (store) void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'pressure_notice' as any, detail }).catch(() => {});
+      if (this.hooks.has('ContextPressure')) await this.hooks.fire('ContextPressure', detail);   // non-blocking: a user hook attaches its own routine
+    } catch { /* the notice never breaks a turn */ }
+  }
+
   /** HB-COMPACTION-RESUME: best-effort write of the resume memory to .cortex/memory/resume-<session>.md (synchronous fs). */
   private writeResumeMemoryFile(text: string, why: string): void {
     try {
@@ -8161,6 +8187,8 @@ export class CortexOrchestrator {
       console.log(`[Orchestrator Context] Current tokens: ${currentTokens}, Threshold: ${threshold} (tool reserve: ${this.currentToolTokens})`);
     }
 
+    await this.notifyContextPressure(currentTokens, threshold); // CORTEX_PRESSURE_NOTICE (dark): tell the AGENT to write its memories; independent of the helper checkpoint below
+
     // HB-COMPACTION-RESUME v2 (4.108.2) — PRESSURE RUNG: like the operator's resume-session routine (checkpoint at ~85% of the
     // window BEFORE compaction fires), write the resume memory of the WHOLE conversation once per band from
     // CORTEX_COMPACTION_CHECKPOINT_PCT (default 0.75) of the threshold upward, so a fresh memory exists before any drop.
@@ -8292,6 +8320,7 @@ export class CortexOrchestrator {
       // Update message history with selected messages (dropping any OLDER compaction reminder — the new one supersedes it)
       this.messageHistory = compactionResume ? selectedMessages.filter((m) => !isCompactionResumeMessage(m)) : selectedMessages;
 
+      if (dropped.length > 0) this.lastPressureBand = resolveRearmBand(newTokenCount, threshold); // CORTEX_PRESSURE_NOTICE re-arms like the checkpoint rung
       if (compactionResume && dropped.length > 0) {
         // v3: re-arm the checkpoint rung relative to the post-compaction level so a fresh whole-conversation memory is written
         // again as the context climbs (v2 left lastCheckpointBand at its pre-compaction high-water mark → the rung never re-fired).

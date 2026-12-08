@@ -1701,6 +1701,15 @@
         "kind": "flag-true"
       }
     },
+    "CORTEX_PRESSURE_NOTICE": {
+      "defaultValue": false,
+      "rules": [],
+      "meta": {
+        "what": "2026-12-08 (dark): CONTEXT-PRESSURE notice — the first time the context enters each checkpoint band (75% of the compaction threshold, +10% steps) queue ONE notice telling the AGENT to write its resume checkpoint and one memory per lesson/decision before compaction; also fires the ContextPressure hook; works without helper models",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "flag-true"
+      }
+    },
     "CORTEX_PROFILE": {
       "defaultValue": "off",
       "rules": [],
@@ -1768,7 +1777,7 @@
       "defaultValue": 6,
       "rules": [],
       "meta": {
-        "what": "max recall injections per session",
+        "what": "max recall injections per rolling 40 prompts of a session (was per session lifetime until 2026-12-08)",
         "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
         "kind": "value"
       }

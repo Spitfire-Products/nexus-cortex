@@ -20,7 +20,7 @@ import os from 'os';
 import path from 'path';
 
 export const HOOK_EVENTS = [
-  'SessionStart', 'PreCompact', 'PostCompact', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd',
+  'SessionStart', 'PreCompact', 'PostCompact', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop', 'SessionEnd', 'ContextPressure',
 ] as const;
 export type HookEvent = (typeof HOOK_EVENTS)[number];
 

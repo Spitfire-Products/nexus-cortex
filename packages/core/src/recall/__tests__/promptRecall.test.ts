@@ -93,8 +93,43 @@ describe('budget + session', () => {
   it('formatRecallContext caps the characters and names the file:lines and score', () => {
     const many = Array.from({ length: 6 }, (_, i) => hit({ abs: `/x/${i}.md`, file: `/x/${i}.md`, text: 'y'.repeat(900), score: 1 - i * 0.01 }));
     const out = formatRecallContext(many)!;
-    expect(out.startsWith('RECALL (automatic')).toBe(true); expect(out.length).toBeLessThan(1400 + 400); expect(out).toContain('/x/0.md:1-5');
+    expect(out.startsWith('RECALL (automatic')).toBe(true); expect(out.length).toBeLessThanOrEqual(2400); expect(out).toContain('/x/0.md:1-5');
     expect(formatRecallContext([])).toBeNull();
+  });
+  describe('formatRecallContext carries the matching passage (operator 12-08: pointers alone were never opened)', () => {
+    const withDesc = (name: string, desc: string, body = 'x') => { const f = path.join(home, name); fs.writeFileSync(f, `---\nname: ${name}\ndescription: ${desc}\n---\n${body}\n`); return f; };
+    it('a fact only in the passage (not in the description) reaches the block', () => {
+      const f = withDesc('a.md', 'deploy notes');
+      const out = formatRecallContext([hit({ abs: f, file: f, text: 'The   deploy\nscript is   scripts/deploy-nexus-terminal.sh -y -m "msg"; never publish ad hoc.' })])!;
+      expect(out).toContain('deploy notes'); expect(out).toContain('scripts/deploy-nexus-terminal.sh -y -m "msg"; never publish ad hoc.');
+      expect(out).not.toContain('\n\n'); expect(out).toContain('EXCERPT');
+    });
+    it('a long passage is cut with an ellipsis and the block stays under the cap', () => {
+      const f = withDesc('b.md', 'd');
+      const out = formatRecallContext([hit({ abs: f, file: f, text: 'word '.repeat(400) })])!;
+      expect(out).toContain('…'); expect(out.length).toBeLessThan(900);
+      const many = Array.from({ length: 3 }, (_, i) => hit({ abs: f, file: `/x/${i}.md`, text: 'z'.repeat(2000), score: 0.9 - i * 0.01 }));
+      expect(formatRecallContext(many)!.length).toBeLessThanOrEqual(2400);
+    });
+    it('a passage equal to / starting with the description (or its frontmatter) is not repeated', () => {
+      const f = withDesc('c.md', 'Never push the workspace git to GitHub');
+      const count = (s: string) => s.split('Never push the workspace git to GitHub').length - 1;
+      expect(count(formatRecallContext([hit({ abs: f, file: f, text: 'Never push the workspace git to GitHub' })])!)).toBe(1);
+      const starts = formatRecallContext([hit({ abs: f, file: f, text: 'Never push the workspace git to GitHub. Use the deploy script instead.' })])!;
+      expect(count(starts)).toBe(1); expect(starts).toContain('Use the deploy script instead.');
+      const fm = formatRecallContext([hit({ abs: f, file: f, text: '---\nname: c.md\ndescription: Never push the workspace git to GitHub\n---\nBody fact: use deploy.sh' })])!;
+      expect(count(fm)).toBe(1); expect(fm).toContain('Body fact: use deploy.sh'); expect(fm).not.toContain('name: c.md');
+    });
+    it('without a description the passage is the body', () => {
+      const f = path.join(home, 'd.md'); fs.writeFileSync(f, 'no frontmatter');
+      expect(formatRecallContext([hit({ abs: f, file: f, text: 'plain passage fact' })])).toContain('plain passage fact');
+    });
+    it('onChosen still reports the REAL char count of the block (passages included)', async () => {
+      const mem = path.join(home, '.cortex/memory'); write(path.join(mem, 'feedback-a.md'), '---\nname: a\ndescription: d\n---\nbody');
+      const b = path.join(home, '.cortex/bin/sgrep'); write(b, `#!/bin/sh\nprintf '%s' '[{"path":"feedback-a.md","start":1,"end":2,"content":"the decisive passage fact","scores":{"semantic":0.8,"bm25":10}}]'\n`); fs.chmodSync(b, 0o755);
+      let chars = 0; const out = await recallForPrompt('a long enough query about feedback a', 'new', new RecallSession(6, 0.85), { env: { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv, onChosen: (_h, c) => { chars = c; } });
+      expect(out).toContain('the decisive passage fact'); expect(chars).toBe(out!.length);
+    });
   });
   it('RecallSession: an ISOLATED #1 below the floor is admitted (long-prompt proof finding); a tie or a weak hit is not', () => {
     const iso = new RecallSession(6, 0.85).choose([hit({ abs: '/a.md', score: 0.83 }), hit({ abs: '/b.md', score: 0.11 })]);
