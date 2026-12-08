@@ -69,6 +69,9 @@ export const platformKey = (): string => `${process.platform}-${process.arch}`;
 export const toolsBinDir = (): string => join(getGlobalConfigDir(), 'bin');
 const statePath = () => join(toolsBinDir(), '.tools.json');
 const checkPath = () => join(getGlobalConfigDir(), '.tools-check');
+/** Stamp of the last FAILED re-pin attempt: a changed pin retries after this short backoff, not on every startup (offline = 30 s timeout each run). */
+const retryPath = () => join(getGlobalConfigDir(), '.tools-repin-retry');
+const REPIN_RETRY_MS = 15 * 60_000;
 const exeName = (tool: string) => (process.platform === 'win32' ? `${tool}.exe` : tool);
 
 type State = Record<string, { version: string; sha256?: string; installedAt: string; platform: string }>;
@@ -168,17 +171,32 @@ export function toolsStatus(opts: { manifest?: ToolManifest } = {}): StatusRow[]
   });
 }
 
+/** True when a managed install is recorded for a tool whose pin (version + sha256) differs from the manifest — or the record predates sha256
+ *  stamping (legacy). Tools with no record (never installed, or the user's own binary elsewhere) are NOT stale: they stay on the TTL. */
+function hasStalePin(manifest: ToolManifest): boolean {
+  const state = readState();
+  return Object.entries(manifest).some(([tool, spec]) => {
+    const asset = spec.assets[platformKey()]; const rec = state[tool];
+    return Boolean(asset && rec && (rec.version !== spec.version || rec.sha256 !== asset.sha256));
+  });
+}
+
 /** Startup hook: under policy `auto`, install missing/outdated tools at most once per TTL. Best-effort, never throws, never blocks on failure. */
 export async function ensureTools(opts: { manifest?: ToolManifest; log?: (s: string) => void; ttlMs?: number } = {}): Promise<void> {
   try {
     if (resolveToolsPolicy() === 'off') return;
     const ttl = opts.ttlMs ?? CHECK_TTL_MS; const cp = checkPath();
     let last = 0; try { last = Number(readFileSync(cp, 'utf8')) || 0; } catch { /* never checked */ }
-    if (ttl > 0 && Date.now() - last < ttl) return;
     const manifest = opts.manifest ?? TOOLS_MANIFEST;
+    // A changed pin is acted on immediately; the TTL only throttles re-verification of installs that already match the pin.
+    const stale = hasStalePin(manifest);
+    if (!stale && ttl > 0 && Date.now() - last < ttl) return;
+    if (stale && ttl > 0) { let lr = 0; try { lr = Number(readFileSync(retryPath(), 'utf8')) || 0; } catch { /* no failed attempt */ } if (Date.now() - lr < REPIN_RETRY_MS) return; }
     const log = opts.log ?? ((s: string) => { if (process.stderr.isTTY) process.stderr.write(`${s}\n`); });
     const results = await installTools(Object.keys(manifest), { manifest, log });
     for (const r of results) if (r.status === 'failed') log(`[tools] ${r.tool}: not installed (${r.error}); run \`cortex tools install ${r.tool}\` later or set CORTEX_TOOLS_AUTO_INSTALL=off`);
+    // a failed re-pin keeps the old binary and leaves the stamp alone, so a run after the 15 min backoff retries instead of waiting out the 24 h TTL
+    if (stale && results.some((r) => r.status === 'failed')) { try { mkdirSync(getGlobalConfigDir(), { recursive: true }); writeFileSync(retryPath(), String(Date.now())); } catch { /* best-effort */ } return; }
     try { mkdirSync(getGlobalConfigDir(), { recursive: true }); writeFileSync(cp, String(Date.now())); } catch { /* best-effort */ }
   } catch { /* never let the tools check break the CLI */ }
 }
