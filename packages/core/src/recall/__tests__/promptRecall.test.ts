@@ -10,6 +10,7 @@ import path from 'path';
 import {
   shouldRecallPrompt, RECALL_WINDOW_PROMPTS, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
+  kickHistoryBuild, rescoreHistory, extraDirs, historyShardDirs, canonStoreDir, historyDocsDir, historyEnabled,
   stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, looksLikeHistory, historyTerms, historyPointer, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
 
@@ -329,7 +330,7 @@ describe('lexical fallback matches natural phrasing (2026-12-08 field: "restarti
 
 describe('session-start warm (2026-12-08 field: first prompt after a restart lost recall to the cold index build)', () => {
   const Q = 'a long enough query about feedback a';
-  const envOf = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ HOME: home, PATH: '', CORTEX_RECALL: 'true', ...extra } as NodeJS.ProcessEnv);
+  const envOf = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ HOME: home, PATH: '', CORTEX_RECALL: 'true', CANON_STORE: path.join(home, 'no-store'), ...extra } as NodeJS.ProcessEnv);
   /** `warm` builds the index in 1.2 s; a query on a cold index takes 6 s (it would build it itself); a query on a built index answers at once. */
   function coldSgrep(): string {
     const b = path.join(home, '.cortex/bin/sgrep'); const built = path.join(home, 'index-built'); const log = path.join(home, 'warm-spawns');
@@ -505,13 +506,16 @@ describe('history pointer (operator 12-08: "what about things that you didnt wri
     for (const q of ['fix the typo in the readme', 'run the recall tests and report the result', 'what is the capital of France']) expect(looksLikeHistory(q)).toBe(false);
   });
   it('names search terms and the tools; needs at least two terms', () => {
-    const p = historyPointer('did we already decide who restarts the cortex TUI after a release?')!;
-    expect(p).toContain('SearchConversationHistory'); expect(p).toContain('CanonListSessions'); expect(p).toContain('"restarts"'); expect(p).toContain('"release"');
+    const q = 'did we already decide who restarts the cortex TUI after a release?';
+    const p = historyPointer(q, true)!;
+    expect(p).toContain('SearchConversationHistory'); expect(p).toContain('CanonListSessions'); expect(p).toContain('CanonPullSession'); expect(p).toContain('"restarts"'); expect(p).toContain('"release"');
+    // without a canon store on the machine only the conversation-history tool is named
+    const bare = historyPointer(q)!; expect(bare).toContain('SearchConversationHistory'); expect(bare).not.toContain('Canon'); expect(bare).toContain('If nothing turns up');
     expect(historyTerms('did we already decide who restarts the cortex TUI after a release?')).not.toContain('already');
     expect(historyPointer('did we already fix it')).toBeNull();
   });
   it('is injected with or without memory hits, at most once per five prompts, and can be turned off', async () => {
-    const env = { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv; const s = new RecallSession(6, 5); let fired = 0;
+    const env = { HOME: home, PATH: '', CORTEX_RECALL: 'true', CANON_STORE: path.join(home, 'no-store') } as NodeJS.ProcessEnv; const s = new RecallSession(6, 5); let fired = 0;
     const ask = () => recallForPrompt('did we already decide who restarts the cortex TUI after a release?', 'new', s, { env, onPointer: () => { fired++; } });
     const first = await ask(); expect(first).toContain('HISTORY (automatic)'); expect(fired).toBe(1);
     expect(await ask()).toBeNull(); expect(fired).toBe(1);
@@ -522,3 +526,103 @@ describe('history pointer (operator 12-08: "what about things that you didnt wri
   });
 });
 
+
+describe('session-history corpus from the user\'s own canon store (2026-12-08)', () => {
+  const store = () => path.join(home, 'canon');
+  const makeStore = () => fs.mkdirSync(path.join(store(), 'native', 'h'), { recursive: true });
+  const docsDir = () => path.join(home, '.cache', 'nexus-canon', 'history');
+  const doc = (shard: string, name: string, body = 'x') => write(path.join(docsDir(), shard, name), `---\nname: n-${name}\ndescription: "d"\n---\n# t\n${body}\n`);
+  const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ HOME: home, PATH: '', CORTEX_RECALL: 'true', CANON_STORE: store(), ...extra } as NodeJS.ProcessEnv);
+
+  it('discoverCorpora adds the shard directories only when a store exists, docs exist and the lever is not off', () => {
+    doc('03', '2026-11-03-some-harness-aaaaaaaa-seg0000.md'); doc('07', '2026-11-04-some-harness-bbbbbbbb-seg0000.md'); fs.mkdirSync(path.join(docsDir(), '09'), { recursive: true }); write(path.join(docsDir(), '.state', 'state.json'), '{}');
+    expect(discoverCorpora(env()).filter((c) => c.label === 'history')).toEqual([]);   // no store: nothing happens
+    expect(canonStoreDir(env())).toBeNull();
+    makeStore();
+    expect(canonStoreDir(env())).toBe(store());
+    const h = discoverCorpora(env()).filter((c) => c.label === 'history');
+    expect(h.map((c) => path.basename(c.dir))).toEqual(['03', '07']);   // empty shard and .state are not corpora
+    expect(h.every((c) => c.weight === 0.85)).toBe(true);
+    expect(discoverCorpora(env({ CORTEX_RECALL_HISTORY: 'false' })).some((c) => c.label === 'history')).toBe(false);
+    expect(historyEnabled(env({ CORTEX_RECALL_HISTORY: 'off' }))).toBe(false); expect(historyEnabled(env())).toBe(true);
+    const other = path.join(home, 'elsewhere'); write(path.join(other, '01', '2026-11-05-x-cccccccc-seg0000.md'), 'x');
+    expect(historyDocsDir(env({ CORTEX_RECALL_HISTORY_DIR: other }))).toBe(other);
+    expect(discoverCorpora(env({ CORTEX_RECALL_HISTORY_DIR: other })).filter((c) => c.label === 'history').map((c) => c.dir)).toEqual([path.join(other, '01')]);
+    expect(historyShardDirs(path.join(home, 'nothing'))).toEqual([]);
+  });
+
+  it('history hits are rescored by vocabulary coverage, capped under curated memory, weak ones dropped', () => {
+    const mk = (text: string, score = 0.7): RecallHit => hit({ label: 'history', file: '/h/2026-11-03-some-harness-aaaaaaaa-seg0000.md', abs: '/h/a', text, score });
+    const q = 'how does the zebra scheduler decide which queue to drain first';
+    const [good] = rescoreHistory([mk('operator: How does the zebra scheduler decide which queue to drain? agent: it drains the oldest queue first')], q);
+    expect(good!.score).toBeGreaterThan(0.65); expect(good!.score).toBeLessThanOrEqual(0.9);
+    expect(rescoreHistory([mk('zebra only')], q)).toEqual([]);
+    expect(rescoreHistory([mk('zebra scheduler queue')], 'zebra')).toEqual([]);   // a one-word query is not evidence
+  });
+
+  it('at most one history line is injected and it cannot displace memory', () => {
+    const hs = (i: number, score: number) => hit({ label: 'history', abs: `/h/${i}.md`, file: `/h/${i}.md`, score });
+    const ms = (i: number, score: number) => hit({ abs: `/m/${i}.md`, file: `/m/${i}.md`, score });
+    const out = new RecallSession(6, 0.65).choose([hs(1, 0.9), hs(2, 0.88), hs(3, 0.87), ms(1, 0.8), ms(2, 0.7)]);
+    expect(out.map((h) => h.abs)).toEqual(['/h/1.md', '/m/1.md', '/m/2.md']);
+    expect(out.filter((h) => h.label === 'history').length).toBe(1);
+    expect(new RecallSession(6, 0.65).choose([hs(1, 0.9), hs(2, 0.88)]).length).toBe(1);
+  });
+
+  it('formats `[history <date> <harness>] file:start-end (score)` + excerpt + the full-exchange hint, inside the character budget', () => {
+    const f = path.join(home, '2026-11-03-some-harness-aaaaaaaa-seg0000.md');
+    fs.writeFileSync(f, '---\nname: n\ndescription: "first prompt text"\n---\n# t\n');
+    const h = hit({ label: 'history', abs: f, file: f, start: 12, end: 30, score: 0.81, text: '# some-harness session aaaaaaaa\n## 10:01 UTC operator\nHow does the zebra scheduler work?\n## 10:01 UTC agent\nIt drains the oldest queue first.' });
+    const out = formatRecallContext([h, hit({ abs: '/m/1.md', file: '/m/1.md', text: 'z'.repeat(2000) })], 'how does the zebra scheduler decide which queue to drain first')!;
+    expect(out).toContain(`- [history 2026-11-03 some-harness] ${f}:12-30 (score 0.81)`);
+    expect(out).toContain('It drains the oldest queue first.'); expect(out).not.toContain('first prompt text'); expect(out).not.toContain('# some-harness session');
+    expect(out).toContain('cortex canon find "'); expect(out).toContain('CanonPullSession');
+    expect(out.length).toBeLessThanOrEqual(2400);
+    expect(formatRecallContext([hit({ abs: '/m/1.md', file: '/m/1.md', text: 'body' })])).not.toContain('canon find');
+  });
+
+  it('history docs rank through the sgrep path with the capped score; the lexical fallback leaves history out', async () => {
+    makeStore();
+    const d = path.join(docsDir(), '03'); const f = path.join(d, '2026-11-03-some-harness-aaaaaaaa-seg0000.md'); write(f, '---\nname: canon-history-x\ndescription: "d"\n---\n# t\n');
+    const bin = path.join(home, 'sgrep'); write(bin, `#!/bin/sh\nprintf '%s' '[{"path":"${f}","start":6,"end":12,"content":"operator: how does the zebra scheduler decide which queue to drain first agent: oldest first","scores":{"semantic":0.9,"bm25":12}}]'\n`); fs.chmodSync(bin, 0o755);
+    const q = 'how does the zebra scheduler decide which queue to drain first';
+    const r = await recallQueryDetailed(q, { env: env(), sgrep: bin, warmWaitMs: 0 });
+    expect(r.mode).toBe('sgrep'); const h = r.hits.find((x) => x.label === 'history')!; expect(h).toBeTruthy(); expect(h.score).toBeLessThanOrEqual(0.9); expect(h.score).toBeGreaterThan(0.65);
+    const lex = await recallQueryDetailed(q, { env: env(), sgrep: null });
+    expect(lex.hits.some((x) => x.label === 'history')).toBe(false);
+  });
+
+  it('the background builder: spawned detached with the store/out/age/budget, single-flight, never without a store, canon bin or lever', async () => {
+    const calls: Array<{ cmd: string; args: string[]; opts: any }> = []; const handlers: Record<string, () => void> = {};
+    const spawnFn = ((cmd: string, args: string[], opts: any) => { calls.push({ cmd, args, opts }); return { on: (e: string, fn: () => void) => { handlers[e] = fn; }, unref: () => {}, kill: () => {} }; }) as any;
+    expect(kickHistoryBuild({ env: env(), spawnFn, canonBin: '/x/nexus-canon.js' }).started).toBe(false);   // no store
+    makeStore();
+    expect(kickHistoryBuild({ env: env({ CORTEX_RECALL_HISTORY: 'false' }), spawnFn, canonBin: '/x/nexus-canon.js' }).started).toBe(false);
+    expect(kickHistoryBuild({ env: env(), spawnFn, canonBin: null }).started).toBe(false);
+    expect(calls.length).toBe(0);
+    const k = kickHistoryBuild({ env: env({ CORTEX_RECALL_HISTORY_DAYS: '30' }), spawnFn, canonBin: '/x/nexus-canon.js', nodeBin: 'node' });
+    expect(k.started).toBe(true); expect(calls.length).toBe(1);
+    expect(calls[0]!.args).toEqual(['/x/nexus-canon.js', 'history-docs', '--store', store(), '--out', docsDir(), '--max-age-days', '30', '--budget-ms', '90000', '--quiet']);
+    expect(calls[0]!.opts.detached).toBe(true); expect(calls[0]!.opts.stdio).toBe('ignore');
+    expect(kickHistoryBuild({ env: env(), spawnFn, canonBin: '/x/nexus-canon.js', nodeBin: 'node' }).started).toBe(false);   // lock held while it runs
+    handlers.exit!(); await k.done;
+    expect(kickHistoryBuild({ env: env(), spawnFn, canonBin: '/x/nexus-canon.js', nodeBin: 'node' }).started).toBe(true);   // released at exit
+  });
+});
+
+describe('CORTEX_RECALL_EXTRA_DIRS (generic replacement for team-layout corpora)', () => {
+  it('parses `label=dir` and plain dirs on the platform delimiter; entries that do not exist are ignored', () => {
+    const a = path.join(home, 'notes'); const b = path.join(home, 'wiki'); fs.mkdirSync(a); fs.mkdirSync(b);
+    const env = { HOME: home, CORTEX_RECALL_EXTRA_DIRS: `team=${a}${path.delimiter}${b}${path.delimiter}${path.join(home, 'missing')}` } as NodeJS.ProcessEnv;
+    expect(extraDirs(env)).toEqual([{ tag: 'team', dir: a }, { dir: b }, { dir: path.join(home, 'missing') }]);
+    const cs = discoverCorpora(env).filter((c) => c.label === 'knowledge');
+    expect(cs.map((c) => [c.tag, c.dir, c.weight])).toEqual([['team', a, 0.72], [undefined, b, 0.72]]);
+    const f = path.join(a, 'k.md'); fs.writeFileSync(f, '---\nname: k\ndescription: d\n---\nbody');
+    expect(formatRecallContext([hit({ label: 'knowledge', tag: 'team', abs: f, file: f, text: 'fact' })])).toContain('- [team] ');
+  });
+  it('the legacy team directory is still honoured while it exists', () => {
+    fs.mkdirSync(path.join(home, 'agent-home', 'knowledge'), { recursive: true });
+    expect(discoverCorpora({ HOME: home } as NodeJS.ProcessEnv).some((c) => c.label === 'knowledge' && c.dir.endsWith(path.join('agent-home', 'knowledge')))).toBe(true);
+    expect(extraDirs({} as NodeJS.ProcessEnv)).toEqual([]);
+  });
+});

@@ -179,6 +179,32 @@ cortex canon watch [--debounce <ms>] [--dry-run]
                         # 24 h; `canon graph` builds it on demand). Initial
                         # catch-up at startup; Ctrl-C to stop. Also on the
                         # standalone bin: `nexus-canon watch`.
+cortex canon history-docs [--out <dir>] [--max-age-days N] [--budget-ms N]
+                        # READ-ONLY on the store. Projects the operator's typed text
+                        # and the agent's visible reply TEXT of every native session
+                        # into small markdown docs (`<out>/<NN>/<date>-<harness>-<sid8>-
+                        # seg<S>[p<K>].md`, NN = one of 16 shard directories; <= ~200
+                        # turns / 40 KB per doc). Thinking blocks, signatures, tool
+                        # calls, tool results and usage are never read out; unknown
+                        # record shapes are skipped. Incremental (state keyed on each
+                        # stream's part list + sizes), single-flight, bounded by
+                        # --budget-ms. Default out: ~/.cache/nexus-canon/history.
+                        # Feeds prompt-time recall (`CORTEX_RECALL_HISTORY`).
+cortex canon find "<terms>" [--session <id>] [--harness <h>] [--any] [-n N]
+                        # READ-ONLY ranked search of the native session text: newest
+                        # first, records containing ALL terms (`*`) before partial
+                        # ones, operator/agent excerpt (<= 200 chars), same field
+                        # projection as history-docs. `rg` when on PATH, pure Node
+                        # otherwise.
+cortex canon who|related|timeline <path-substring> [-n N]
+                        # READ-ONLY knowledge-graph queries over every
+                        # projects/*/graph.json (working tree first, then
+                        # `git show HEAD:...` for graphs absent from a sparse
+                        # checkout): sessions that touched matching files, files
+                        # co-touched in the same sessions (sessions touching > 400
+                        # files excluded), first/last touch + sessions per month.
+                        # Dates come from the transcript when this machine holds it.
+                        # They never generate or write a graph (that is `graph`).
 ```
 
 Typical loop: `init` once → `sync && translate` on a schedule (cron-friendly:

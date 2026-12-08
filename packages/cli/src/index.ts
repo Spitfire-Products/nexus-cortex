@@ -1085,6 +1085,47 @@ canon
     console.log(`concepts mapped: ${Object.keys(TOOL_CONCEPTS).length} (--json for the full table)`);
   });
 
+// Read-only verbs (2026-12-08): the session text as a searchable corpus + graph queries. None of them writes a graph or touches the store.
+canon
+  .command('history-docs')
+  .description('Build small searchable markdown from the operator/agent text of every session in the store (incremental; what prompt-time recall indexes)')
+  .option('--store <dir>', 'canon store working clone')
+  .option('--out <dir>', 'output directory (default: $XDG_CACHE_HOME|~/.cache + /nexus-canon/history)')
+  .option('--max-age-days <n>', 'only turns newer than this')
+  .option('--budget-ms <n>', 'stop starting new sessions after this long; the next run resumes')
+  .option('--quiet', 'print nothing')
+  .action(async (opts) => {
+    const { canonHistoryDocsCmd } = await import('@nexus-cortex/core');
+    const num = (v: unknown): number | undefined => (v === undefined ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined);
+    process.exitCode = await canonHistoryDocsCmd({ store: opts.store, out: opts.out, maxAgeDays: num(opts.maxAgeDays), budgetMs: num(opts.budgetMs), quiet: opts.quiet, json: program.opts().json });
+  });
+
+canon
+  .command('find <terms...>')
+  .description('Ranked search of the session text (operator + agent replies; never thinking or tool output), newest first')
+  .option('--store <dir>', 'canon store working clone')
+  .option('--session <id>', 'only this session (id or prefix)')
+  .option('--harness <h>', 'only this harness')
+  .option('--any', 'match ANY term instead of all')
+  .option('-n, --limit <n>', 'max results', '12')
+  .action(async (terms: string[], opts) => {
+    const { canonFindCmd } = await import('@nexus-cortex/core');
+    process.exitCode = await canonFindCmd({ store: opts.store, terms: terms.join(' '), session: opts.session, harness: opts.harness, any: opts.any, limit: Number(opts.limit) || 12, json: program.opts().json });
+  });
+
+for (const verb of ['who', 'related', 'timeline'] as const) {
+  canon
+    .command(`${verb} <path>`)
+    .description({ who: 'Sessions that touched files matching a path substring (read-only knowledge-graph query)', related: 'Files most often touched in the same sessions as a path (read-only)', timeline: 'First/last touch and sessions per month for a path (read-only)' }[verb])
+    .option('--store <dir>', 'canon store working clone')
+    .option('-n, --limit <n>', 'max rows', '15')
+    .action(async (p: string, opts) => {
+      const core = await import('@nexus-cortex/core');
+      const base = { store: opts.store, path: p, limit: Number(opts.limit) || 15, json: program.opts().json };
+      process.exitCode = verb === 'who' ? core.canonWhoCmd(base) : verb === 'related' ? core.canonRelatedCmd(base) : core.canonTimelineCmd(base);
+    });
+}
+
 canon
   .command('pull <session>')
   .description('Materialize a canon session into a native session dir (pull = rehydrate; branch, never clobber)')

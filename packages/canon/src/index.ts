@@ -57,3 +57,11 @@ export type { CanonWatchOptions } from './canonWatch.js';
 export { canonPipeline } from './canonPipeline.js';
 export { DEFAULT_GRAPH_MIN_INTERVAL_MS, graphMinIntervalMs, lastGraphBuild, recordGraphBuild } from './canonPipeline.js';
 export type { CanonPipelineResult, CanonPipelineOptions } from './canonPipeline.js';
+// History docs + read-only search/graph queries (2026-12-08): the canon store as a recall corpus, usable without any harness.
+export { buildHistoryDocs, defaultHistoryDir, listNativeStreams, nativeLines, projectRecord, parseHistoryDocName, historyShard, HISTORY_SHARDS, HISTORY_FORMAT } from './canonHistory.js';
+export type { BuildHistoryOptions, BuildHistoryResult, NativeStream, Projected, RecordKind } from './canonHistory.js';
+export { canonFind, parseTerms, renderFind } from './canonFind.js';
+export type { FindOptions, FindHit, FindResult } from './canonFind.js';
+export { openGraphQuery, graphWho, graphRelated, graphTimeline, loadGraphIndex, graphIds, sessionSpan, MEGA_SESSION_FILES } from './canonGraphQuery.js';
+export type { GraphIndex, GraphQueryEnv, WhoResult, RelatedResult, TimelineResult } from './canonGraphQuery.js';
+export { canonHistoryDocsCmd, canonFindCmd, canonWhoCmd, canonRelatedCmd, canonTimelineCmd } from './canonQueryCmd.js';

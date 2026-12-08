@@ -20,9 +20,11 @@ import { execFile, spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { fileURLToPath } from 'url';
+import { defaultCanonStore } from 'nexus-canon';
 
-export interface RecallHit { label: 'memory' | 'peer-memory' | 'skill' | 'knowledge'; file: string; abs: string; start: number; end: number; score: number; text: string; name?: string }
-export interface Corpus { label: RecallHit['label']; dir: string; weight: number; /** a staged checkpoint directory: searched only when the prompt asks for a resume */ checkpoint?: boolean }
+export interface RecallHit { label: 'memory' | 'peer-memory' | 'skill' | 'knowledge' | 'history'; /** display label when it differs from `label` (a CORTEX_RECALL_EXTRA_DIRS entry) */ tag?: string; file: string; abs: string; start: number; end: number; score: number; text: string; name?: string }
+export interface Corpus { label: RecallHit['label']; /** display label (extra dirs) */ tag?: string; dir: string; weight: number; /** a staged checkpoint directory: searched only when the prompt asks for a resume */ checkpoint?: boolean }
 
 export const recallEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env.CORTEX_RECALL === 'true';
 const num = (v: string | undefined, d: number, min = 0): number => { const n = Number(v); return Number.isFinite(n) && n >= min ? n : d; };
@@ -55,6 +57,28 @@ export const SHARD_MIN_FILES = 80;
 export const MEMORY_SHARDS = 16;
 const SGREP_CONCURRENCY = 8;
 
+/** Session-history corpus (2026-12-08): small markdown projected from the user's OWN canon store by `nexus-canon history-docs`. Ranked below curated memory. */
+export const HISTORY_WEIGHT = 0.85;
+/** History hits are scored by how much of the question's vocabulary the excerpt carries, capped under curated memory (a curated memory scores >= 1). */
+export const HISTORY_SCORE_CAP = 0.90;
+export const HISTORY_MIN_COVERAGE = 0.55;
+/** At most this many of the injected slots may be session history, so it cannot crowd out memory. */
+export const HISTORY_MAX_SLOTS = 1;
+/** Weight of a CORTEX_RECALL_EXTRA_DIRS directory. */
+export const EXTRA_DIR_WEIGHT = 0.72;
+const off = (v: string | undefined): boolean => /^(0|false|off|no)$/i.test(String(v ?? '').trim());
+/** `CORTEX_RECALL_HISTORY` (default on while CORTEX_RECALL is on): `false` turns the history corpus and its background builder off. */
+export const historyEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !off(env.CORTEX_RECALL_HISTORY);
+/** The canon store on this machine (`<store>/native` exists), or null. Nothing in recall touches canon when there is none. */
+export function canonStoreDir(env: NodeJS.ProcessEnv = process.env): string | null {
+  try { const s = defaultCanonStore(env); return fs.statSync(path.join(s, 'native')).isDirectory() ? s : null; } catch { return null; }
+}
+const recallHome = (env: NodeJS.ProcessEnv): string => env.CORTEX_HOME || env.HOME || os.homedir();
+/** Where the history docs live: `CORTEX_RECALL_HISTORY_DIR`, else `<home>/.cache/nexus-canon/history`. */
+export const historyDocsDir = (env: NodeJS.ProcessEnv = process.env): string => env.CORTEX_RECALL_HISTORY_DIR?.trim() || path.join(recallHome(env), '.cache', 'nexus-canon', 'history');
+/** Only turns newer than this many days are projected (bounds the first build's disk use). */
+export const historyDays = (env: NodeJS.ProcessEnv = process.env): number => Math.floor(num(env.CORTEX_RECALL_HISTORY_DAYS, 180, 1));
+
 const MACHINE_TEXT = /<system-reminder>[\s\S]*?<\/system-reminder>|<task-notification>[\s\S]*?<\/task-notification>|<local-command-[a-z]+>[\s\S]*?<\/local-command-[a-z]+>|<command-[a-z]+>[\s\S]*?<\/command-[a-z]+>/g;
 /** A background-task notice or a hook reminder is not a question (12-07: one matched an unrelated bench skill for "Release ... progress"): drop those blocks. */
 export function stripMachineText(prompt: string): string { return (prompt ?? '').replace(MACHINE_TEXT, ' ').trim(); }
@@ -83,7 +107,7 @@ export const CHECKPOINT_SHARD = 'ckpt';
 
 export function recallWeight(label: Corpus['label'], file: string): number {
   const b = path.basename(file);
-  if (label === 'skill' || label === 'knowledge') return 1;
+  if (label === 'skill' || label === 'knowledge' || label === 'history') return 1;
   if (isHistoryOnly(file)) return 0.45;
   if (/^resume-[0-9a-f]{8}-/.test(b)) return 0.45;                // another session's compaction checkpoint (m2-cortex 12-07: ranked #1 for the wrong session)
   if (b.startsWith('session-resume-')) return 0.7;               // history: its lessons live in the topic memories
@@ -102,6 +126,7 @@ export const absoluteScore = (semantic: number, bm25: number): number => semanti
 export function stageSkills(home: string): string | null {
   const stage = path.join(home, '.cache', 'sgrep-recall', 'skills-md');
   const found = new Map<string, string>(); const names = new Set<string>(); const hashes = new Set<string>();
+  // the third root is a legacy team layout, honoured only when it exists; it will be removed (use CORTEX_RECALL_EXTRA_DIRS for knowledge directories)
   for (const root of [path.join(home, '.claude', 'skills'), path.join(home, '.cortex', 'skills'), path.join(home, 'agent-home', 'skills')]) {
     let entries: string[] = []; try { entries = fs.readdirSync(root).sort(); } catch { continue; }
     for (const n of entries) {
@@ -192,8 +217,30 @@ export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir
     for (const d of fs.readdirSync(root).sort()) add('peer-memory', path.join(root, d, 'memory'), 0.6);
   } catch { /* none */ }
   const staged = stageSkills(home); if (staged) add('skill', staged, 0.8);
-  add('knowledge', path.join(home, 'agent-home', 'knowledge'), 0.72);
+  add('knowledge', path.join(home, 'agent-home', 'knowledge'), EXTRA_DIR_WEIGHT);   // legacy team layout: kept only while the directory exists, to be removed — new installs use CORTEX_RECALL_EXTRA_DIRS
+  for (const x of extraDirs(env)) { try { if (!fs.statSync(x.dir).isDirectory()) continue; const real = fs.realpathSync(x.dir); if (seen.has(real)) continue; seen.add(real); out.push({ label: 'knowledge', tag: x.tag, dir: x.dir, weight: EXTRA_DIR_WEIGHT }); } catch { /* absent */ } }
+  if (historyEnabled(env) && canonStoreDir(env)) for (const dir of historyShardDirs(historyDocsDir(env))) out.push({ label: 'history', dir, weight: HISTORY_WEIGHT });
   return out;
+}
+
+/** `CORTEX_RECALL_EXTRA_DIRS`: extra knowledge directories, separated by the platform path delimiter; each entry `label=dir` or just `dir`. */
+export function extraDirs(env: NodeJS.ProcessEnv = process.env): Array<{ tag?: string; dir: string }> {
+  const out: Array<{ tag?: string; dir: string }> = [];
+  for (const raw of String(env.CORTEX_RECALL_EXTRA_DIRS ?? '').split(path.delimiter)) {
+    const e = raw.trim(); if (!e) continue;
+    const m = /^([A-Za-z][A-Za-z0-9_-]{1,31})=(.+)$/.exec(e);
+    const dir = (m ? m[2]! : e).replace(/^~(?=$|[\\/])/, os.homedir());
+    out.push(m ? { tag: m[1]!, dir } : { dir });
+  }
+  return out;
+}
+
+/** The history docs are written into shard directories `00`..`NN` (one changed session re-indexes one shard); those that hold anything are corpora. */
+export function historyShardDirs(dir: string): string[] {
+  try {
+    return fs.readdirSync(dir).filter((n) => /^\d\d$/.test(n)).sort().map((n) => path.join(dir, n))
+      .filter((d) => { try { return fs.statSync(d).isDirectory() && fs.readdirSync(d).some((f) => f.endsWith('.md')); } catch { return false; } });
+  } catch { return []; }
 }
 
 export function sgrepBinary(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -218,7 +265,7 @@ export function parseSgrep(stdout: string, corpus: Corpus): RecallHit[] {
     if (corpus.label === 'skill') { try { abs = fs.readFileSync(path.join(path.dirname(abs), '.src'), 'utf8').trim() || abs; } catch { /* unstaged */ } }
     const sc = r.scores ?? {};
     out.push({
-      label: corpus.label, file: abs, abs, start: Number(r.start) || 0, end: Number(r.end) || 0, text: String(r.content ?? ''),
+      label: corpus.label, tag: corpus.tag, file: abs, abs, start: Number(r.start) || 0, end: Number(r.end) || 0, text: String(r.content ?? ''),
       score: round4(absoluteScore(Number(sc.semantic) || 0, Number(sc.bm25) || 0) * corpus.weight * recallWeight(corpus.label, abs)),
     });
   }
@@ -267,6 +314,45 @@ let warmWaitsLeft = WARM_WAITS_PER_PROCESS;
 export const _resetWarmStateForTests = (): void => { warmWaitsLeft = WARM_WAITS_PER_PROCESS; inflightWarm.clear(); warmed.clear(); };
 const warmed = new Set<string>();
 
+/** The `nexus-canon` bin script of the installed canon package (a sibling of this package's dependency), or null. */
+export function resolveCanonBin(): string | null {
+  const bin = (root: string): string | null => { const f = path.join(root, 'bin', 'nexus-canon.js'); try { return fs.statSync(f).isFile() ? f : null; } catch { return null; } };
+  try { const u = (import.meta as { resolve?: (s: string) => string }).resolve?.('nexus-canon'); if (u) { const r = bin(path.dirname(path.dirname(fileURLToPath(u)))); if (r) return r; } } catch { /* fall through */ }
+  try {
+    let d = path.dirname(fileURLToPath(import.meta.url));
+    for (let i = 0; i < 8; i++, d = path.dirname(d)) { const r = bin(path.join(d, 'node_modules', 'nexus-canon')); if (r) return r; }
+  } catch { /* none */ }
+  return null;
+}
+
+/**
+ * Background build of the session-history docs from the user's canon store (`nexus-canon history-docs`, incremental). Detached, single-flight through the
+ * warm lock, hard-capped at 120 s, never awaited by a prompt, every failure swallowed. No canon store on this machine, the lever off, or no node to run it
+ * with ⇒ nothing happens. `done` settles when the builder has exited (tests; production ignores it).
+ */
+export function kickHistoryBuild(opts: { env?: NodeJS.ProcessEnv; spawnFn?: typeof spawn; canonBin?: string | null; nodeBin?: string } = {}): { started: boolean; done: Promise<void> } {
+  const none = { started: false, done: Promise.resolve() };
+  try {
+    const env = opts.env ?? process.env;
+    if (!historyEnabled(env)) return none;
+    const store = canonStoreDir(env); if (!store) return none;
+    const bin = opts.canonBin === undefined ? resolveCanonBin() : opts.canonBin; if (!bin) return none;
+    const node = opts.nodeBin ?? (/(^|[\\/])node(\.exe)?$/i.test(process.execPath) ? process.execPath : 'node');
+    const cacheDir = path.join(recallHome(env), '.cache', 'sgrep-recall'); fs.mkdirSync(cacheDir, { recursive: true });
+    const lock = tryWarmLock(cacheDir, 'history-build'); if (!lock.ok) return none;
+    const args = [bin, 'history-docs', '--store', store, '--out', historyDocsDir(env), '--max-age-days', String(historyDays(env)), '--budget-ms', '90000', '--quiet'];
+    const done = new Promise<void>((resolve) => {
+      try {
+        const child = (opts.spawnFn ?? spawn)(node, args, { detached: true, stdio: 'ignore', env: { ...env, NODE_OPTIONS: '' } });
+        const cap = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* done */ } }, 120_000); cap.unref();
+        const fin = (): void => { clearTimeout(cap); lock.release(); resolve(); };
+        child.on('exit', fin); child.on('error', fin); child.unref();
+      } catch { lock.release(); resolve(); }
+    });
+    return { started: true, done };
+  } catch { return none; }
+}
+
 /**
  * Session-start warm (2026-12-08 field: the first prompt after a restart paid the index build and fell to the lexical fallback). Fire-and-forget:
  * builds every recall corpus' sgrep index detached (3 at a time, single-flight per corpus through the warm lock, so two processes never build the
@@ -289,6 +375,8 @@ export function warmRecall(opts: { env?: NodeJS.ProcessEnv; projectDir?: string;
           const queue = [...corpora];
           const settlers = new Map<string, () => void>();
           for (const c of corpora) if (!inflightWarm.has(c.dir)) inflightWarm.set(c.dir, new Promise<void>((r) => settlers.set(c.dir, r)));   // queued ⇒ already "warming" for a prompt that arrives now
+          const hist = kickHistoryBuild({ env });   // docs for the NEXT prompt: the build runs behind, history shards that already exist are warmed with the rest
+          if (hist.started) void hist.done.then(() => { try { for (const c of discoverCorpora(env, opts.projectDir)) if (c.label === 'history') void warmSgrep(bin, c, cacheDir); } catch { /* best effort */ } });
           const worker = async (): Promise<void> => { for (let c; (c = queue.shift());) { const mine = settlers.get(c.dir); if (mine) inflightWarm.delete(c.dir); try { await warmSgrep(bin, c, cacheDir); } catch { /* best effort */ } finally { mine?.(); } } };
           void Promise.all([worker(), worker(), worker()]).then(() => resolve(), () => resolve());
         } catch { resolve(); }
@@ -310,14 +398,33 @@ async function waitForWarm(corpora: Corpus[], cacheDir: string, maxMs: number): 
 function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string, timeoutMs: number = SGREP_TIMEOUT_MS): Promise<RecallHit[]> {
   return new Promise((resolve) => {
     try {
-      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', corpus.label === 'skill' ? '24' : '10', query, corpus.dir], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', '40',   // sgrep lists exact-identifier matches FIRST and cuts at -n; this caller re-ranks by its own absolute score, so it asks for plenty (m2-cortex 12-08: the answering file was 10th behind 9 identifier hits)
+        query, corpus.dir], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => {
-          if (!err) return resolve(parseSgrep(String(stdout), corpus));
+          if (!err) { const hits = parseSgrep(String(stdout), corpus); return resolve(corpus.label === 'history' ? rescoreHistory(hits, query, corpus.weight) : hits); }
           if ((err as NodeJS.ErrnoException & { killed?: boolean }).killed) warmSgrep(bin, corpus, cacheDir);   // cold index: finish the build behind, the caller already answered lexically
           resolve([]);
         });
     } catch { resolve([]); }
   });
+}
+
+/**
+ * A history hit is scored by how much of the question's vocabulary its excerpt carries (sgrep's own score is relative to a tiny, repetitive corpus of
+ * turns), capped under curated memory: 0.5 + 0.3·coverage + 0.1·(sgrep part). Below HISTORY_MIN_COVERAGE it is dropped. Terms are stemmed words.
+ */
+export function rescoreHistory(hits: RecallHit[], query: string, weight = HISTORY_WEIGHT): RecallHit[] {
+  const terms = new Set<string>();
+  for (const t of tokenizeIdentifier((query ?? '').slice(0, 2000))) { if (t.length < 3 || STOP.has(t)) continue; const st = stemTerm(t); if (!STOP.has(st)) terms.add(st); }
+  if (terms.size < 2) return [];
+  const out: RecallHit[] = [];
+  for (const h of hits) {
+    const have = new Set<string>(); for (const w of tokenizeIdentifier(h.text)) if (w.length >= 3) have.add(stemTerm(w));
+    let n = 0; for (const t of terms) if (have.has(t)) n++;
+    const cov = n / terms.size; if (cov < HISTORY_MIN_COVERAGE) continue;
+    out.push({ ...h, score: round4(Math.min(HISTORY_SCORE_CAP, 0.5 + 0.3 * cov + 0.1 * Math.min(weight ? h.score / weight : h.score, 1))) });
+  }
+  return out;
 }
 
 const STOP = new Set(('the and for are but not you all can was with this that from have what how when then than them they will would should could into onto over under about after before ' +
@@ -414,7 +521,7 @@ export function lexicalRank(query: string, corpora: Corpus[], maxFiles = 4000): 
     let cov = 0; for (const x of d.hit) cov += (idf.get(x) ?? 0) * (d.strong.has(x) ? STRONG_WEIGHT : d.head.has(x) ? HEAD_WEIGHT : 1);
     cov /= tot; if (cov < LEXICAL_MIN_COVERAGE) continue;
     const first = [...d.hit].sort((a, b) => (idf.get(b) ?? 0) - (idf.get(a) ?? 0))[0]!; const i = Math.max(0, d.t.indexOf(first)); const ln = d.t.slice(0, i).split('\n').length;
-    out.push({ label: d.corpus.label, file: d.abs, abs: d.abs, start: ln, end: ln + 8, text: d.t.slice(Math.max(0, i - 80), i + 220),
+    out.push({ label: d.corpus.label, tag: d.corpus.tag, file: d.abs, abs: d.abs, start: ln, end: ln + 8, text: d.t.slice(Math.max(0, i - 80), i + 220),
       score: round4(Math.min(1.25, 0.6 + 0.42 * cov) * d.corpus.weight * recallWeight(d.corpus.label, d.abs)) });
   }
   return out.sort((a, b) => b.score - a.score).slice(0, 12);
@@ -461,7 +568,7 @@ export interface RecallQueryOpts { env?: NodeJS.ProcessEnv; projectDir?: string;
  * (`resume-<8 hex>-…`), even when the prompt asks for a resume (a weight is not enough there); a `session-resume-*` file only when the prompt says "resume".
  */
 function injectable(h: RecallHit, asksResume: boolean): boolean {
-  if (h.label === 'skill' || h.label === 'knowledge') return true;
+  if (h.label === 'skill' || h.label === 'knowledge' || h.label === 'history') return true;
   const b = path.basename(h.abs);
   if (/^resume-[0-9a-f]{8}-/.test(b) || isHistoryOnly(h.abs)) return false;
   if (b.startsWith('session-resume-')) return asksResume;
@@ -482,7 +589,7 @@ export async function recallQueryDetailed(query: string, opts: RecallQueryOpts =
     const corpora = (opts.corpora ?? discoverCorpora(env, opts.projectDir)).filter((c) => asksResume || !c.checkpoint); if (!corpora.length) return { hits: [], mode: 'sgrep' };
     const bin = opts.sgrep === undefined ? sgrepBinary(env) : opts.sgrep;
     let wait = { warm: false, waitedMs: 0 };
-    const lexical = (): RecallResult => ({ ...wait, hits: mergeHits([lexicalRank(q, corpora).filter((h) => h.score >= LEXICAL_MIN_SCORE)]).filter((h) => injectable(h, asksResume)), mode: 'lexical-fallback' });
+    const lexical = (): RecallResult => ({ ...wait, hits: mergeHits([lexicalRank(q, corpora.filter((c) => c.label !== 'history')).filter((h) => h.score >= LEXICAL_MIN_SCORE)]).filter((h) => injectable(h, asksResume)), mode: 'lexical-fallback' });
     if (!bin) return lexical();
     const cacheDir = path.join(env.CORTEX_HOME || env.HOME || os.homedir(), '.cache', 'sgrep-recall');
     try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { /* best effort */ }
@@ -513,22 +620,35 @@ const cut = (t: string, max: number): string => (t.length <= max ? t : `${t.slic
 
 const RECALL_INTRO = 'RECALL (automatic — local memory/skills/knowledge ranked against THIS prompt; each line carries an EXCERPT of the matching passage, not the whole file: open the file for the full text and verify against primaries before acting; "never"/"mine to run" lines are the operator\'s standing rules):';
 
-export function formatRecallContext(hits: RecallHit[]): string | null {
+/** `<date>-<harness>-<sid8>-seg0001.md` → `history 2026-12-08 some-harness` (the label of a history hit). */
+function historyLabel(file: string): string {
+  const m = /^(\d{4}-\d\d-\d\d)-(.+)-[0-9a-f]{8}-seg\d+(?:p\d+)?\.md$/.exec(path.basename(file));
+  return m ? `history ${m[1]} ${m[2]}` : 'history';
+}
+const historyHint = (query: string | undefined): string => {
+  const terms = historyTerms(query ?? '', 3);
+  return `(history lines are excerpts of earlier sessions: \`cortex canon find ${terms.length ? `"${terms.join(' ')}"` : '"<terms>"'}\` or the CanonPullSession tool returns the full exchange)`;
+};
+
+export function formatRecallContext(hits: RecallHit[], query?: string): string | null {
   if (!hits.length) return null;
+  const hint = hits.some((h) => h.label === 'history') ? historyHint(query) : null;
+  const cap = MAX_CHARS_PER_INJECTION - (hint ? hint.length + 1 : 0);   // the hint rides inside the same character budget
   const lines: string[] = []; let used = RECALL_INTRO.length;
   for (const h of hits) {
-    const desc = description(h.abs);
-    const head = `- [${h.label}] ${h.file}:${h.start}-${h.end} (score ${h.score})`;
-    const passage = passageOf(h.text, desc);
+    const desc = h.label === 'history' ? '' : description(h.abs);   // a history doc's description is its first prompt, not a summary of the passage
+    const head = `- [${h.label === 'history' ? historyLabel(h.file) : (h.tag ?? h.label)}] ${h.file}:${h.start}-${h.end} (score ${h.score})`;
+    const passage = passageOf(h.label === 'history' ? h.text.replace(/^\s*#[^\n]*\n/, '') : h.text, desc);
     // Without a description the passage IS the body (as before: it was the 300-char fallback).
     let line = desc ? `${head} — ${desc}` : head;
-    const room = MAX_CHARS_PER_INJECTION - used - 1 - line.length - 4;   // \n separators + the "\n  > " lead
+    const room = cap - used - 1 - line.length - 4;   // \n separators + the "\n  > " lead
     const budget = Math.min(PASSAGE_CHARS, room);
     if (passage && budget >= MIN_PASSAGE_CHARS) line += `\n  > ${cut(passage, budget)}`;
-    else if (!desc && passage) line = `${head} — ${cut(passage, Math.max(0, Math.min(300, MAX_CHARS_PER_INJECTION - used - 1 - head.length - 3)))}`;
-    if (used + 1 + line.length > MAX_CHARS_PER_INJECTION) { if (lines.length) break; line = cut(line, MAX_CHARS_PER_INJECTION - used - 1); }
+    else if (!desc && passage) line = `${head} — ${cut(passage, Math.max(0, Math.min(300, cap - used - 1 - head.length - 3)))}`;
+    if (used + 1 + line.length > MAX_CHARS_PER_INJECTION) { if (lines.length) break; line = cut(line, cap - used - 1); }
     lines.push(line); used += 1 + line.length;
   }
+  if (hint && lines.some((l) => l.startsWith('- [history'))) lines.push(hint);
   return `${RECALL_INTRO}\n${lines.join('\n')}`;
 }
 
@@ -558,10 +678,11 @@ export function historyTerms(q: string, n = 4): string[] {
 /** `CORTEX_RECALL_HISTORY_POINTER` (default on while recall is on): a prior-work question gets a line telling the agent to search the session record. */
 export const historyPointerEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|false|off|no)$/i.test(String(env.CORTEX_RECALL_HISTORY_POINTER ?? '').trim());
 /** Memory only holds what somebody wrote down; the session record holds everything that was said. Operator 12-08: "what about things that you didnt write memories for?" */
-export function historyPointer(q: string): string | null {
+export function historyPointer(q: string, canonTools = false): string | null {
   if (!looksLikeHistory(q)) return null;
   const terms = historyTerms(q); if (terms.length < 2) return null;
-  return `HISTORY (automatic): this reads as a question about earlier work or an earlier decision, and it may never have been written to memory. Before answering or re-deriving it, search the session record: SearchConversationHistory with terms like ${terms.map((t) => `"${t}"`).join(', ')} (this and earlier sessions of this project), then CanonListSessions / CanonPullSession for sessions of other agents and harnesses (find the tools with SearchTools if they are not loaded). If nothing turns up, say it is not recorded.`;
+  const canon = canonTools ? ', then CanonListSessions / CanonPullSession for sessions of other agents and harnesses (find the tools with SearchTools if they are not loaded)' : '';
+  return `HISTORY (automatic): this reads as a question about earlier work or an earlier decision, and it may never have been written to memory. Before answering or re-deriving it, search the session record: SearchConversationHistory with terms like ${terms.map((t) => `"${t}"`).join(', ')} (this and earlier sessions of this project)${canon}. If nothing turns up, say it is not recorded.`;
 }
 /** A history pointer is not repeated within this many prompts. */
 export const HISTORY_POINTER_COOLDOWN = 5;
@@ -585,7 +706,14 @@ export class RecallSession {
     const top = hits[0]; const second = hits[1]?.score ?? 0;
     const isolated = !!top && top.score >= ISOLATED_MIN_SCORE && top.score - second >= ISOLATED_MIN_GAP;
     const passing = hits.filter((h, i) => h.score >= this.minScore || (i === 0 && isolated));
-    const out = passing.filter((h) => this.prompts - (this.seen.get(h.abs) ?? -99) > COOLDOWN_PROMPTS).slice(0, TOP_K);
+    // Session history may take at most HISTORY_MAX_SLOTS of the TOP_K slots, so the long tail cannot crowd out curated memory.
+    const out: RecallHit[] = []; let hist = 0;
+    for (const h of passing) {
+      if (out.length >= TOP_K) break;
+      if (this.prompts - (this.seen.get(h.abs) ?? -99) <= COOLDOWN_PROMPTS) continue;
+      if (h.label === 'history') { if (hist >= HISTORY_MAX_SLOTS) continue; hist++; }
+      out.push(h);
+    }
     if (out.length) { this.injectedAt.push(this.prompts); for (const h of out) this.seen.set(h.abs, this.prompts); }
     else this.lastSkip = passing.length ? 'cooldown' : 'below-floor';
     return out;
@@ -601,10 +729,10 @@ export async function recallForPrompt(prompt: string, source: string | null | un
   try {
     const q = stripMachineText(prompt);
     let pointer: string | null = null;
-    if (historyPointerEnabled(env)) { const p = historyPointer(q); if (p && session.pointerDue()) { pointer = p; try { opts.onPointer?.(p.length, historyTerms(q).length); } catch { /* observability never breaks recall */ } } }
+    if (historyPointerEnabled(env)) { const p = historyPointer(q, !!canonStoreDir(env)); if (p && session.pointerDue()) { pointer = p; try { opts.onPointer?.(p.length, historyTerms(q).length); } catch { /* observability never breaks recall */ } } }
     const r = await recallQueryDetailed(q, { env, projectDir: opts.projectDir });
     const chosen = session.choose(r.hits);
-    const text = formatRecallContext(chosen);
+    const text = formatRecallContext(chosen, q);
     if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode, { warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
     if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score, topFile: r.hits[0] ? path.basename(r.hits[0].abs) : undefined, warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }) ?? pointer;
     return pointer ? `${text}\n${pointer}` : text;

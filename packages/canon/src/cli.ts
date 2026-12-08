@@ -14,6 +14,7 @@ import { canonSync } from './canonSync.js';
 import { deriveToolInventory, TOOL_CONCEPTS } from './canonTools.js';
 import { canonTranslate } from './canonTranslate.js';
 import { canonWatch } from './canonWatch.js';
+import { canonFindCmd, canonHistoryDocsCmd, canonRelatedCmd, canonTimelineCmd, canonWhoCmd, parseQueryArgs } from './canonQueryCmd.js';
 
 const USAGE = `nexus-canon — portable agent memory in a git repo you own
 
@@ -33,6 +34,9 @@ Verbs:
   tools [--store <dir>] [--json]      observed tool inventory + cross-harness concept map
   graph [--project <id>] [--merge-graph <path>] [--cognition] [--include-thought-text] [--dry-run] [--store <dir>]
   watch [--debounce <ms>] [--dry-run] [--store <dir>]  watch harness roots & auto-sync on change
+  history-docs [--out <dir>] [--max-age-days N] [--budget-ms N] [--json] [--store <dir>]  build small searchable markdown from the operator/agent text of every session (incremental, read-only on the store)
+  find "<terms>" [--session <id>] [--harness <h>] [--any] [--json] [-n N] [--store <dir>]  ranked search of the session text: newest first, operator/agent excerpt (read-only)
+  who|related|timeline <path-substring> [--json] [-n N] [--store <dir>]  read-only queries over the knowledge graphs (who touched a file, what co-changes, when)
 
 Default store: $CANON_STORE, else an existing /tmp/canon-store, else ~/.cache/nexus-canon/store (override with --store; CANON_REPO sets the remote).
 Spec: docs/CANON.md in the nexus-cortex repository.`;
@@ -54,6 +58,19 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
   const segOpt = opt('--segment');
   const segment = segOpt === undefined ? undefined : Number(segOpt);
   if (segOpt !== undefined && (!Number.isInteger(segment) || segment! < 0)) { console.error('--segment must be a non-negative integer'); return 2; }
+
+  const QUERY_VALUE_OPTS = ['--store', '--out', '--state', '--max-age-days', '--budget-ms', '--session', '--harness', '-n'];
+  if (verb === 'history-docs' || verb === 'find' || verb === 'who' || verb === 'related' || verb === 'timeline') {
+    const a = parseQueryArgs(rest, QUERY_VALUE_OPTS);
+    const store = a.opt('--store'); const json = a.flag('--json'); const nRaw = a.opt('-n'); const limit = nRaw ? parseInt(nRaw, 10) : undefined;
+    const int = (k: string): number | undefined => { const v = a.opt(k); const n = v === undefined ? undefined : parseInt(v, 10); return n !== undefined && Number.isFinite(n) ? n : undefined; };
+    if (verb === 'history-docs') return canonHistoryDocsCmd({ store, json, out: a.opt('--out'), state: a.opt('--state'), maxAgeDays: int('--max-age-days'), budgetMs: int('--budget-ms'), quiet: a.flag('--quiet') });
+    if (verb === 'find') return canonFindCmd({ store, json, terms: a.pos, session: a.opt('--session'), harness: a.opt('--harness'), any: a.flag('--any'), limit });
+    if (!a.pos.trim()) { console.error(`usage: nexus-canon ${verb} <path-substring> [--json] [-n N] [--store <dir>]`); return 2; }
+    if (verb === 'who') return canonWhoCmd({ store, json, path: a.pos, limit });
+    if (verb === 'related') return canonRelatedCmd({ store, json, path: a.pos, limit });
+    return canonTimelineCmd({ store, json, path: a.pos });
+  }
 
   switch (verb) {
     case 'init': {

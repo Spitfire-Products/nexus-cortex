@@ -24,7 +24,26 @@ nexus-canon pull <session-uuid> --strip-signatures   # shared-store portability:
                            # account; the flag converts thinking to <prior_reasoning>
                            # text in the materialized COPY only (canon line untouched)
 nexus-canon watch          # daemon: full pipeline (sync→translate→graph) on change
+
+# Read-only: search and mine the store (never writes the store or a graph)
+nexus-canon find "retry budget" [--session <id>] [--harness <h>] [--any] [--json] [-n 12]
+                           # ranked, field-projected search of the session text: newest
+                           # first, operator/agent excerpt only (never thinking, tool
+                           # calls or tool output); uses `rg` when on PATH
+nexus-canon who|related|timeline <path-substring> [--json] [-n 15]
+                           # knowledge-graph queries: which sessions touched a file, what
+                           # is touched with it, when (reads projects/*/graph.json from
+                           # the working tree, else from git objects; generating graphs
+                           # stays `graph`)
+nexus-canon history-docs [--out <dir>] [--max-age-days N] [--budget-ms N]
+                           # small searchable markdown (operator + agent text, split into
+                           # ~200-turn / 40 KB docs in 16 shard directories) for any
+                           # search index; incremental, bounded by --budget-ms
 ```
+
+With nexus-cortex, `CORTEX_RECALL=true` uses this automatically: when a canon store
+exists on the machine, a background `history-docs` run feeds prompt-time recall
+(see `CORTEX_RECALL_HISTORY*` in the harness `.env`).
 
 **Keep the store current automatically.** `watch` fs-watches every declared
 harness session root (Claude Code, grok, gemini, cortex — built-in defaults
