@@ -45,3 +45,25 @@ Unit (explicit file paths, oom-boxed, never the full suite): `training/__tests__
 fail-open/off ⇒ same reference). Engagement + off-identity: orchestrator-level wiring test + `tsc --noEmit`. Config gates:
 `node scripts/check-env-docs.mjs`, effectiveConfig GROUPS test. Release: changeset + root bump + deploy-nexus-cortex.sh --release;
 hosted: ship-cortex-sandbox.sh. Measurement: lever ledger entry with engagement counts; interactive A/B on operator-correction rate.
+
+## 5. Mid-loop work recall (`CORTEX_WORK_RECALL`, dark)
+Prompt-time recall (section 3) sees only the user's words. Mid-task the useful query is the WORK: the files, errors and decisions the agent is
+in the middle of. This lever closes that gap without touching the request path.
+- Lever: `CORTEX_WORK_RECALL === 'true'` AND `CORTEX_RECALL === 'true'` (it reuses `recallQuery` and its corpora). In no profile bundle. Off =
+  every function returns the SAME object it was given, reads nothing, starts nothing. Tunables: `_EVERY` (6, min 2), `_MIN_INTERVAL_S` (90),
+  `_MIN_SCORE` (0.7), `_MAX` (2, max 3), `_SESSION_MAX` (12).
+- Flow (`recall/workRecall.ts`): `noteToolCall` records a short snippet of each call (description / command / file / pattern / query) in a bounded
+  ring; when due (every N calls, min interval, none in flight, none pending, session cap not reached) it STARTS `runPass` without awaiting it:
+  digest (prompt <= 400 chars + recent activity, <= ~3000) -> helper `generateWorkRecallQueries` (`TASK:` + <= 2 `QUERY:` lines; an empty `TASK:` =
+  routine work, stop) -> `recallQuery` per query -> keep score >= floor, drop already-shown `file:start`, retired checkpoints, same-file repeats
+  (cap 8) -> helper `judgeWorkRecall` (`PICK: n | high|medium | why`; topical similarity alone does not qualify) -> only `high` picks become the
+  pending reminder. `applyWorkRecall` (outermost lens in `processToolTraining`, outside the standing-rule lens) prepends the already-computed
+  reminder to the NEXT string tool result, once, then marks the keys shown. Engagement: `steering_injected {kind:'work_recall', files}`.
+- Cost: two short helper calls per pass; a pass is at most one per N tool calls and per interval. The reminder is <= 900 chars and rides the tail of
+  one tool result, so the cached prefix is untouched.
+- Failure modes: helper/search/judge errors, a missing helper, no hits, a medium-only verdict -> nothing is queued (fail open, `inflight` cleared).
+  A pass that finishes after a new user prompt is dropped (generation counter). A `loopToolBlock` or non-string result is never modified and the
+  pointer waits for the next call. The pointer can be one result late by design.
+- NOT done: no prevention and no blocking (advisory text only; destructive-action control stays in permissions / PreToolUse hooks); no
+  de-duplication against the per-prompt RECALL block beyond the shown set (`alreadyInContext` is supported by the engine but not wired, because
+  `RecallSession` does not expose what it injected); no per-hit sub-agent coverage.

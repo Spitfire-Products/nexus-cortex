@@ -68,6 +68,7 @@ import { SessionTimeline } from '../session/SessionTimeline.js';
 import type { Message } from '../session/MessageTypes.js';
 import { TokenCounter } from '../utils/TokenCounter.js';
 import { ErrorDetector } from '../utils/ErrorDetector.js';
+import { buildQueriesPrompt, parseQueries, buildJudgePrompt, parseJudge } from '../recall/workRecall.js';
 
 /**
  * Context Limit Error
@@ -1951,6 +1952,27 @@ PREDICTION: <prediction>`;
       summary: (summaryMatch?.[1] || '').trim(),
       prediction: (predictionMatch?.[1] || '').trim(),
     };
+  }
+
+  /**
+   * Mid-loop WORK RECALL (dark, CORTEX_WORK_RECALL): turn a digest of the work in progress into <= 2 archive searches. Called fire-and-forget
+   * from the orchestrator's tool-result lens, never on the critical path. Prompt + parser: recall/workRecall.ts.
+   */
+  async generateWorkRecallQueries(context: { digest: string; helperModelId?: string }): Promise<{ task: string; queries: string[] }> {
+    const modelId = this.resolveRoleModelId(context.helperModelId || process.env.HELPER_MODEL_ID || 'deepseek-flash');
+    const helperConfig = this.getHelperModelConfig(modelId);
+    const adapter = this.helperAdapterRegistry.getAdapterForModel(helperConfig);
+    const messages: HelperCanonicalMessage[] = [{ role: 'user', content: buildQueriesPrompt(context.digest) }];
+    return parseQueries(await this.generateTracked(adapter, messages, helperConfig, 150));
+  }
+
+  /** Mid-loop WORK RECALL: judge numbered archive candidates against the current task; only a pick bearing directly on it qualifies. */
+  async judgeWorkRecall(context: { task: string; candidates: string[]; helperModelId?: string }): Promise<Array<{ id: number; confidence: 'high' | 'medium'; why: string }>> {
+    const modelId = this.resolveRoleModelId(context.helperModelId || process.env.HELPER_MODEL_ID || 'deepseek-flash');
+    const helperConfig = this.getHelperModelConfig(modelId);
+    const adapter = this.helperAdapterRegistry.getAdapterForModel(helperConfig);
+    const messages: HelperCanonicalMessage[] = [{ role: 'user', content: buildJudgePrompt(context.task, context.candidates) }];
+    return parseJudge(await this.generateTracked(adapter, messages, helperConfig, 200), context.candidates.length);
   }
 
   /**

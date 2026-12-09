@@ -121,6 +121,7 @@ import { prefixMcpToolName, parseMcpToolName } from '../mcp/mcpToolNamespacing.j
 import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore.js';
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
+import { applyWorkRecall, noteToolCall as noteWorkRecallToolCall, setWorkRecallPrompt, WorkRecallState, workRecallEnabled } from '../recall/workRecall.js';
 import { recallForPrompt, RecallSession, recallMaxInjections, recallMinScore, warmRecall } from '../recall/promptRecall.js';
 import {
   resolveConsultRung,
@@ -2301,6 +2302,7 @@ export class CortexOrchestrator {
 
     // Phase 2 Mentorship: Provide interleaved thinking for non-reasoning models
     const userContent = typeof content === 'string' ? content : JSON.stringify(content);
+    if (workRecallEnabled(process.env)) { try { this.workRecallState ??= new WorkRecallState(); setWorkRecallPrompt(this.workRecallState, flattenPromptText(content)); } catch { /* advisory */ } }
     if (this.shouldUseInterleavedThinking() && !mentorshipKeyword) {
       // Only if not already triggered by keyword
       await this.handleInterleavedThinking(userContent);
@@ -5051,6 +5053,7 @@ export class CortexOrchestrator {
 
     // 3. Interleaved thinking for non-reasoning models
     const userContent = typeof content === 'string' ? content : JSON.stringify(content);
+    if (workRecallEnabled(process.env)) { try { this.workRecallState ??= new WorkRecallState(); setWorkRecallPrompt(this.workRecallState, flattenPromptText(content)); } catch { /* advisory */ } }
     if (this.shouldUseInterleavedThinking() && !mentorshipKeyword) {
       await this.handleInterleavedThinking(userContent);
     }
@@ -11265,6 +11268,8 @@ export class CortexOrchestrator {
   private standingRuleState: StandingRuleState | undefined;
   /** Prompt-time RECALL (CORTEX_RECALL, dark): per-orchestrator session bookkeeping (cap + per-file cooldown). Lazy: a dark session pays nothing. */
   private recallSession: RecallSession | undefined;
+  /** Mid-loop WORK RECALL (CORTEX_WORK_RECALL + CORTEX_RECALL, dark): activity ring, throttle and the pending pointer. Lazy: a dark session pays nothing. */
+  private workRecallState: WorkRecallState | undefined;
 
   /**
    * AskForAdvice executor (MENTORSHIP_ASK_FOR_ADVICE_SPEC v1). Orchestrator-dispatched
@@ -11489,7 +11494,7 @@ export class CortexOrchestrator {
     result = maskToolResults([result])[0]!;
     this.applySliceNudge(toolUse, result); // universal post-execution hook: every path funnels through processToolTraining
     const store = this.getDecisionStore();
-    if (!store) return this.applyStandingRulesLens(toolUse, result, undefined);
+    if (!store) return this.applyWorkRecallLens(toolUse, this.applyStandingRulesLens(toolUse, result, undefined), undefined);
     // TOOL_TIMEOUT_MODE engagement evidence: a promoted-to-background tool call.
     if (result.metadata?.promotedToBackground) {
       void store.recordEvent({
@@ -11665,7 +11670,43 @@ export class CortexOrchestrator {
     }
 
     // STANDING RULES (dark): outermost, AFTER the record step above — the store persisted the raw result, never the rule text.
-    return this.applyStandingRulesLens(toolUse, augmented, store);
+    return this.applyWorkRecallLens(toolUse, this.applyStandingRulesLens(toolUse, augmented, store), store);
+  }
+
+  /**
+   * Mid-loop work-recall lens (docs/RECALL_STANDING_RULES_SPEC.md "Mid-loop work recall"). OUTERMOST lens. Returns the SAME object when the lever
+   * is off (bench/headless byte-identity). Otherwise: notes the call (which may START a background helper+search pass, never awaited) and
+   * prepends an ALREADY-computed pending pointer, once. Never delays or fails a tool result.
+   */
+  private applyWorkRecallLens<R extends { content: string; metadata?: any }>(
+    toolUse: { id: string; name: string; input: any },
+    result: R,
+    store: DecisionStore | undefined,
+  ): R {
+    if (!workRecallEnabled(process.env)) return result;
+    if (parseInt(process.env.CORTEX_AGENT_DEPTH ?? '', 10) > 0) return result;   // sub-agents: no background helper passes (prompt-time recall skips them too)
+    try {
+      const state = (this.workRecallState ??= new WorkRecallState());
+      const hm = this.helperMiddleware;
+      if (hm?.generateWorkRecallQueries && hm?.judgeWorkRecall) {
+        void noteWorkRecallToolCall(state, { name: toolUse.name, input: toolUse.input }, {
+          env: process.env,
+          projectDir: this.config.projectPath,
+          queries: (digest) => hm.generateWorkRecallQueries({ digest }),
+          judge: (task, candidates) => hm.judgeWorkRecall({ task, candidates }),
+        });
+      }
+      return applyWorkRecall({
+        result,
+        state,
+        onFire: (keys) => {
+          void store?.recordEvent({
+            sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name,
+            detail: { kind: 'work_recall', files: keys.map((k) => pathBasename(k.replace(/:\d+$/, ''))).slice(0, 3) },
+          }).catch(() => {});
+        },
+      });
+    } catch { return result; }
   }
 
   /**
