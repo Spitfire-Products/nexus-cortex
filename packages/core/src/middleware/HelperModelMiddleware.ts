@@ -691,7 +691,7 @@ export class HelperModelMiddleware {
   ): Promise<{ summary: string; helperModelId: string; cost: number; originalTokens: number; compressedTokens: number; processingTime: number }> {
     const helperModelId = mainModel.compaction?.behavior?.helperModelId || this.selectHelperModel(mainModel.provider);
     const helperConfig = this.getHelperModelConfig(helperModelId);
-    const r = await this.compactHistoryViaHelper(messages, targetTokens, helperConfig, promptOverride);
+    const r = await this.compactHistoryViaHelper(messages, targetTokens, helperConfig, promptOverride, 'resume-memory');
     return {
       summary: r.summary,
       helperModelId: r.helperModelId,
@@ -706,9 +706,14 @@ export class HelperModelMiddleware {
     messages: any[],
     targetTokens: number,
     helperConfig: ModelConfig,
-    promptOverride?: string
+    promptOverride?: string,
+    /** 'resume-memory' = the helper only WRITES A SUMMARY (checkpoint / resume memory); nothing is dropped from the conversation by this call.
+     *  Field 2026-12-09: the checkpoint rung printed "Compacting 1083 messages … 56376 → 6000 tokens" right after a /resume and read as a compaction. */
+    purpose: 'compaction' | 'resume-memory' = 'compaction'
   ): Promise<CompactionResult> {
-    console.log(` Compacting ${messages.length} messages via ${helperConfig.id}...`);
+    console.log(purpose === 'resume-memory'
+      ? ` Writing resume memory: summarising ${messages.length} messages via ${helperConfig.id} (the conversation is not changed)...`
+      : ` Compacting ${messages.length} messages via ${helperConfig.id}...`);
 
     // Image passthrough (2026-09-09): describe {type:'image'} blocks to text so vision info
     // survives compaction instead of being silently dropped by the text flatten. No-op (same
@@ -731,9 +736,10 @@ export class HelperModelMiddleware {
     // Make REAL API call via adapter
     const result = await adapter.compact(canonicalMessages, helperConfig, targetTokens, promptOverride);
 
-    console.log(
-      ` [OK] Compaction complete: ${result.originalTokens} → ${result.compressedTokens} tokens ` +
-      `(saved ${result.tokensSaved}, cost: $${result.cost.toFixed(4)})`
+    console.log(purpose === 'resume-memory'
+      ? ` [OK] Resume memory written: ${result.compressedTokens} tokens summarising ${result.originalTokens} tokens of history text (cost: $${result.cost.toFixed(4)}); context size unchanged`
+      : ` [OK] Compaction complete: ${result.originalTokens} → ${result.compressedTokens} tokens ` +
+        `(saved ${result.tokensSaved}, cost: $${result.cost.toFixed(4)})`
     );
 
     // Update cost tracking
