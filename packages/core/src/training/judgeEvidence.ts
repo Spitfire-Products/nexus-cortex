@@ -221,7 +221,10 @@ export function runCheck(cwd: string, cmd: string, cfg: JudgeGroundingConfig = r
   let out = '';
   let code = 0;
   try {
-    out = String(execSync(cmd, { cwd, timeout: cfg.checkTimeoutMs, encoding: 'utf8', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], shell: '/bin/sh' }));
+    // CORTEX_CHECK_RUN=1 tells whatever the check invokes that it is being run to VERIFY, not to act: a script whose plain form has a side
+    // effect (marks mail read, consumes a queue, bumps a counter) can switch to its read-only form. Field 2026-12-08: a named check ran a
+    // mailbox read that marks messages read.
+    out = String(execSync(cmd, { cwd, timeout: cfg.checkTimeoutMs, encoding: 'utf8', maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], shell: '/bin/sh', env: { ...process.env, CORTEX_CHECK_RUN: '1' } }));
   } catch (e: any) {
     code = typeof e?.status === 'number' ? e.status : (e?.killed || /ETIMEDOUT|timed out/i.test(String(e?.message)) ? 124 : 1);
     out = `${String(e?.stdout ?? '')}\n${String(e?.stderr ?? '')}`;

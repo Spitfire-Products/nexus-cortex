@@ -196,5 +196,6 @@ describe('a check may only observe (field 2026-12-08: a judge named a mail send 
     for (const c of ['python3 -m pytest tests/test_send.py -q', 'grep -c "<div>" index.html', 'curl -s http://localhost:8080/health', 'cat log.txt | grep -c send', 'node dist/cli.js --version', 'test -f out/report.md && wc -l out/report.md', 'git log --oneline -3', 'python3 -c "print(1 < 2 > 0)"'])
       expect(isOutboundOrTemplateCheck(c), c).toBe(false);
     expect(runCheck(process.cwd(), 'echo ok')).toContain('→ PASSED');
+    expect(runCheck(process.cwd(), 'echo marker=$CORTEX_CHECK_RUN')).toContain('marker=1');   // a check's environment says it is a check
   });
 });
