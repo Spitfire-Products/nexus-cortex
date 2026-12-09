@@ -188,6 +188,7 @@ const CHECK_OUTBOUND_RE = new RegExp([
   String.raw`\bwget\b[^|;&]*--(post|method|body)`,
   String.raw`\bgh\s+(pr|issue|release|repo|workflow|api)\s+(create|comment|merge|close|edit|delete|run|review)\b`,
   String.raw`\b(npm|pnpm|yarn)\s+publish\b`, String.raw`\b(wrangler|vercel|netlify|firebase|flyctl|spacetime)\s+(deploy|publish|delete)\b`,
+  String.raw`\bgit\s+(?:-C\s+\S+\s+)?(push|send-email|svn\s+dcommit)\b`, String.raw`\b(hg|jj\s+git)\s+push\b`, String.raw`\bsvn\s+(commit|ci)\b`,
   String.raw`\b(docker|podman)\s+push\b`, String.raw`\bkubectl\s+(apply|delete|create|patch|scale)\b`,
 ].join('|'), 'i');
 /** An unfilled template slot such as `<substantive answer>` or `<your message>`: the judge wrote a pattern, not a command. */

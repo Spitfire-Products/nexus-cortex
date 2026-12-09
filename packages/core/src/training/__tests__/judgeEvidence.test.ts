@@ -185,6 +185,7 @@ describe('a check may only observe (field 2026-12-08: a judge named a mail send 
       'curl -s -X POST https://example.test/api -d "{}"',
       'curl https://example.test/upload -F file=@a.txt',
       'gh pr comment 12 --body done', 'npm publish', 'wrangler deploy', 'ssh host uptime', './notify.sh send ops',
+      'git push origin main', 'cd repo && git -C /work/repo push', 'git add -A && git commit -m x && git push',
     ];
     for (const c of refused) { expect(isOutboundOrTemplateCheck(c), c).toBe(true); expect(isJudgeCheckRunnable(c), c).toBe(false); }
     const r = runCheck(process.cwd(), 'python3 scripts/mail.py send peer "<substantive answer>"');
