@@ -279,6 +279,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_COMPACTION_PCT": {
+      "defaultValue": "",
+      "rules": [],
+      "meta": {
+        "what": "2026-12-09: compaction threshold as a fraction (0.5-0.98) of the history budget, replacing the model card percentage (late compaction)",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
     "CORTEX_COMPACTION_RESUME": {
       "defaultValue": "true",
       "rules": [],
@@ -1699,6 +1708,15 @@
         "what": "After 4 identical status checks: \"stop polling, background it\"",
         "group": "Guards (the protection stack — see CONFIG_AUDIT_2026-08-31)",
         "kind": "flag-true"
+      }
+    },
+    "CORTEX_PRESSURE_BANDS": {
+      "defaultValue": "",
+      "rules": [],
+      "meta": {
+        "what": "2026-12-09: explicit pressure rungs as fractions of the compaction threshold (e.g. 0.35,0.65,0.85,0.95) for the helper checkpoint and the agent-facing pressure notice; replaces CHECKPOINT_PCT/_STEP when set",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
       }
     },
     "CORTEX_PRESSURE_NOTICE": {

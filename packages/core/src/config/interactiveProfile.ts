@@ -195,6 +195,18 @@ export const USER_GUARD_LEVERS: ReadonlyArray<ProfileLever> = [
   { key: 'CORTEX_WALL_RETRY_LADDER', value: '65536,16384', why: 'reasoning-exhaustion wall: smaller max_tokens retry rungs' },
   { key: 'CORTEX_WALL_FORCE_ACTION_AT', value: '2', why: 'from the second wall the retry forces a tool call' },
   { key: 'CORTEX_OUTER_TOOL_TIMEOUT_MS', value: '600000', why: 'outer per-batch tool abort floor (long builds are not killed)' },
+  // 2026-12-09: without a per-call output cap the context budget reserves the model card's full output limit (393,216 on DeepSeek since 10-05), which
+  // put the compaction threshold at ~451K = 45% of a 1M window: long interactive sessions compacted about twice as often as designed (R257 ledger:
+  // "the cap raise silently cut ~262K of headroom"). With the cap the threshold is back near 700K. Same value the bench profile runs (10-15 cells:
+  // 15 recovered walls at 65,536 vs 393K reasoning runaways without it); the wall ladder above already starts at 65536.
+  { key: 'CORTEX_OUTPUT_CAP_TOKENS', value: '65536', why: 'per-call output cap = the output reserve of the context budget (without it the compaction threshold sat at ~451K on a 1M window)' },
+  // Operator 2026-12-09: "I want the same context pressure hooks firing at the same percentages as you are using here. If the cortex agents arent
+  // writing memories on their own then they need to be forced to. Autocompaction shouldnt happen until late. not at 70%." The rungs mirror the
+  // resume-session routine (35 / 65 / 85 / 95 %): at each one the helper model writes the resume memory (forced, no agent cooperation needed) and the
+  // agent is told to write its checkpoint + one memory per lesson; compaction itself waits for 95% of the history budget.
+  { key: 'CORTEX_COMPACTION_PCT', value: '0.95', why: 'late compaction: 95% of the history budget (the model card default is 75%)' },
+  { key: 'CORTEX_PRESSURE_BANDS', value: '0.35,0.65,0.85,0.95', why: 'pressure rungs at the same percentages as the resume-session context-pressure hooks' },
+  { key: 'CORTEX_PRESSURE_NOTICE', value: 'true', why: 'at each rung the agent is told to write its resume checkpoint and its memories' },
 ];
 /** The action model's reasoning effort for every user profile (operator 11-14: "the user profiles should have =high set for the action
  *  model"). The measured verdict: high kept over low (e6 09-18: low 3/29 vs high 10/28), max no lift (t4w3n 10-20), none 1/14 (t4w2d).

@@ -92,7 +92,7 @@ import { normalizeEndTurnInput, TurnEvidence, evaluateEndTurnGates, buildMissing
 import { resolveCompactionResume, pickDropped, buildCompactionResumeReminder, isCompactionResumeMessage, resolveTaskText, resumeMemoryTargetTokens, coversAll, buildRollingSeedMessage, memoryIndexLine, upsertMemoryIndex, scaleEstimateToRequestView, approxCharsOf, anchoredRequestEstimate, findResumeUsageAnchor, hasUnpersistedCompaction, deferUnanchoredFirstPassCompaction, resolveCompactionHandoffQA, resolveHandoffQAMaxQuestions, runHandoffQA, type HandoffQAResult } from './compactionResume.js';
 import { resolveCompactionTargetTokens } from './compactionTarget.js'; // R256
 import { resolveToolResultPruneGate, pruneGateTokens, CompactionThrashTracker } from './contextPressure.js'; // R258
-import { renderResumeMemoryPrompt, buildRebuildInstructions, resolveCheckpointBand, resolveRearmBand, renderPressureNotice } from './compactionResumeTemplate.js';
+import { renderResumeMemoryPrompt, buildRebuildInstructions, resolveCheckpointBand, resolveRearmBand, renderPressureNotice, resolveCompactionPct, resolveNoticeRearmBand } from './compactionResumeTemplate.js';
 import { resolveTurnStatusMode, turnStatusActive, buildTurnStatusLine, appendStatusToNewestToolResult, type StatusShell } from './turnStatus.js';
 import { browseCarryEnabled, browseCarryBlock, browseCarryApplies, lastUrlIn, sawBotWall, sawScriptedBrowser, BROWSER_WALL_LINE, countDirectBrowserCalls, directBrowseLine, directBrowseNudgeThreshold, looksMultiStepBrowseTask, directConfirmEnabled, DIRECT_CONFIRM_TEXT, browseDirectAvailable, withoutBrowseDirect, WEB_TOOL_NAMES, SOURCES_REMINDER_LINE, looksLikeReverification, reverifyGuardEnabled, REVERIFY_TEXT, REVERIFY_MAX, reverifyKey, subAgentEndTurnEnv, looksLikeProbe, probeGuardEnabled, PROBE_TEXT } from './browserWallNudge.js';
 import { resolveEndTurnIntegrityMode } from './integrityVerification.js';
@@ -8262,9 +8262,13 @@ export class CortexOrchestrator {
     // CORTEX_COMPACTION_THRESHOLD_TOKENS (4.108.3, test/ops override): a positive integer replaces the card-derived threshold so the
     // checkpoint rung + compaction can be exercised in a short live run (efficacy proof before any long-horizon bench).
     const thresholdOverride = Number(String(process.env.CORTEX_COMPACTION_THRESHOLD_TOKENS ?? '').trim() || 0);
+    // CORTEX_COMPACTION_PCT (2026-12-09): the threshold as a fraction of the history budget, replacing the card's percentage (late compaction for interactive profiles).
+    const pctOverride = resolveCompactionPct();
     const threshold = thresholdOverride > 0
       ? thresholdOverride
-      : this.contextBudgetManager.getCompactionThreshold(model, budgetOverrides);
+      : pctOverride
+        ? Math.floor(this.contextBudgetManager.calculateBudget(model, budgetOverrides).availableForHistory * pctOverride)
+        : this.contextBudgetManager.getCompactionThreshold(model, budgetOverrides);
     this.lastCompactionThreshold = threshold; // R258: the prune gate keys off this, not the raw window
 
     if (this.config.debug) {
@@ -8421,7 +8425,7 @@ export class CortexOrchestrator {
       let persistedReminder: { id: string; text: string; appended: boolean } | null = null;
       this.resumeDisplayBase = null;                            // a live drop supersedes the resume-time display transcript
 
-      if (dropped.length > 0) this.lastPressureBand = resolveRearmBand(newTokenCount, threshold); // CORTEX_PRESSURE_NOTICE re-arms like the checkpoint rung
+      if (dropped.length > 0) this.lastPressureBand = resolveNoticeRearmBand(newTokenCount, threshold); // CORTEX_PRESSURE_NOTICE re-arms like the checkpoint rung
       if (compactionResume && dropped.length > 0) {
         // v3: re-arm the checkpoint rung relative to the post-compaction level so a fresh whole-conversation memory is written
         // again as the context climbs (v2 left lastCheckpointBand at its pre-compaction high-water mark → the rung never re-fired).
@@ -11694,6 +11698,8 @@ export class CortexOrchestrator {
           projectDir: this.config.projectPath,
           queries: (digest) => hm.generateWorkRecallQueries({ digest }),
           judge: (task, candidates) => hm.judgeWorkRecall({ task, candidates }),
+          // engagement evidence: one numbers-only row per background pass, whether or not it queued a pointer
+          onPass: (r) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_pass', ...r } }).catch(() => {}); },
         });
       }
       return applyWorkRecall({

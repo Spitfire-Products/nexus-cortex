@@ -50,3 +50,40 @@ describe('4.108.4 rebuild protocol names the in-session recall rail', () => {
     expect(buildRebuildInstructions()).not.toContain('session record at');
   });
 });
+
+// 2026-12-09 (operator): explicit pressure rungs at the resume-session percentages + late compaction.
+describe('explicit pressure rungs and late compaction', () => {
+  it('CORTEX_PRESSURE_BANDS replaces the PCT/STEP arithmetic', async () => {
+    const m = await import('../compactionResumeTemplate.js');
+    const env = { CORTEX_PRESSURE_BANDS: '0.35,0.65,0.85,0.95' } as any;
+    expect(m.resolvePressureBands(env)).toEqual([0.35, 0.65, 0.85, 0.95]);
+    const band = (r: number) => m.resolveCheckpointBand(r * 1000, 1000, env);
+    expect([0.2, 0.35, 0.5, 0.65, 0.84, 0.85, 0.94, 0.95, 0.999].map(band)).toEqual([0, 1, 1, 2, 2, 3, 3, 4, 4]);
+  });
+  it('unset or garbage leaves the old arithmetic', async () => {
+    const m = await import('../compactionResumeTemplate.js');
+    expect(m.resolvePressureBands({} as any)).toBeNull();
+    expect(m.resolvePressureBands({ CORTEX_PRESSURE_BANDS: 'x,2,-1' } as any)).toBeNull();
+    expect(m.resolveCheckpointBand(760, 1000, {} as any)).toBe(1);   // 0.75 rung
+    expect(m.resolveCheckpointBand(500, 1000, {} as any)).toBe(0);
+  });
+  it('sorts, dedupes and bounds the list', async () => {
+    const m = await import('../compactionResumeTemplate.js');
+    expect(m.resolvePressureBands({ CORTEX_PRESSURE_BANDS: '0.95, 0.35,0.35 ,0.65' } as any)).toEqual([0.35, 0.65, 0.95]);
+  });
+  it('the notice re-arms at the post-compaction level with explicit rungs; the helper checkpoint keeps the last-rung re-arm', async () => {
+    const m = await import('../compactionResumeTemplate.js');
+    const env = { CORTEX_PRESSURE_BANDS: '0.35,0.65,0.85,0.95' } as any;
+    expect(m.resolveNoticeRearmBand(500, 1000, env)).toBe(1);   // 0.65, 0.85, 0.95 fire again
+    expect(m.resolveRearmBand(500, 1000, env)).toBe(3);          // only 0.95 refires for the helper
+    expect(m.resolveNoticeRearmBand(500, 1000, {} as any)).toBe(m.resolveRearmBand(500, 1000, {} as any));
+  });
+  it('CORTEX_COMPACTION_PCT is clamped to 0.5-0.98 and undefined when unset', async () => {
+    const m = await import('../compactionResumeTemplate.js');
+    expect(m.resolveCompactionPct({} as any)).toBeUndefined();
+    expect(m.resolveCompactionPct({ CORTEX_COMPACTION_PCT: '0.95' } as any)).toBe(0.95);
+    expect(m.resolveCompactionPct({ CORTEX_COMPACTION_PCT: '0.2' } as any)).toBe(0.5);
+    expect(m.resolveCompactionPct({ CORTEX_COMPACTION_PCT: '1.5' } as any)).toBe(0.98);
+    expect(m.resolveCompactionPct({ CORTEX_COMPACTION_PCT: 'abc' } as any)).toBeUndefined();
+  });
+});

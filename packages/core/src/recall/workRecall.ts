@@ -182,7 +182,13 @@ export interface WorkRecallDeps {
   now?: () => number;
   /** true when the file is already in the live context (e.g. cited by the per-prompt recall block) */
   alreadyInContext?: (file: string) => boolean;
+  /** ENGAGEMENT EVIDENCE (field 2026-12-09: a pass that injects nothing left no trace, so "0 reminders" could not be told apart from "never ran").
+   *  Called once per background pass with numbers only — never text. */
+  onPass?: (r: WorkRecallPassReport) => void;
 }
+
+/** One background pass, numbers only: why it ended and how far it got. */
+export interface WorkRecallPassReport { outcome: 'queued' | 'no-queries' | 'no-candidates' | 'no-high-pick' | 'superseded' | 'error'; queries: number; candidates: number; picks: number; ms: number }
 
 const keyOf = (h: RecallHit): string => `${h.file}:${h.start}`;
 const candidateText = (h: RecallHit): string => `[${h.tag ?? h.label}] ${h.file}:${h.start}-${h.end} — ${cut(collapse(h.text ?? ''), CANDIDATE_TEXT_CHARS)}`;
@@ -195,11 +201,13 @@ function retired(h: RecallHit): boolean {
 /** One background pass: digest → queries → search → filter → judge → pending. Never throws; always clears `inflight`. */
 export async function runPass(state: WorkRecallState, deps: WorkRecallDeps): Promise<void> {
   const gen = state.generation;
+  const t0 = Date.now(); const rep: WorkRecallPassReport = { outcome: 'error', queries: 0, candidates: 0, picks: 0, ms: 0 };
   try {
     const env = deps.env ?? process.env;
     if (!deps.queries || !deps.judge) return;
     const { task, queries } = await deps.queries(buildDigest(state));
-    if (!queries?.length) return;
+    rep.queries = queries?.length ?? 0;
+    if (!queries?.length) { rep.outcome = 'no-queries'; return; }
     const search = deps.search ?? ((q: string) => recallQuery(q, { env, projectDir: deps.projectDir }));
     const floor = workRecallMinScore(env);
     const seen = new Set<string>(); const seenFiles = new Set<string>(); const pool: WorkRecallCandidate[] = [];
@@ -215,7 +223,8 @@ export async function runPass(state: WorkRecallState, deps: WorkRecallDeps): Pro
         seen.add(key); seenFiles.add(h.file); pool.push({ key, hit: h });
       }
     }
-    if (!pool.length) return;
+    rep.candidates = pool.length;
+    if (!pool.length) { rep.outcome = 'no-candidates'; return; }
     const verdict = await deps.judge(task || queries.join(' | '), pool.map((c) => candidateText(c.hit)));
     const picks: WorkRecallPick[] = [];
     for (const v of verdict ?? []) {
@@ -225,8 +234,13 @@ export async function runPass(state: WorkRecallState, deps: WorkRecallDeps): Pro
     }
     const use = picks.slice(0, workRecallMax(env));
     const reminder = formatWorkRecallReminder(use, task);
-    if (reminder && gen === state.generation) state.pending = { picks: use, reminder };
-  } catch { /* fail open: a pass that errors queues nothing */ } finally { state.inflight = false; }
+    rep.picks = use.length;
+    if (reminder && gen === state.generation) { state.pending = { picks: use, reminder }; rep.outcome = 'queued'; }
+    else rep.outcome = reminder ? 'superseded' : 'no-high-pick';
+  } catch { rep.outcome = 'error'; /* fail open: a pass that errors queues nothing */ } finally {
+    state.inflight = false;
+    if (deps.queries && deps.judge) { rep.ms = Date.now() - t0; try { deps.onPass?.(rep); } catch { /* observability only */ } }
+  }
 }
 
 /**

@@ -198,6 +198,8 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   CORTEX_WORK_RECALL_MAX:         { tier: 'env' },
   CORTEX_WORK_RECALL_SESSION_MAX: { tier: 'env' },
   CORTEX_PRESSURE_NOTICE:         { tier: 'env' },
+  CORTEX_PRESSURE_BANDS:          { tier: 'env' },
+  CORTEX_COMPACTION_PCT:          { tier: 'env' },
   CORTEX_DECISIONS_MAX_BYTES:     { tier: 'env' },
 
   // Runtime

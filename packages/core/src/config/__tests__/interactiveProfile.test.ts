@@ -380,3 +380,26 @@ describe('user profiles carry the measured action effort (operator 11-14)', () =
     expect(r.apply.CORTEX_ACTION_EFFORT).toBeUndefined();
   });
 });
+
+// 2026-12-09: interactive sessions on a 1M-window model compacted at ~451K (45% of the window) because no user profile set the per-call
+// output cap, so the context budget reserved the card's full 393,216 output tokens. The cap belongs to every user profile.
+describe('user profiles carry the per-call output cap (compaction headroom)', () => {
+  it('USER_GUARD_LEVERS sets CORTEX_OUTPUT_CAP_TOKENS=65536', async () => {
+    const m = await import('../interactiveProfile.js');
+    const lever = m.USER_GUARD_LEVERS.find((l) => l.key === 'CORTEX_OUTPUT_CAP_TOKENS');
+    expect(lever?.value).toBe('65536');
+  });
+  it('user profiles carry the pressure rungs, the agent notice and late compaction (operator 2026-12-09)', async () => {
+    const m = await import('../interactiveProfile.js');
+    const get = (k: string) => m.USER_HYBRID_LEVERS.find((l) => l.key === k)?.value;
+    expect(get('CORTEX_PRESSURE_BANDS')).toBe('0.35,0.65,0.85,0.95');
+    expect(get('CORTEX_COMPACTION_PCT')).toBe('0.95');
+    expect(get('CORTEX_PRESSURE_NOTICE')).toBe('true');
+  });
+  it('every locked user profile inherits it', async () => {
+    const m = await import('../interactiveProfile.js');
+    for (const levers of [m.USER_FAST_LEVERS, m.USER_HYBRID_LEVERS, m.USER_CAREFUL_LEVERS]) {
+      expect(levers.some((l) => l.key === 'CORTEX_OUTPUT_CAP_TOKENS' && l.value === '65536')).toBe(true);
+    }
+  });
+});

@@ -292,3 +292,28 @@ describe('fail open', () => {
     await runPass(s, deps); expect(s.inflight).toBe(false);
   });
 });
+
+// 2026-12-09 field test: a pass that injected nothing left no trace. Every pass now reports its outcome (numbers only).
+describe('pass report (engagement evidence)', () => {
+  const mk = () => { const s = new WorkRecallState(); s.record('Bash: ls'); s.record('Bash: cat a'); return s; };
+  const h = (f: string) => hit(f);
+  it('reports queued with counts when a high pick is queued', async () => {
+    const reps: any[] = [];
+    await runPass(mk(), { env: ON, queries: async () => ({ task: 't', queries: ['q1'] }), search: async () => [h('a.md')],
+      judge: async () => [{ id: 1, confidence: 'high', why: 'w' }], onPass: (r) => reps.push(r) });
+    expect(reps).toHaveLength(1); expect(reps[0]).toMatchObject({ outcome: 'queued', queries: 1, candidates: 1, picks: 1 });
+  });
+  it('reports no-queries, no-candidates and no-high-pick', async () => {
+    const env = ON; const out: string[] = [];
+    const onPass = (r: any) => out.push(r.outcome);
+    await runPass(mk(), { env, queries: async () => ({ task: '', queries: [] }), judge: async () => [], onPass });
+    await runPass(mk(), { env, queries: async () => ({ task: 't', queries: ['q'] }), search: async () => [], judge: async () => [], onPass });
+    await runPass(mk(), { env, queries: async () => ({ task: 't', queries: ['q'] }), search: async () => [h('b.md')], judge: async () => [{ id: 1, confidence: 'medium', why: 'w' }], onPass });
+    expect(out).toEqual(['no-queries', 'no-candidates', 'no-high-pick']);
+  });
+  it('reports error when the helper throws, and never throws itself', async () => {
+    const out: string[] = [];
+    await runPass(mk(), { env: ON, queries: async () => { throw new Error('boom'); }, judge: async () => [], onPass: (r) => out.push(r.outcome) });
+    expect(out).toEqual(['error']);
+  });
+});

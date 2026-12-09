@@ -79,11 +79,42 @@ export function resolveCheckpointBand(
   env: NodeJS.ProcessEnv = process.env,
 ): number {
   if (!(threshold > 0) || !(currentTokens > 0)) return 0;
+  const explicit = resolvePressureBands(env);
+  if (explicit) { const r = currentTokens / threshold; let b = 0; for (const x of explicit) if (r >= x - 1e-9) b++; return b; }
   const pct = clampPct(env.CORTEX_COMPACTION_CHECKPOINT_PCT, 0.75);
   const step = clampPct(env.CORTEX_COMPACTION_CHECKPOINT_STEP, 0.10, 0.02, 0.5);
   const ratio = currentTokens / threshold;
   if (ratio < pct) return 0;
   return 1 + Math.floor((ratio - pct) / step + 1e-9); // epsilon: 0.85-0.75 is 0.0999… in binary
+}
+
+/**
+ * CORTEX_PRESSURE_BANDS (2026-12-09, operator: "I want the same context pressure hooks firing at the same percentages as you are using here"):
+ * an explicit ascending list of rungs, each a fraction of the compaction threshold (e.g. `0.35,0.65,0.85,0.95`). When set it REPLACES the
+ * CHECKPOINT_PCT/_STEP arithmetic for both the helper checkpoint rung and the agent-facing pressure notice. Unset or unparsable = null (old behaviour).
+ */
+export function resolvePressureBands(env: NodeJS.ProcessEnv = process.env): number[] | null {
+  const raw = String(env.CORTEX_PRESSURE_BANDS ?? '').trim();
+  if (!raw) return null;
+  const xs = [...new Set(raw.split(',').map((x) => Number(x.trim())).filter((n) => Number.isFinite(n) && n > 0 && n < 1))].sort((a, b) => a - b).slice(0, 8);
+  return xs.length ? xs : null;
+}
+
+/**
+ * CORTEX_COMPACTION_PCT (2026-12-09, operator: "Autocompaction shouldnt happen until late. not at 70%"): the compaction threshold as a fraction of the
+ * history budget (context window minus the output reserve, tools and system), replacing the model card's own percentage. Clamped to 0.5–0.98;
+ * unset or invalid = undefined (the card decides).
+ */
+export function resolveCompactionPct(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const n = Number(String(env.CORTEX_COMPACTION_PCT ?? '').trim());
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(0.98, Math.max(0.5, n));
+}
+
+/** The agent-facing notice re-arms at the post-compaction level when the rungs are explicit, so EVERY rung above it fires again in each cycle
+ *  (the helper checkpoint keeps its cheaper last-rung re-arm: resolveRearmBand). */
+export function resolveNoticeRearmBand(tokensAfter: number, threshold: number, env: NodeJS.ProcessEnv = process.env): number {
+  return resolvePressureBands(env) ? resolveCheckpointBand(tokensAfter, threshold, env) : resolveRearmBand(tokensAfter, threshold, env);
 }
 
 function clampPct(raw: string | undefined, dflt: number, lo = 0.3, hi = 0.99): number {
