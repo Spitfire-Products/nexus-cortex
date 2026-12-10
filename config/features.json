@@ -1791,6 +1791,33 @@
         "kind": "flag-true"
       }
     },
+    "CORTEX_RECALL_COMMITS": {
+      "defaultValue": false,
+      "rules": [],
+      "meta": {
+        "what": "2026-12-09 (dark): git COMMIT-MESSAGE recall corpus (needs CORTEX_RECALL) — the commit messages of the repository containing the project become weekly markdown docs (built in the background from `git log`, secret-scrubbed, sharded) searched by the same engine as memory/skills/history and by the mid-loop reference search; weight 0.55, shares the one raw-record slot with session history; off = no git process, no file read or written",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "flag-true"
+      }
+    },
+    "CORTEX_RECALL_COMMITS_DAYS": {
+      "defaultValue": 120,
+      "rules": [],
+      "meta": {
+        "what": "commit corpus: only commits newer than this many days are indexed by a first build",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
+    "CORTEX_RECALL_COMMITS_MAX": {
+      "defaultValue": 3000,
+      "rules": [],
+      "meta": {
+        "what": "commit corpus: at most this many commits per git log",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
     "CORTEX_RECALL_MAX": {
       "defaultValue": 6,
       "rules": [],

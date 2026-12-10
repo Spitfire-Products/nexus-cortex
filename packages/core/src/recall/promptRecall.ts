@@ -22,8 +22,9 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { defaultCanonStore } from 'nexus-canon';
+import { buildCommitDocs, commitDocsDirFor, commitsEnabled, findGitToplevel, type CommitsBuildResult, type RunGit } from './commitDocs.js';
 
-export interface RecallHit { label: 'memory' | 'peer-memory' | 'skill' | 'knowledge' | 'history'; /** display label when it differs from `label` (a CORTEX_RECALL_EXTRA_DIRS entry) */ tag?: string; file: string; abs: string; start: number; end: number; score: number; text: string; name?: string }
+export interface RecallHit { label: 'memory' | 'peer-memory' | 'skill' | 'knowledge' | 'history' | 'commits'; /** display label when it differs from `label` (a CORTEX_RECALL_EXTRA_DIRS entry) */ tag?: string; file: string; abs: string; start: number; end: number; score: number; text: string; name?: string }
 export interface Corpus { label: RecallHit['label']; /** display label (extra dirs) */ tag?: string; dir: string; weight: number; /** a staged checkpoint directory: searched only when the prompt asks for a resume */ checkpoint?: boolean }
 
 export const recallEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env.CORTEX_RECALL === 'true';
@@ -64,6 +65,15 @@ export const HISTORY_SCORE_CAP = 0.90;
 export const HISTORY_MIN_COVERAGE = 0.55;
 /** At most this many of the injected slots may be session history, so it cannot crowd out memory. */
 export const HISTORY_MAX_SLOTS = 1;
+/** Git commit-message corpus (CORTEX_RECALL_COMMITS, dark): a raw record like session history, ranked below memory (1.0) and skills (0.8). */
+export const COMMITS_WEIGHT = 0.55;
+/** A commit hit is scored like a history hit (term coverage of the best single commit block) but capped lower, so it never outranks curated memory or history. */
+export const COMMITS_SCORE_CAP = 0.80;
+/** Raw records (session history, commit messages) share this many of the injected slots. */
+export const RAW_MAX_SLOTS = HISTORY_MAX_SLOTS;
+/** The commit build is re-checked at most this often by the prompt path (the session-start warm also checks once). */
+export const COMMITS_KICK_INTERVAL_MS = 10 * 60_000;
+const isRaw = (label: RecallHit['label'] | Corpus['label']): boolean => label === 'history' || label === 'commits';
 /** Weight of a CORTEX_RECALL_EXTRA_DIRS directory. */
 export const EXTRA_DIR_WEIGHT = 0.72;
 const off = (v: string | undefined): boolean => /^(0|false|off|no)$/i.test(String(v ?? '').trim());
@@ -107,7 +117,7 @@ export const CHECKPOINT_SHARD = 'ckpt';
 
 export function recallWeight(label: Corpus['label'], file: string): number {
   const b = path.basename(file);
-  if (label === 'skill' || label === 'knowledge' || label === 'history') return 1;
+  if (label === 'skill' || label === 'knowledge' || label === 'history' || label === 'commits') return 1;
   if (isHistoryOnly(file)) return 0.45;
   if (/^resume-[0-9a-f]{8}-/.test(b)) return 0.45;                // another session's compaction checkpoint (field 12-07: ranked #1 for the wrong session)
   if (b.startsWith('session-resume-')) return 0.7;               // history: its lessons live in the topic memories
@@ -220,6 +230,8 @@ export function discoverCorpora(env: NodeJS.ProcessEnv = process.env, projectDir
   const staged = stageSkills(home, extras.filter(isSkillsEntry).map((x) => x.dir)); if (staged) add('skill', staged, 0.8);
   for (const x of extras) { if (isSkillsEntry(x)) continue; try { if (!fs.statSync(x.dir).isDirectory()) continue; const real = fs.realpathSync(x.dir); if (seen.has(real)) continue; seen.add(real); out.push({ label: 'knowledge', tag: x.tag, dir: x.dir, weight: EXTRA_DIR_WEIGHT }); } catch { /* absent */ } }
   if (historyEnabled(env) && canonStoreDir(env)) for (const dir of historyShardDirs(historyDocsDir(env))) out.push({ label: 'history', dir, weight: HISTORY_WEIGHT });
+  // Commit messages of the repository containing the project (dark: nothing is touched unless CORTEX_RECALL_COMMITS=true; the docs are built in the background).
+  const commitRoot = commitDocsDirFor(env, projectDir); if (commitRoot) for (const dir of historyShardDirs(commitRoot)) out.push({ label: 'commits', dir, weight: COMMITS_WEIGHT });
   return out;
 }
 
@@ -318,7 +330,7 @@ export const WARM_WAIT_MS = 6000;
 /** Only this many prompts per process get the wait (a stale lock left by a crashed builder must not tax every prompt for 150 s). */
 const WARM_WAITS_PER_PROCESS = 2;
 let warmWaitsLeft = WARM_WAITS_PER_PROCESS;
-export const _resetWarmStateForTests = (): void => { warmWaitsLeft = WARM_WAITS_PER_PROCESS; inflightWarm.clear(); warmed.clear(); };
+export const _resetWarmStateForTests = (): void => { warmWaitsLeft = WARM_WAITS_PER_PROCESS; inflightWarm.clear(); warmed.clear(); lastCommitsKickAt = 0; };
 const warmed = new Set<string>();
 
 /** The `nexus-canon` bin script of the installed canon package (a sibling of this package's dependency), or null. */
@@ -360,13 +372,47 @@ export function kickHistoryBuild(opts: { env?: NodeJS.ProcessEnv; spawnFn?: type
   } catch { return none; }
 }
 
+/** When the prompt path last asked for a commit-docs build in this process (ms; 0 = never). */
+let lastCommitsKickAt = 0;
+export interface CommitsKickOpts { env?: NodeJS.ProcessEnv; projectDir?: string; /** injectable git (tests); default: the real read-only runner */ runGit?: RunGit; /** called with the numbers of a build that wrote docs */ onBuilt?: (r: CommitsBuildResult) => void; capMs?: number; nowMs?: number }
+/**
+ * Background build of the commit-message docs (commitDocs.ts). Unawaited by every caller, single-flight through the warm lock (one build per repository
+ * across processes), hard-capped (60 s), every failure swallowed. Lever off, not inside a git repository, or a build already running ⇒ nothing
+ * happens (and lever off touches no file and spawns nothing). `done` settles when the build has finished (tests; production ignores it).
+ */
+export function kickCommitsBuild(opts: CommitsKickOpts = {}): { started: boolean; done: Promise<void> } {
+  const none = { started: false, done: Promise.resolve() };
+  try {
+    const env = opts.env ?? process.env;
+    if (!commitsEnabled(env)) return none;
+    const top = findGitToplevel(opts.projectDir); if (!top) return none;
+    const cacheDir = path.join(recallHome(env), '.cache', 'sgrep-recall'); fs.mkdirSync(cacheDir, { recursive: true });
+    const lock = tryWarmLock(cacheDir, `commits-build:${top}`); if (!lock.ok) return none;
+    const done = buildCommitDocs({ env, projectDir: top, runGit: opts.runGit, capMs: opts.capMs })
+      .then((r) => { if (r.status === 'built') { try { opts.onBuilt?.(r); } catch { /* observability only */ } } })
+      .catch(() => { /* never throws into a prompt */ })
+      .finally(() => lock.release());
+    return { started: true, done };
+  } catch { return none; }
+}
+/** kickCommitsBuild at most once per COMMITS_KICK_INTERVAL_MS per process (the prompt path and the session-start warm share it). */
+export function maybeKickCommitsBuild(opts: CommitsKickOpts = {}): { started: boolean; done: Promise<void> } {
+  const none = { started: false, done: Promise.resolve() };
+  try {
+    if (!commitsEnabled(opts.env ?? process.env)) return none;
+    const t = opts.nowMs ?? Date.now(); if (lastCommitsKickAt && t - lastCommitsKickAt < COMMITS_KICK_INTERVAL_MS) return none;
+    lastCommitsKickAt = t;
+    return kickCommitsBuild(opts);
+  } catch { return none; }
+}
+
 /**
  * Session-start warm (2026-12-08 field: the first prompt after a restart paid the index build and fell to the lexical fallback). Fire-and-forget:
  * builds every recall corpus' sgrep index detached (3 at a time, single-flight per corpus through the warm lock, so two processes never build the
  * same index), returns at once, never throws. Off when recall is off, in a delegated sub-agent (CORTEX_AGENT_MODE), without sgrep, or when this
  * process already warmed the same HOME + project. `done` settles when the builds have exited (tests; production ignores it).
  */
-export function warmRecall(opts: { env?: NodeJS.ProcessEnv; projectDir?: string; sgrep?: string | null; corpora?: Corpus[] } = {}): { started: boolean; done: Promise<void> } {
+export function warmRecall(opts: { env?: NodeJS.ProcessEnv; projectDir?: string; sgrep?: string | null; corpora?: Corpus[]; runGit?: RunGit; onCommitsBuild?: (r: CommitsBuildResult) => void } = {}): { started: boolean; done: Promise<void> } {
   const none = { started: false, done: Promise.resolve() };
   try {
     const env = opts.env ?? process.env;
@@ -377,8 +423,10 @@ export function warmRecall(opts: { env?: NodeJS.ProcessEnv; projectDir?: string;
     const done = new Promise<void>((resolve) => {
       setImmediate(() => {   // staging copies files: keep it off the constructor's synchronous path
         try {
+          const commits = maybeKickCommitsBuild({ env, projectDir: opts.projectDir, runGit: opts.runGit, onBuilt: opts.onCommitsBuild });   // dark: a no-op unless CORTEX_RECALL_COMMITS=true
           const corpora = opts.corpora ?? discoverCorpora(env, opts.projectDir); if (!corpora.length) return resolve();
           const cacheDir = path.join(home, '.cache', 'sgrep-recall'); fs.mkdirSync(cacheDir, { recursive: true });
+          if (commits.started) void commits.done.then(() => { try { for (const c of discoverCorpora(env, opts.projectDir)) if (c.label === 'commits') void warmSgrep(bin, c, cacheDir); } catch { /* best effort */ } });
           const queue = [...corpora];
           const settlers = new Map<string, () => void>();
           for (const c of corpora) if (!inflightWarm.has(c.dir)) inflightWarm.set(c.dir, new Promise<void>((r) => settlers.set(c.dir, r)));   // queued ⇒ already "warming" for a prompt that arrives now
@@ -408,7 +456,7 @@ function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string, 
       execFile(bin, ['--json', '--explain', '--cache-dir', cacheDir, '-n', '40',   // sgrep lists exact-identifier matches FIRST and cuts at -n; this caller re-ranks by its own absolute score, so it asks for plenty (field 12-08: the answering file was 10th behind 9 identifier hits)
         query, corpus.dir], { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
         (err, stdout) => {
-          if (!err) { const hits = parseSgrep(String(stdout), corpus); return resolve(corpus.label === 'history' ? rescoreHistory(hits, query, corpus.weight) : hits); }
+          if (!err) { const hits = parseSgrep(String(stdout), corpus); return resolve(corpus.label === 'history' ? rescoreHistory(hits, query, corpus.weight) : corpus.label === 'commits' ? rescoreCommits(hits, query, corpus.weight) : hits); }
           if ((err as NodeJS.ErrnoException & { killed?: boolean }).killed) warmSgrep(bin, corpus, cacheDir);   // cold index: finish the build behind, the caller already answered lexically
           resolve([]);
         });
@@ -416,13 +464,19 @@ function runSgrep(bin: string, query: string, corpus: Corpus, cacheDir: string, 
   });
 }
 
+/** The stemmed content words of a question (stop words out), the vocabulary a raw-record excerpt is scored against. */
+function coverageTerms(query: string): Set<string> {
+  const terms = new Set<string>();
+  for (const t of tokenizeIdentifier((query ?? '').slice(0, 2000))) { if (t.length < 3 || STOP.has(t)) continue; const st = stemTerm(t); if (!STOP.has(st)) terms.add(st); }
+  return terms;
+}
+
 /**
  * A history hit is scored by how much of the question's vocabulary its excerpt carries (sgrep's own score is relative to a tiny, repetitive corpus of
  * turns), capped under curated memory: 0.5 + 0.3·coverage + 0.1·(sgrep part). Below HISTORY_MIN_COVERAGE it is dropped. Terms are stemmed words.
  */
 export function rescoreHistory(hits: RecallHit[], query: string, weight = HISTORY_WEIGHT): RecallHit[] {
-  const terms = new Set<string>();
-  for (const t of tokenizeIdentifier((query ?? '').slice(0, 2000))) { if (t.length < 3 || STOP.has(t)) continue; const st = stemTerm(t); if (!STOP.has(st)) terms.add(st); }
+  const terms = coverageTerms(query);
   if (terms.size < 2) return [];
   const out: RecallHit[] = [];
   for (const h of hits) {
@@ -433,6 +487,50 @@ export function rescoreHistory(hits: RecallHit[], query: string, weight = HISTOR
   }
   return out;
 }
+
+/** `## <hash> <yyyy-mm-dd> <subject>` at the start of a line inside a commit week doc. */
+const COMMIT_HEAD_LINE = /^## ([0-9a-f]{7,64}) (\d{4}-\d\d-\d\d)(?: |$)/;
+interface CommitBlockSpan { text: string; /** lines before this block inside the chunk */ offset: number; hash?: string; date?: string }
+/** A chunk of a commit week doc cut at its `## ` commit headings (a chunk that holds none is one block). */
+function commitBlocks(text: string): CommitBlockSpan[] {
+  const lines = text.split('\n'); const heads: number[] = [];
+  lines.forEach((l, i) => { if (COMMIT_HEAD_LINE.test(l)) heads.push(i); });
+  if (!heads.length) return [{ text, offset: 0 }];
+  return heads.map((from, k) => { const m = COMMIT_HEAD_LINE.exec(lines[from]!)!; return { text: lines.slice(from, k + 1 < heads.length ? heads[k + 1] : lines.length).join('\n').trimEnd(), offset: from, hash: m[1], date: m[2] }; });
+}
+/**
+ * A commit hit is scored on its best SINGLE commit block (a chunk can hold several commits; coverage spread over them would be a false match):
+ * 0.5 + 0.3·coverage + 0.1·(sgrep part), capped at COMMITS_SCORE_CAP; below HISTORY_MIN_COVERAGE it is dropped. The hit is narrowed to that block
+ * (text and line range), so its cite is exactly one commit. Same vocabulary rule as rescoreHistory: subjects are short and identifier-heavy, and an
+ * exact identifier is a stemmed word here too (`/session/provision` → session, provision).
+ */
+export function rescoreCommits(hits: RecallHit[], query: string, weight = COMMITS_WEIGHT): RecallHit[] {
+  const terms = coverageTerms(query);
+  if (terms.size < 2) return [];
+  const out: RecallHit[] = [];
+  for (const h of hits) {
+    let best: { b: CommitBlockSpan; cov: number } | null = null;
+    for (const b of commitBlocks(h.text)) {
+      const have = new Set<string>(); for (const w of tokenizeIdentifier(b.text)) if (w.length >= 3) have.add(stemTerm(w));
+      let n = 0; for (const t of terms) if (have.has(t)) n++;
+      const cov = n / terms.size; if (!best || cov > best.cov) best = { b, cov };
+    }
+    if (!best || best.cov < HISTORY_MIN_COVERAGE) continue;
+    const start = h.start + best.b.offset; const lines = best.b.text.split('\n').length;
+    out.push({ ...h, text: best.b.text, start, end: start + lines - 1, score: round4(Math.min(COMMITS_SCORE_CAP, 0.5 + 0.3 * best.cov + 0.1 * Math.min(weight ? h.score / weight : h.score, 1))) });
+  }
+  return out;
+}
+
+/** `commit <hash> <date>` when the excerpt lies inside ONE commit block of a week doc (its first line is the `## ` heading and it holds no other), else just `commit`. */
+export function commitLabel(text: string): string {
+  const t = String(text ?? '').replace(/^\s*---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').replace(/^\s*# [^\n]*\n/, '').trimStart();
+  const blocks = commitBlocks(t);
+  const b = blocks[0]; if (blocks.length === 1 && b && b.hash && b.offset === 0) return `commit ${b.hash.slice(0, 10)} ${b.date}`;
+  return 'commit';
+}
+/** The excerpt of a commit hit without its `## <hash> <date> ` heading marker (the cite already carries them). */
+export function commitPassage(text: string): string { return String(text ?? '').replace(/^\s*## [0-9a-f]{7,64} \d{4}-\d\d-\d\d ?/, ''); }
 
 const STOP = new Set(('the and for are but not you all can was with this that from have what how when then than them they will would should could into onto over under about after before ' +
   'again also been being does did done its it\'s our out own per via any may might must just only very more most some such each other which while where who whom whose your i\'ll let me to ' +
@@ -569,14 +667,14 @@ export function mergeHits(parts: RecallHit[][]): RecallHit[] {
 
 /** 'sgrep-partial' = the budget ran out with some corpora answered: their semantic hits are kept, the unanswered curated corpora are covered lexically. */
 export type RecallMode = 'sgrep' | 'sgrep-partial' | 'lexical-fallback';
-export interface RecallQueryOpts { env?: NodeJS.ProcessEnv; projectDir?: string; corpora?: Corpus[]; sgrep?: string | null; budgetMs?: number; sgrepTimeoutMs?: number; warmWaitMs?: number }
+export interface RecallQueryOpts { env?: NodeJS.ProcessEnv; projectDir?: string; corpora?: Corpus[]; sgrep?: string | null; budgetMs?: number; sgrepTimeoutMs?: number; warmWaitMs?: number; /** also search the staged checkpoint corpora and let `session-resume-*` hits through, without the query saying "resume" (the mid-loop work-recall reference search; the per-prompt recall never sets it) */ includeCheckpoints?: boolean }
 
 /**
  * A retired checkpoint is never injected: a memory whose header says HISTORY ONLY / SUPERSEDED, or another session's compaction file
  * (`resume-<8 hex>-…`), even when the prompt asks for a resume (a weight is not enough there); a `session-resume-*` file only when the prompt says "resume".
  */
 function injectable(h: RecallHit, asksResume: boolean): boolean {
-  if (h.label === 'skill' || h.label === 'knowledge' || h.label === 'history') return true;
+  if (h.label === 'skill' || h.label === 'knowledge' || h.label === 'history' || h.label === 'commits') return true;
   const b = path.basename(h.abs);
   if (/^resume-[0-9a-f]{8}-/.test(b) || isHistoryOnly(h.abs)) return false;
   if (b.startsWith('session-resume-')) return asksResume;
@@ -593,11 +691,11 @@ export async function recallQueryDetailed(query: string, opts: RecallQueryOpts =
   try {
     const env = opts.env ?? process.env; const q = stripMachineText(query).replace(/\s+/g, ' ').trim().slice(0, 500);
     if (q.length < 8) return { hits: [], mode: 'sgrep' };
-    const asksResume = /resume/i.test(q);
+    const asksResume = /resume/i.test(q) || opts.includeCheckpoints === true;   // `includeCheckpoints` is an explicit switch; the word "resume" is never faked into a query
     const corpora = (opts.corpora ?? discoverCorpora(env, opts.projectDir)).filter((c) => asksResume || !c.checkpoint); if (!corpora.length) return { hits: [], mode: 'sgrep' };
     const bin = opts.sgrep === undefined ? sgrepBinary(env) : opts.sgrep;
     let wait = { warm: false, waitedMs: 0 };
-    const lexical = (): RecallResult => ({ ...wait, hits: mergeHits([lexicalRank(q, corpora.filter((c) => c.label !== 'history')).filter((h) => h.score >= LEXICAL_MIN_SCORE)]).filter((h) => injectable(h, asksResume)), mode: 'lexical-fallback' });
+    const lexical = (): RecallResult => ({ ...wait, hits: mergeHits([lexicalRank(q, corpora.filter((c) => !isRaw(c.label))).filter((h) => h.score >= LEXICAL_MIN_SCORE)]).filter((h) => injectable(h, asksResume)), mode: 'lexical-fallback' });
     if (!bin) return lexical();
     const cacheDir = path.join(env.CORTEX_HOME || env.HOME || os.homedir(), '.cache', 'sgrep-recall');
     try { fs.mkdirSync(cacheDir, { recursive: true }); } catch { /* best effort */ }
@@ -615,7 +713,7 @@ export async function recallQueryDetailed(query: string, opts: RecallQueryOpts =
       // lexical ranker alone found nothing). The corpora still running are covered lexically, except session history (never ranked lexically).
       const answeredParts = parts.filter((_, i) => done[i]);
       if (!answeredParts.some((p) => p.length)) return lexical();
-      const pending = corpora.filter((c, i) => !done[i] && c.label !== 'history');
+      const pending = corpora.filter((c, i) => !done[i] && !isRaw(c.label));
       const lex = pending.length ? lexicalRank(q, pending).filter((h) => h.score >= LEXICAL_MIN_SCORE) : [];
       return { ...wait, hits: mergeHits([...answeredParts, lex]).filter((h) => injectable(h, asksResume)), mode: 'sgrep-partial' };
     }
@@ -678,9 +776,9 @@ export function formatRecallContext(hits: RecallHit[], query?: string): string |
   const cap = MAX_CHARS_PER_INJECTION - (hint ? hint.length + 1 : 0);   // the hint rides inside the same character budget
   const lines: string[] = []; let used = RECALL_INTRO.length;
   for (const h of hits) {
-    const desc = h.label === 'history' ? '' : description(h.abs);   // a history doc's description is its first prompt, not a summary of the passage
-    const head = `- [${h.label === 'history' ? historyLabel(h.file) : (h.tag ?? h.label)}] ${h.file}:${h.start}-${h.end} (score ${h.score})`;
-    const passage = passageOf(h.label === 'history' ? h.text.replace(/^\s*#[^\n]*\n/, '') : h.text, desc);
+    const desc = isRaw(h.label) ? '' : description(h.abs);   // a history doc's description is its first prompt, a commit week doc's is a date range: neither summarises the passage
+    const head = `- [${h.label === 'history' ? historyLabel(h.file) : h.label === 'commits' ? commitLabel(h.text) : (h.tag ?? h.label)}] ${h.file}:${h.start}-${h.end} (score ${h.score})`;
+    const passage = passageOf(h.label === 'history' ? h.text.replace(/^\s*#[^\n]*\n/, '') : h.label === 'commits' ? commitPassage(h.text.replace(/^\s*---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, '').replace(/^\s*# [^\n]*\n/, '')) : h.text, desc);
     // Without a description the passage IS the body (as before: it was the 300-char fallback).
     let line = desc ? `${head} — ${desc}` : head;
     const room = cap - used - 1 - line.length - 4;   // \n separators + the "\n  > " lead
@@ -732,11 +830,11 @@ export const HISTORY_POINTER_COOLDOWN = 5;
 /**
  * The injection floor, as ONE pure function (the per-prompt session and the work-recall reference search both use it): a hit passes when its score
  * clears `minScore`, or when it is the curated top hit and ISOLATED (>= ISOLATED_MIN_SCORE and >= ISOLATED_MIN_GAP ahead of the next curated hit).
- * The isolated rule is about CURATED hits (memory / skills / knowledge): raw session history is scored on another scale, so it neither makes a
+ * The isolated rule is about CURATED hits (memory / skills / knowledge): raw records (session history, commit messages) are scored on another scale, so they neither make a
  * curated #1 look crowded nor is admitted through the exception.
  */
 export function passInjectionFloor(hits: RecallHit[], minScore: number): RecallHit[] {
-  const curated = hits.filter((h) => h.label !== 'history');
+  const curated = hits.filter((h) => !isRaw(h.label));
   const top = curated[0]; const second = curated[1]?.score ?? 0;
   const isolated = !!top && top.score >= ISOLATED_MIN_SCORE && top.score - second >= ISOLATED_MIN_GAP;
   return hits.filter((h) => h.score >= minScore || (h === top && isolated));
@@ -763,17 +861,17 @@ export class RecallSession {
     // The isolated-top rule is about CURATED hits (memory / skills / knowledge): raw session history is scored on another scale and must not make a
     // curated #1 look crowded, nor be admitted through it.
     const passing = passInjectionFloor(hits, this.minScore);
-    // Session history may take at most HISTORY_MAX_SLOTS of the TOP_K slots, so the long tail cannot crowd out curated memory.
+    // Raw records (session history OR commit messages) share RAW_MAX_SLOTS of the TOP_K slots, so the long tail cannot crowd out curated memory.
     const out: RecallHit[] = []; let hist = 0;
     for (const h of passing) {
       if (out.length >= TOP_K) break;
       if (this.prompts - (this.seen.get(h.abs) ?? -99) <= COOLDOWN_PROMPTS) continue;
-      if (h.label === 'history') { if (hist >= HISTORY_MAX_SLOTS) continue; hist++; }
+      if (isRaw(h.label)) { if (hist >= RAW_MAX_SLOTS) continue; hist++; }
       out.push(h);
     }
     // Curated memory always reads first: a history excerpt is context for it, never the headline (field 12-08: a history hit at its 0.90 cap was
     // listed above the memory that states the rule).
-    out.sort((x, y) => Number(x.label === 'history') - Number(y.label === 'history'));
+    out.sort((x, y) => Number(isRaw(x.label)) - Number(isRaw(y.label)));
     if (out.length) { this.injectedAt.push(this.prompts); for (const h of out) this.seen.set(h.abs, this.prompts); }
     else this.lastSkip = passing.length ? 'cooldown' : 'below-floor';
     return out;
@@ -798,12 +896,13 @@ export function recallSkippedDetail(reason: string, detail: RecallSkipDetail): R
   return mode ? { reason, ...rest, source: mode, mode: recallModeLabel(mode, detail.waitedMs ?? 0) } : { reason, ...rest };
 }
 
-export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }, ms?: number) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail) => void; onPointer?: (chars: number, terms: number) => void } = {}): Promise<string | null> {
+export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }, ms?: number) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail) => void; onPointer?: (chars: number, terms: number) => void; /** injectable git for the commit-docs build (tests) */ runGit?: RunGit; onCommitsBuild?: (r: CommitsBuildResult) => void } = {}): Promise<string | null> {
   const env = opts.env ?? process.env;
   if (!recallEnabled(env)) return null;
   const skipped = (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail = {}): null => { try { opts.onSkipped?.(reason, detail); } catch { /* observability never breaks recall */ } return null; };
   if (!shouldRecallPrompt(prompt, source)) return skipped('ineligible');
   try {
+    maybeKickCommitsBuild({ env, projectDir: opts.projectDir, runGit: opts.runGit, onBuilt: opts.onCommitsBuild });   // background, <= once per 10 min; dark = no-op
     const q = stripMachineText(prompt);
     let pointer: string | null = null;
     if (historyPointerEnabled(env)) { const p = historyPointer(q, !!canonStoreDir(env)); if (p && session.pointerDue()) { pointer = p; try { opts.onPointer?.(p.length, historyTerms(q).length); } catch { /* observability never breaks recall */ } } }

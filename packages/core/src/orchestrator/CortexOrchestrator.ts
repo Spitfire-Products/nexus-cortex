@@ -2119,7 +2119,7 @@ export class CortexOrchestrator {
 
     // Recall index warm (CORTEX_RECALL=true only; skipped in sub-agents): build the sgrep indexes in the background NOW so the first prompt finds them ready.
     // Fire-and-forget — not awaited, cannot throw into the session. Every surface (TUI, one-shot, server) constructs the orchestrator before its first prompt.
-    if (process.env.CORTEX_RECALL === 'true') void warmRecall({ projectDir: config.projectPath });
+    if (process.env.CORTEX_RECALL === 'true') void warmRecall({ projectDir: config.projectPath, onCommitsBuild: (r) => this.recordCommitsBuild(r) });
 
     // Wire SearchToolsTool provider for deferred tool discovery.
     // The closure captures `this` so it resolves the active model's naming
@@ -12935,6 +12935,14 @@ export class CortexOrchestrator {
     }
   }
 
+  /** A finished commit-docs build (CORTEX_RECALL_COMMITS): numbers only, never a hash, path or message. */
+  private recordCommitsBuild(r: { commits: number; weeks: number; ms: number; incremental: boolean; added: number }): void {
+    try {
+      const store = this.getDecisionStore(); if (!store) return;
+      void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'recall_commits_build' as any, detail: { commits: r.commits, weeks: r.weeks, ms: r.ms, incremental: r.incremental, added: r.added } as any }).catch(() => {});
+    } catch { /* observability never breaks recall */ }
+  }
+
   /** Prompt-time recall (docs/RECALL_STANDING_RULES_SPEC.md §3): queue the ranked memory hits as hook context for THIS turn. Fails open. */
   private async queueRecallContext(content: string | any[]): Promise<void> {
     try {
@@ -12958,6 +12966,7 @@ export class CortexOrchestrator {
           if (!store) return;
           void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: { kind: 'recall-history-pointer', chars, terms } }).catch(() => {});
         },
+        onCommitsBuild: (r) => this.recordCommitsBuild(r),
       });
       if (text) this.hooks.queueContext('UserPromptSubmit', text);
     } catch { /* recall never breaks a turn */ }

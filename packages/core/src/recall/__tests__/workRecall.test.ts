@@ -13,6 +13,8 @@ import {
   workRecallEvery, workRecallSessionMax, workRecallMinIntervalS, formatWorkRecallReminder, taskTerms, collectEntries, collectEntriesDetailed, matchEntries,
   checkpointStamp, stripLinkTargets,
   workRecallSearchEnabled, workRecallStepText, setWorkRecallStatement, buildSearchQuery, selectRefHits, fitPassage, formatWorkRecallRefs, WORK_RECALL_REFS,
+  isLessonHit, isHistoryHeaderHit, CAUTION_WORDS, LESSON_FILE_PREFIXES, RAW_QUOTE_PREFIX, WORK_RECALL_OTHER_MIN_SHARED, WORK_RECALL_OTHER_MIN_RARE,
+  stripRecordBoilerplate, WORK_RECALL_MIN_BODY_CHARS, subjectTerms, identifierTokens, newestCheckpointResolver, WORK_RECALL_MIN_QUERY_TERMS, WORK_RECALL_MIN_SHARED, WORK_RECALL_MIN_SHARED_RAW, WORK_RECALL_MAX_RAW, WORK_RECALL_RARE_FRAC, WORK_RECALL_RARE_MIN_RAW,
   type WorkRecallSearchEvent, type WorkRecallRefsEvent, type RefHit,
   defaultWorkRecallIO, _resetWorkRecallCacheForTests, WORK_RECALL_LINES, type WorkRecallIO, type WorkRecallReminderEvent, type WorkRecallPassReport,
 } from '../workRecall.js';
@@ -580,20 +582,28 @@ const hit = (over: Partial<RecallHit> = {}): RecallHit => {
   const abs = over.abs ?? memFile('feedback-compaction.md');
   return { label: 'memory', file: abs, abs, start: 3, end: 18, score: 0.9, text: 'Compaction fires at the threshold minus the reserve. If the cap is raised, the reserve must grow too.', ...over };
 };
+/** a second, DIFFERENT passage (shares session / compact / resum / reserv with the query, and `reserv` with `hit()`), so two quoted hits keep a rare term each */
+/** body filler so a short test passage clears the 60-char minimum body (WORK_RECALL_MIN_BODY_CHARS); it shares no term with any query here */
+const PAD = ' Never mind: unrelated filler sentence so the passage clears the body-length minimum.';   // (carries a caution word: such a passage is a LESSON, which takes the normal gate)
+const PLAIN = ' Additional unrelated filler sentence so the passage clears the body-length minimum.';   // (no caution word: an OTHER passage)
+const hitB = (over: Partial<RecallHit> = {}): RecallHit => hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.8, text: 'The session compacts right after resume when the reserve is too small for the output cap. Never ignore it.', ...over });
+/** hits that share the compaction / threshold / reserve vocabulary of `hit()` and each carry ONE word of the task prompt only they have (a rare term per hit) */
+const UNIQ = ['zephyrine', 'quillon', 'marlowe', 'tessera', 'oriel'];
+const hitN = (i: number, over: Partial<RecallHit> = {}): RecallHit => hit({ abs: memFile(`n${i}.md`), file: memFile(`n${i}.md`), score: 0.9 - i * 0.01, text: `Compaction threshold and reserve notes, ${UNIQ[i % UNIQ.length]} case number ${i}. Never skip this.`, ...over });
 const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 interface SRig {
-  s: WorkRecallState; queries: string[]; searches: WorkRecallSearchEvent[]; refs: WorkRecallRefsEvent[]; fired: WorkRecallReminderEvent[]; injected: string[];
+  s: WorkRecallState; queries: string[]; opts: Array<{ includeCheckpoints: boolean }>; searches: WorkRecallSearchEvent[]; refs: WorkRecallRefsEvent[]; fired: WorkRecallReminderEvent[]; injected: string[];
   step: (statement?: string, content?: any, meta?: any) => any; answer: { fn: (q: string) => Promise<RecallResult> | RecallResult };
   sid: { v: string | undefined };
 }
-function srig(e = senv(), prompt = `work on ${RARE} handling`): SRig {
+function srig(e = senv(), prompt = `work on ${RARE} handling`, cmds?: string[]): SRig {
   clock = 1_000_000;
   const s = new WorkRecallState(); setWorkRecallPrompt(s, prompt);
-  const r: SRig = { s, queries: [], searches: [], refs: [], fired: [], injected: [], answer: { fn: () => ({ hits: [], mode: 'sgrep' as const }) }, sid: { v: undefined }, step: () => null };
+  const r: SRig = { s, queries: [], opts: [], searches: [], refs: [], fired: [], injected: [], answer: { fn: () => ({ hits: [], mode: 'sgrep' as const }) }, sid: { v: undefined }, step: () => null };
   let i = 0;
-  const search = (q: string): Promise<RecallResult> => { r.queries.push(q); return Promise.resolve(r.answer.fn(q)); };
+  const search = (q: string, o: { includeCheckpoints: boolean }): Promise<RecallResult> => { r.queries.push(q); r.opts.push(o); return Promise.resolve(r.answer.fn(q)); };
   r.step = (statement?: string, content: any = 'out', metadata?: any) => {
-    noteToolCall(s, { name: 'Bash', input: { command: `step ${i++}` } }, { env: e });
+    noteToolCall(s, { name: 'Bash', input: { command: cmds ? cmds[i++ % cmds.length]! : `step ${i++}` } }, { env: e });
     return applyWorkRecall({
       env: e, result: { content, metadata }, state: s, projectDir: proj, now, search, statement, injectedFiles: () => r.injected, sessionId: () => r.sid.v,
       onFire: (x) => r.fired.push(x), onSearch: (x) => r.searches.push(x), onRefs: (x) => r.refs.push(x),
@@ -603,7 +613,9 @@ function srig(e = senv(), prompt = `work on ${RARE} handling`): SRig {
 }
 /** run steps until the first due fire (calls 1..3), returning that step's result */
 const fireOnce = (r: SRig, statement: string | undefined = STATEMENT): any => { r.step(statement); r.step(statement); return r.step(statement); };
-const isRefs = (c: string): boolean => c.startsWith('<system-reminder>PRIOR CONTEXT (automatic: a search of your memory and past sessions for what you just said you are doing found these passages;');
+const isContextRefs = (c: string): boolean => c.startsWith('<system-reminder>PRIOR CONTEXT (automatic: a search of your memory and past sessions for what you just said you are doing found these passages;');
+const isLessonRefs = (c: string): boolean => c.startsWith('<system-reminder>PRIOR LESSON (automatic: a search keyed on your recent tool calls found an earlier lesson or failure on this subject — quoted verbatim; open the cited lines before relying on it, ignore it if it is not about this task):');
+const isRefs = (c: string): boolean => isContextRefs(c) || isLessonRefs(c);
 
 describe('search part: dark and switches', () => {
   it('workRecallSearchEnabled: on with the lever unless CORTEX_WORK_RECALL_SEARCH=false', () => {
@@ -651,39 +663,112 @@ describe('search part: dark and switches', () => {
   });
 });
 
-describe('search part: the query', () => {
-  it('a statement with >= 40 chars and >= 4 task terms is the query (source statement)', () => {
-    const s = new WorkRecallState(); setWorkRecallPrompt(s, 'some task prompt'); setWorkRecallStatement(s, STATEMENT);
-    expect(buildSearchQuery(s)).toEqual({ query: STATEMENT, source: 'statement' });
+const ringOf = (s: WorkRecallState, ...snips: string[]): void => { for (const x of snips) s.record(x); };
+const MAIL_RING = ['Bash: python3 ~/scripts/mail.py send peer "$(cat /tmp/body.txt)"', 'Write: /tmp/body.txt', 'Bash: grep -n backtick notes.md'];
+const SCHEDULED = '[scheduled [mail poll]] [mail poll] check mail and reply to anything waiting for an answer';
+
+describe('subject terms (E2: a stance is not a subject)', () => {
+  it('stemmed content words count; grammar, tool noise, short and numeric tokens do not', () => {
+    const t = subjectTerms('Checking compaction thresholds in 2026 with the grep tool, reading output');
+    expect([...t]).toEqual(expect.arrayContaining(['compaction', 'threshold']));
+    for (const bad of ['with', 'grep', 'tool', '2026', 'the', 'in']) expect(t.has(bad)).toBe(false);
   });
-  it('a short, empty or term-poor statement falls back to the prompt head + the latest ring snippets (<= 500 chars)', () => {
-    for (const st of ['', 'Checking mail and the running jobs.', 'ok now do the thing with that stuff and some more words here ok']) {
-      const s = new WorkRecallState(); setWorkRecallPrompt(s, `${'p'.repeat(300)} tail`); setWorkRecallStatement(s, st);
-      for (let i = 0; i < 9; i++) s.record(`Bash: step number ${i} ${'x'.repeat(100)}`);
-      const q = buildSearchQuery(s);
-      expect(q.source).toBe('fallback');
-      expect(q.query.length).toBeLessThanOrEqual(500);
-      expect(q.query.startsWith('p'.repeat(200))).toBe(true); expect(q.query).not.toContain('p'.repeat(201));
-      expect(q.query).toContain('step number 8');                                   // the most recent snippets win the room
-    }
+  it('stance and process words never count, whatever their form (E2 concession paragraph)', () => {
+    const t = subjectTerms("That's a fair and needed challenge. You're right, your explanation is better than mine; I agree and concede the point. Thanks, noted, I think so; going to start working on the next step, first things first.");
+    expect([...t]).toEqual([]);
+    for (const w of ['mine', 'challenge', 'agree', 'agreed', 'concede', 'fair', 'right', 'wrong', 'better', 'worse', 'explanation', 'hypothesis', 'point', 'reply', 'answer', 'question', 'thanks', 'sorry', 'understood', 'noted', 'think', 'believe', 'seems', 'look', 'looks', 'going', 'doing', 'done', 'next', 'first', 'then', 'now', 'will', 'want', 'need', 'start', 'starting', 'continue', 'finish', 'step', 'steps', 'work', 'working', 'thing', 'things', 'something', 'anything'])
+      expect(subjectTerms(`${w} ${w}s ${w}ing`).has(w)).toBe(false);
+  });
+  it('identifier-shaped tokens of the ORIGINAL text always count, whole: file names, lever names, commands, versions, dotfiles, paths (last segment)', () => {
+    expect(identifierTokens('Read: packages/core/src/recall/workRecall.ts then CORTEX_OUTPUT_CAP_TOKENS in .env and job.sh v4.141.28 via mail-poll, utf8')).toEqual(['workrecall.ts', 'cortex_output_cap_tokens', '.env', 'job.sh', 'v4.141.28', 'mail-poll']);
+    const t = subjectTerms('run job.sh, then check .env and 4.141.28');   // (a bare version)
+    for (const id of ['job.sh', '.env', '4.141.28']) expect(t.has(id)).toBe(true);               // their parts alone (job, sh, env) would all be too short or noise
+    expect(identifierTokens('python3 utf8 and e.g. etc. the end. -n --json ~/x/ plain words only')).toEqual([]);
+    expect(subjectTerms('python3 utf8 sha256 base64').size).toBe(0);                              // interpreter / encoding names are not subject matter
+  });
+});
+
+describe('search part: the query is THE WORK', () => {
+  it('tools only when the agent wrote no text; a scheduled prompt contributes nothing (E1)', () => {
+    const s = new WorkRecallState(); setWorkRecallPrompt(s, SCHEDULED); ringOf(s, ...MAIL_RING);
+    const q = buildSearchQuery(s)!;
+    expect(q.source).toBe('tools'); expect(q.query).toBe(MAIL_RING.join(' ')); expect(q.query).not.toMatch(/mail poll|scheduled|check mail/);
+    expect(q.terms.has('mail.py')).toBe(true); expect(q.terms.has('body.txt')).toBe(true); expect(q.terms.has('backtick')).toBe(true);
+  });
+  it('a poll prompt without the scheduled wrapper is not a typed request either', () => {
+    const s = new WorkRecallState(); setWorkRecallPrompt(s, '[mail poll] read the mail now and act on it'); ringOf(s, ...MAIL_RING);
+    expect(buildSearchQuery(s)!.source).toBe('tools');
+  });
+  it('a typed prompt adds its FIRST 200 chars: tools+prompt', () => {
+    const s = new WorkRecallState(); setWorkRecallPrompt(s, `why is fuzzycortex compacting constantly ${'p'.repeat(300)}`); ringOf(s, ...MAIL_RING);
+    const q = buildSearchQuery(s)!;
+    expect(q.source).toBe('tools+prompt'); expect(q.query.startsWith(MAIL_RING.join(' '))).toBe(true);
+    expect(q.query).toContain('why is fuzzycortex compacting constantly'); expect(q.query).not.toContain('p'.repeat(200));   // 200 chars of prompt, of which the lead is words
+    expect(q.query.length).toBeLessThanOrEqual(500);
+  });
+  it('a statement that names subject terms is appended: tools+statement, and tools+statement+prompt with a typed prompt', () => {
+    const s = new WorkRecallState(); setWorkRecallPrompt(s, 'investigate the session compaction problem'); ringOf(s, ...MAIL_RING);
+    setWorkRecallStatement(s, 'Checking why the session compacts right after resume: reading the compaction threshold.');
+    const q = buildSearchQuery(s)!;
+    expect(q.source).toBe('tools+statement+prompt');
+    expect(q.query.indexOf('grep -n backtick')).toBeLessThan(q.query.indexOf('Checking why the session')); expect(q.query.indexOf('Checking why the session')).toBeLessThan(q.query.indexOf('investigate the session'));
+    const t = new WorkRecallState(); setWorkRecallPrompt(t, SCHEDULED); ringOf(t, ...MAIL_RING); setWorkRecallStatement(t, 'Checking why the session compacts right after resume: reading the compaction threshold.');
+    expect(buildSearchQuery(t)!.source).toBe('tools+statement');
+  });
+  it('a concession statement (< 2 subject terms) is NOT in the query (E2) and, alone, does not start a search', () => {
+    const concession = 'That is a fair and needed challenge. You are right, your explanation is better than mine.';
+    const s = new WorkRecallState(); setWorkRecallPrompt(s, SCHEDULED); ringOf(s, ...MAIL_RING); setWorkRecallStatement(s, concession);
+    const q = buildSearchQuery(s)!; expect(q.source).toBe('tools'); expect(q.query).not.toContain('challenge');
+    const lone = new WorkRecallState(); setWorkRecallPrompt(lone, SCHEDULED); setWorkRecallStatement(lone, concession);
+    expect(buildSearchQuery(lone)).toBeNull();
+    const short = new WorkRecallState(); setWorkRecallPrompt(short, SCHEDULED); setWorkRecallStatement(short, 'Checking compaction.');   // < 20 chars would not count either
+    expect(buildSearchQuery(short)).toBeNull();
+  });
+  it('the ring is too short: statement+prompt, statement alone, prompt alone; nothing qualifies: null', () => {
+    const mk = (prompt: string, st: string, ring: string[] = ['Bash: ls']): WorkRecallState => { const s = new WorkRecallState(); setWorkRecallPrompt(s, prompt); ringOf(s, ...ring); setWorkRecallStatement(s, st); return s; };
+    const ST = 'Reading the compaction threshold and the output cap reserve for fuzzycortex.';
+    expect(buildSearchQuery(mk('why is fuzzycortex compacting constantly', ST))!.source).toBe('statement+prompt');
+    expect(buildSearchQuery(mk(SCHEDULED, ST))!.source).toBe('statement');
+    expect(buildSearchQuery(mk('why is fuzzycortex compacting constantly after the resume', ''))!.source).toBe('prompt');
+    expect(buildSearchQuery(mk('why is fuzzycortex compacting constantly', ''))).toBeNull();                          // 3 subject terms: too thin to search on (WORK_RECALL_MIN_QUERY_TERMS = 4)
+    expect(buildSearchQuery(mk(SCHEDULED, ''))).toBeNull();
+    expect(buildSearchQuery(mk('ok go ahead', '', ['Bash: ls', 'Bash: git status']))).toBeNull();                       // tools + prompt hold < 2 subject terms: no search
+    expect(buildSearchQuery(new WorkRecallState())).toBeNull();
+  });
+  it('the whole query is <= 500 chars; the most recent snippets win the tool-call room; statement keeps its LAST chars; the prompt its first', () => {
+    const s = new WorkRecallState(); setWorkRecallPrompt(s, `${'zephyrine '.repeat(60)}`);
+    for (let i = 0; i < 9; i++) s.record(`Bash: step number ${i} ${'x'.repeat(100)} compaction${i}`);
+    setWorkRecallStatement(s, `${'alpha '.repeat(100)} the final compaction threshold reserve`);
+    const q = buildSearchQuery(s)!;
+    expect(q.query.length).toBeLessThanOrEqual(500); expect(q.source).toBe('tools+statement+prompt');
+    expect(q.query).toContain('compaction8'); expect(q.query).not.toContain('compaction2'); expect(q.query).toContain('final compaction threshold reserve');
   });
   it('the state keeps the most recent NON-EMPTY statement, the LAST 600 chars of it; empty input changes nothing', () => {
     const s = new WorkRecallState();
     setWorkRecallStatement(s, 'first statement'); setWorkRecallStatement(s, '   '); setWorkRecallStatement(s, undefined); expect(s.statement).toBe('first statement');
     setWorkRecallStatement(s, `${'a'.repeat(500)} ${'b'.repeat(500)}`); expect(s.statement.length).toBe(600); expect(s.statement.endsWith('b'.repeat(500))).toBe(true);
-    const long = new WorkRecallState(); setWorkRecallStatement(long, `${'word '.repeat(150)}`); expect(buildSearchQuery(long).query.length).toBeLessThanOrEqual(500);
   });
   it('a new task clears the statement', () => {
     const s = new WorkRecallState(); setWorkRecallPrompt(s, 'task one'); setWorkRecallStatement(s, STATEMENT); const g = s.generation;
     setWorkRecallPrompt(s, 'task one'); expect(s.statement).toBe(STATEMENT); expect(s.generation).toBe(g);
     setWorkRecallPrompt(s, 'task two'); expect(s.statement).toBe(''); expect(s.generation).toBe(g + 1);
   });
-  it('the lens searches with the statement of the step, else the fallback; the event says which and how long (no text)', async () => {
+  it('through the lens: a tool-first agent (no text at all, scheduled prompt) searches with its tool calls only (E1); a ring without subject terms starts no search', async () => {
+    writeIndex(baseIndex());
+    const r = srig(senv(), SCHEDULED, ['python3 ~/scripts/mail.py send peer "$(cat /tmp/body.txt)"', 'grep -n backtick notes.md', 'cat /tmp/body.txt']); r.answer.fn = () => ({ hits: [], mode: 'sgrep' });
+    fireOnce(r, ''); await flush();
+    expect(r.queries).toHaveLength(1); expect(r.queries[0]).toContain('mail.py send peer'); expect(r.queries[0]).not.toMatch(/mail poll|scheduled/);
+    expect(r.searches[0]).toMatchObject({ outcome: 'no-hits', querySource: 'tools' });
+    const none = srig(senv(), SCHEDULED); fireOnce(none, ''); await flush();                  // three `step N` snippets: no subject term, no statement, no typed prompt
+    expect(none.queries).toEqual([]); expect(none.searches).toEqual([]); expect(none.s.searchStartedAt).toBeNull();
+  });
+  it('through the lens: statement + typed prompt + tools: querySource, queryChars, subjectTerms; the engine is called with includeCheckpoints', async () => {
     writeIndex(baseIndex());
     const a = srig(); fireOnce(a); await flush();
-    expect(a.queries).toEqual([STATEMENT]); expect(a.searches[0]).toMatchObject({ querySource: 'statement', queryChars: STATEMENT.length });
-    const b = srig(); fireOnce(b, 'Checking mail and the running jobs.'); await flush();
-    expect(b.searches[0]!.querySource).toBe('fallback'); expect(b.queries[0]).toContain(RARE.split(' ')[0]!);
+    expect(a.queries).toHaveLength(1); expect(a.queries[0]).toContain(STATEMENT); expect(a.queries[0]).toContain(RARE.split(' ')[0]!);
+    expect(a.searches[0]).toMatchObject({ querySource: 'tools+statement+prompt', queryChars: a.queries[0]!.length });
+    expect(a.searches[0]!.subjectTerms).toBe(subjectTerms(a.queries[0]!).size); expect(a.searches[0]!.subjectTerms).toBeGreaterThanOrEqual(WORK_RECALL_MIN_QUERY_TERMS); expect(WORK_RECALL_MIN_QUERY_TERMS).toBe(4);
+    expect(a.opts).toEqual([{ includeCheckpoints: true }]);
   });
 });
 
@@ -693,11 +778,15 @@ describe('search part: trigger, single flight, never awaited', () => {
     const r = srig(); r.step(STATEMENT); r.step(STATEMENT); await flush(); expect(r.queries).toEqual([]);
     r.step(STATEMENT); await flush(); expect(r.queries.length).toBe(1);
   });
-  it('a fallback query with fewer than 4 task terms (a content-free task prompt + tool noise) starts no search; a statement query is not subject to this', async () => {
+  it('a content-free ring + prompt starts no search (fewer than WORK_RECALL_MIN_QUERY_TERMS subject terms); one that names its subject does', async () => {
     writeIndex(baseIndex());
-    const poor = srig(senv(), 'ok go ahead'); fireOnce(poor, 'Checking mail and the running jobs.'); await flush();
+    const poor = srig(senv(), 'ok go ahead'); fireOnce(poor, ''); await flush();
     expect(poor.queries).toEqual([]); expect(poor.searches).toEqual([]); expect(poor.s.searchStartedAt).toBeNull();
-    const rich = srig(); fireOnce(rich, 'Checking mail and the running jobs.'); await flush(); expect(rich.queries.length).toBe(1);   // the task prompt carries terms
+    const withSt = srig(senv(), 'ok go ahead'); fireOnce(withSt, 'Checking mail and the running jobs.'); await flush();     // two subject terms (mail, job): the statement may join, the query is still too thin
+    expect(withSt.queries).toEqual([]); expect(withSt.searches).toEqual([]);
+    const four = srig(senv(), 'ok go ahead'); fireOnce(four, 'Checking the mail jobs, the compaction threshold and the reserve.'); await flush();
+    expect(four.queries.length).toBe(1); expect(four.searches[0]).toMatchObject({ outcome: 'no-hits', querySource: 'tools+statement' });
+    const rich = srig(); fireOnce(rich, ''); await flush(); expect(rich.queries.length).toBe(1);                              // the typed task prompt carries terms
   });
   it('a due fire that emitted NO index reminder still starts a search', async () => {
     writeIndex(baseIndex());
@@ -735,21 +824,21 @@ describe('search part: floor and filters', () => {
   };
   it('no hits, below the floor, isolated-top exception, all filtered: the outcomes', async () => {
     expect((await run([])).searches[0]).toMatchObject({ outcome: 'no-hits', hits: 0, kept: 0 });
-    const low = await run([hit({ score: 0.5 }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.4 })]);
+    const low = await run([hit({ score: 0.5 }), hitB({ score: 0.4 })]);
     expect(low.searches[0]).toMatchObject({ outcome: 'below-floor', hits: 2, kept: 0, topScore: 0.5 }); expect(low.s.pendingRefs).toBeNull();
-    const iso = await run([hit({ score: 0.7 }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.2 })]);          // 0.7 >= 0.65 and 0.5 ahead of #2: admitted (same rule as the per-prompt recall)
+    const iso = await run([hit({ score: 0.7 }), hitB({ score: 0.2 })]);          // 0.7 >= 0.65 and 0.5 ahead of #2: admitted (same rule as the per-prompt recall)
     expect(iso.searches[0]).toMatchObject({ outcome: 'queued', kept: 1 });
-    const crowd = await run([hit({ score: 0.7 }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.6 })]);       // top is not isolated: needs the 0.65 floor => 0.7 passes on its own, 0.6 does not
+    const crowd = await run([hit({ score: 0.7 }), hitB({ score: 0.6 })]);       // top is not isolated: needs the 0.65 floor => 0.7 passes on its own, 0.6 does not
     expect(crowd.searches[0]).toMatchObject({ outcome: 'queued', kept: 1 });
-    const crowd2 = await run([hit({ score: 0.64 }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.6 })]);
+    const crowd2 = await run([hit({ score: 0.64 }), hitB({ score: 0.6 })]);
     expect(crowd2.searches[0]!.outcome).toBe('below-floor');
     const floor = await run([hit({ score: 0.64 })], undefined); expect(floor.searches[0]!.outcome).toBe('below-floor');   // a lone 0.64 is neither >= 0.65 nor isolated
   });
   it('the CORTEX_RECALL_MIN_SCORE floor applies (the shared rule)', async () => {
-    const r = await run([hit({ score: 0.8 }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.75 })]);
+    const r = await run([hit({ score: 0.8 }), hitB({ score: 0.75 })]);
     expect(r.searches[0]!.kept).toBe(2);
     clock = 0; writeIndex(baseIndex());
-    const hi = srig(senv({ CORTEX_RECALL_MIN_SCORE: '0.9' })); hi.answer.fn = () => ({ hits: [hit({ score: 0.8 }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.75 })], mode: 'sgrep' }); fireOnce(hi); await flush();
+    const hi = srig(senv({ CORTEX_RECALL_MIN_SCORE: '0.9' })); hi.answer.fn = () => ({ hits: [hit({ score: 0.8 }), hitB({ score: 0.75 })], mode: 'sgrep' }); fireOnce(hi); await flush();
     expect(hi.searches[0]!.outcome).toBe('below-floor');
   });
   it('files the per-prompt recall injected (absolute path or basename) are dropped', async () => {
@@ -765,22 +854,23 @@ describe('search part: floor and filters', () => {
   });
   it('retired checkpoints, HISTORY ONLY memories and the hot index are dropped; skills and knowledge are not memory-filtered', async () => {
     const hist = memFile('feedback-old.md'); fs.writeFileSync(hist, '---\nname: old\ndescription: d\n---\nHISTORY ONLY: superseded\nbody\n');
-    const mk = (abs: string, over: Partial<RecallHit> = {}): RecallHit => hit({ abs, file: abs, ...over });
-    const a = await run([mk(memFile('session-resume-2026-12-06a.md')), mk(memFile('resume-0123abcd-x.md'), { score: 0.88 }), mk(hist, { score: 0.87 }), mk(memFile('MEMORY.md'), { score: 0.86 })]);
+    const mk = (i: number, abs: string, over: Partial<RecallHit> = {}): RecallHit => hitN(i, { abs, file: abs, ...over });
+    // (no checkpoint file exists on disk here, so no checkpoint is "the newest": all are dropped)
+    const a = await run([mk(0, memFile('session-resume-2026-12-06a.md')), mk(1, memFile('resume-0123abcd-x.md'), { score: 0.88 }), mk(2, hist, { score: 0.87 }), mk(3, memFile('MEMORY.md'), { score: 0.86 })]);
     expect(a.searches[0]).toMatchObject({ outcome: 'all-filtered', hits: 4, kept: 0 });
     const sk = path.join(home, 'SKILL.md');
-    const b = await run([mk(sk, { label: 'skill' })]); expect(b.searches[0]!.outcome).toBe('queued');
+    const b = await run([mk(0, sk, { label: 'skill' })]); expect(b.searches[0]!.outcome).toBe('queued');
   });
   it('a history hit of the CURRENT session is dropped (by the session id in the doc name); another session stays', async () => {
     const doc = (sid8: string): string => path.join(home, `2026-12-09-claude-code-${sid8}-seg0001.md`);
-    const mk = (sid8: string, score = 0.9): RecallHit => hit({ label: 'history', abs: doc(sid8), file: doc(sid8), score });
+    const mk = (sid8: string, score = 0.9): RecallHit => hitN(0, { label: 'history', abs: doc(sid8), file: doc(sid8), score, text: `${hitN(0).text} Compaction threshold reserve session resume compact handling.` });
     const a = await run([mk('8a2db62f')], (r) => { r.sid.v = '8a2db62f-d070-4fc3-8a09-16e8379bc901'; }); expect(a.searches[0]!.outcome).toBe('all-filtered');
     const b = await run([mk('11111111')], (r) => { r.sid.v = '8a2db62f-d070-4fc3-8a09-16e8379bc901'; }); expect(b.searches[0]!.outcome).toBe('queued');
   });
   it('keeps at most 2 hits, best score first, one per file', () => {
     const e = senv();
-    const mk = (n: string, score: number): RecallHit => hit({ abs: memFile(n), file: memFile(n), score });
-    const sel = selectRefHits([mk('a.md', 0.95), mk('a.md', 0.94), mk('b.md', 0.93), mk('c.md', 0.92)], { env: e, shown: new Set(), ring: [], injected: [] });
+    const mk = (i: number, n: string, score: number): RecallHit => hitN(i, { abs: memFile(n), file: memFile(n), score });
+    const sel = selectRefHits([mk(0, 'a.md', 0.95), mk(0, 'a.md', 0.94), mk(1, 'b.md', 0.93), mk(2, 'c.md', 0.92)], { env: e, shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms(`compaction threshold reserve ${RARE}`) });
     expect(sel.kept.map((h) => h.base)).toEqual(['a.md', 'b.md']); expect(WORK_RECALL_REFS).toBe(2);
   });
   it('a throwing injected-files getter or session-id getter loses nothing', async () => {
@@ -789,6 +879,274 @@ describe('search part: floor and filters', () => {
     clock = 1_000_000; const s = r.s; let i = 0;
     for (let k = 0; k < 3; k++) { noteToolCall(s, { name: 'Bash', input: { command: `s ${i++}` } }, { env: senv() }); applyWorkRecall({ env: senv(), result: { content: 'out' }, state: s, projectDir: proj, now, statement: STATEMENT, search: async () => ({ hits: [hit()], mode: 'sgrep' as const }), injectedFiles: () => { throw new Error('x'); }, sessionId: () => { throw new Error('y'); }, onSearch: (x) => r.searches.push(x) }); }
     await flush(); expect(r.searches[0]!.outcome).toBe('queued');
+  });
+});
+
+describe('search part: the agreement gate (lexical confirmation of the semantic match)', () => {
+  const sel = (hits: RecallHit[], query: string, extra: Partial<Parameters<typeof selectRefHits>[1]> = {}) =>
+    selectRefHits(hits, { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms(query), ...extra });
+  const mem = (n: string, text: string, score = 0.9, over: Partial<RecallHit> = {}): RecallHit => hit({ abs: memFile(n), file: memFile(n), score, text: text.trim() ? text + PAD : text, ...over });
+  const QUERY = 'compaction threshold reserve for fuzzycortex, CORTEX_OUTPUT_CAP_TOKENS in job.sh';
+  it('constants: >= 2 shared terms, raw records need 3 and take one slot, rare = 10% of the raw hits (half under 20)', () => {
+    expect(WORK_RECALL_MIN_SHARED).toBe(2); expect(WORK_RECALL_MIN_SHARED_RAW).toBe(3); expect(WORK_RECALL_MAX_RAW).toBe(1); expect(WORK_RECALL_RARE_FRAC).toBe(0.1); expect(WORK_RECALL_RARE_MIN_RAW).toBe(20);
+  });
+  it('a floor-passing hit sharing < 2 subject terms with the query is dropped and counted as disagreed', async () => {
+    writeIndex(baseIndex());
+    const r = srig(); r.answer.fn = () => ({ hits: [hit({ text: `The compaction of the zebra herd is slow in winter.${PAD}` })], mode: 'sgrep' }); fireOnce(r); await flush();
+    expect(r.searches[0]).toMatchObject({ outcome: 'all-filtered', hits: 1, kept: 0, disagreed: 1 }); expect(r.s.pendingRefs).toBeNull();
+    const s1 = sel([mem('a.md', 'The compaction of the zebra herd is slow in winter.')], QUERY); expect(s1).toMatchObject({ kept: [], disagreed: 1 });
+  });
+  it('a rhetorical match shares nothing: stance words never count (E2)', () => {
+    const q = 'Checking the index audit: the memory archive entries'; const passage = "That's a fair and needed challenge. You're right, I agree, that is the better explanation and I concede the point.";
+    expect(sel([mem('a.md', passage)], 'a fair challenge, you are right, the better explanation, I agree and concede the point')).toMatchObject({ kept: [], disagreed: 1 });
+    expect(sel([mem('a.md', passage)], q).disagreed).toBe(1);
+  });
+  it('two shared terms, one of them rare, keeps the hit', () => {
+    const out = sel([mem('a.md', 'Compaction threshold notes for the session reserve.')], QUERY);       // single raw hit: no contrast, every term is rare
+    expect(out.kept.map((h) => h.base)).toEqual(['a.md']); expect(out.disagreed).toBe(0); expect(out.rareTerms).toBeGreaterThanOrEqual(2);
+  });
+  it('rarity is judged against the STORE: with >= 20 raw hits a term must occur in at most 10% of them (field: "macbook", "memory", "work")', () => {
+    const noise = Array.from({ length: 24 }, (_, i) => mem(`z${i}.md`, `Compaction reserve zebra ${letters(i)}ish unrelated passage ${i}.`, 0.2));
+    const cand = mem('cand.md', 'Compaction reserve explained for the zebra case.');                                  // shares compaction + reserv, both in all 25 raw hits
+    const a = sel([cand, ...noise], QUERY); expect(a.passing).toBe(1); expect(a.kept).toEqual([]); expect(a.disagreed).toBe(1);
+    expect(a.rareTerms).toBe(0);                                                                           // ... and the query has no rare term at all (threshold / ids occur nowhere)
+    const withRare = mem('cand2.md', 'Compaction reserve explained, see CORTEX_OUTPUT_CAP_TOKENS in the tuning notes.');   // + an identifier only this hit has: rare
+    const b = sel([withRare, ...noise], QUERY); expect(b.kept.map((h) => h.base)).toEqual(['cand2.md']); expect(b.rareTerms).toBeGreaterThanOrEqual(1);   // the whole lever name and its parts (cortex, token) occur in 1 of 25
+    // exactly 10% of 20 raw hits = 2 hits: still rare; 3 hits: not
+    const bunch = (n: number): RecallHit[] => [...Array.from({ length: n }, (_, i) => mem(`r${i}.md`, `Threshold reserve story ${letters(i)}ish.`, i === 0 ? 0.9 : 0.2)), ...Array.from({ length: 20 - n }, (_, i) => mem(`q${i}.md`, `Unrelated ${letters(i + 9)}ish text ${i}.`, 0.2))];
+    expect(sel(bunch(2), 'threshold reserve story').kept).toHaveLength(1); expect(sel(bunch(3), 'threshold reserve story').kept).toEqual([]);
+  });
+  it('under 20 raw hits the rule is "at most half" (a lone raw hit makes every term rare: nothing to contrast)', () => {
+    const q = 'compaction threshold reserve';
+    const same = (n: number): RecallHit[] => Array.from({ length: n }, (_, i) => mem(`s${i}.md`, 'Compaction threshold reserve rules.', 0.9 - i * 0.01));
+    expect(sel(same(1), q).kept).toHaveLength(1);
+    expect(sel(same(2), q).kept).toEqual([]);                                                              // every shared term is in 2 of 2: not rare
+    const mixed = [mem('m0.md', 'Compaction threshold reserve rules for zephyrine.'), mem('m1.md', 'Compaction threshold reserve rules.'), mem('m2.md', 'Compaction threshold reserve rules.')];
+    expect(sel(mixed, `${q} zephyrine`).kept.map((h) => h.base)).toEqual(['m0.md']);                       // zephyrine: 1 of 3 (<= 1.5): rare; the rest: 3 of 3
+  });
+  it('identifier-shaped tokens are subject terms of query AND passage (a lever name, a file name)', () => {
+    const out = sel([mem('a.md', 'Set CORTEX_OUTPUT_CAP_TOKENS in job.sh, nothing else.')], 'Edit job.sh to set CORTEX_OUTPUT_CAP_TOKENS');
+    expect(out.kept).toHaveLength(1);
+    expect(sel([mem('a.md', 'Short notes.')], 'Edit job.sh to set CORTEX_OUTPUT_CAP_TOKENS')).toMatchObject({ kept: [], disagreed: 1 });
+  });
+  it('a hit with no text (or only whitespace) has no body: dropped as boilerplate, never quoted', () => {
+    expect(sel([mem('a.md', ''), mem('b.md', '   ', 0.89)], QUERY)).toMatchObject({ kept: [], boilerplate: 2, disagreed: 0 });
+  });
+  it('raw records (history, commits) need >= 3 shared terms, and at most ONE may be quoted; curated hits fill first', () => {
+    const q = 'compaction threshold reserve session resume zephyrine'; const doc = (n: string): string => path.join(home, n);
+    const h2 = mem('h2.md', 'Compaction threshold talk.', 0.9, { label: 'history', abs: doc('2026-12-08-claude-code-0a1b2c3d-seg0001.md'), file: doc('2026-12-08-claude-code-0a1b2c3d-seg0001.md') });
+    expect(sel([h2], q)).toMatchObject({ kept: [], disagreed: 1 });                                      // 2 shared: enough for memory, not for history
+    const h3 = (n: string, score: number): RecallHit => mem('x.md', `Compaction threshold reserve talk ${n}.`, score, { label: 'history', abs: doc(`2026-12-08-claude-code-${n}-seg0001.md`), file: doc(`2026-12-08-claude-code-${n}-seg0001.md`) });
+    expect(sel([h3('0a1b2c3d', 0.9)], q).kept).toHaveLength(1);
+    expect(sel([h3('0a1b2c3d', 0.9), h3('1a1b2c3d', 0.89)], q + ' talk').kept.length).toBeLessThanOrEqual(1);   // (not rare when both carry it; one at most either way)
+    const one = sel([h3('0a1b2c3d', 0.95), h3('1a1b2c3d', 0.94)], `${q} 0a1b2c3d`);
+    expect(one.kept.map((h) => h.label)).toEqual(['history']);
+    const m = mem('mem.md', 'Compaction reserve resume zephyrine rules.', 0.8); const m2 = mem('mem2.md', 'Threshold tessera zephyrine rules.', 0.79);
+    const mixed = sel([h3('0a1b2c3d', 0.95), m], `${q} 0a1b2c3d`);
+    expect(mixed.kept.map((h) => h.label)).toEqual(['memory', 'history']);                               // curated first, then the one raw record
+    const full = sel([h3('0a1b2c3d', 0.95), m, m2], `${q} 0a1b2c3d tessera`);
+    expect(full.kept.map((h) => h.base)).toEqual(['mem.md', 'mem2.md']);                                  // two curated hits leave no room for a raw record
+  });
+  it('a search whose query has NO rare subject term keeps nothing: outcome no-rare-terms, rareTerms 0', async () => {
+    writeIndex(baseIndex());
+    const r = srig(); r.answer.fn = () => ({ hits: [hit({ text: `Compaction threshold reserve session resume compact.${PAD}` }), hitB({ text: `Compaction threshold reserve session resume compact.${PAD}` })], mode: 'sgrep' });
+    fireOnce(r); await flush();
+    expect(r.searches[0]).toMatchObject({ outcome: 'no-rare-terms', hits: 2, kept: 0, rareTerms: 0 });
+  });
+  it('the event carries disagreed, subjectTerms and rareTerms, and never the query or a passage', async () => {
+    writeIndex(baseIndex());
+    const r = srig(); r.answer.fn = () => ({ hits: [hit(), hitB({ text: `UNIQUEZEBRAWORD only the zebra herd migrates.${PAD}` })], mode: 'sgrep' });
+    fireOnce(r); await flush();
+    expect(r.searches[0]).toMatchObject({ outcome: 'queued', hits: 2, kept: 1, disagreed: 1 });             // the second hit clears the floor (0.8) but shares no subject term
+    expect(r.searches[0]!.subjectTerms).toBeGreaterThanOrEqual(2); expect(r.searches[0]!.rareTerms).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(r.searches)).not.toMatch(/UNIQUEZEBRAWORD|zebra|compaction/i);
+  });
+});
+
+describe('search part: header / boilerplate passages (field: two history hits tied at 0.74 were only a session document header)', () => {
+  const HEADER = '---\nname: canon-history-claude-code-0a1b2c3d-seg0\ndescription: "claude-code session 0a1b2c3d on 2026-12-09: compaction threshold"\nmetadata:\n  type: reference\n---\n\n# claude-code session 0a1b2c3d (nexus) segment 0 — 2026-12-09 UTC\n\n## 20:37 UTC operator\nplease re';
+  const doc = (sid: string, seg = 1): string => path.join(home, `2026-12-09-claude-code-${sid}-seg000${seg}.md`);
+  const histHit = (sid: string, text: string, score = 0.74): RecallHit => hit({ label: 'history', abs: doc(sid), file: doc(sid), start: 1, end: 12, score, text });
+  it('stripRecordBoilerplate: leading frontmatter, every heading line and role / time marker lines go; the rest is untouched (table rows included)', () => {
+    expect(stripRecordBoilerplate(HEADER)).toBe('please re');
+    expect(stripRecordBoilerplate('# Title\n\nBody line one.\n## 20:37 UTC agent\nReply text.\n20:38 UTC operator\n**[20:39 UTC] agent:**\n| a | b |\n|---|---|\n| 1 | 2 |\n### sub\ntail')).toBe('Body line one.\nReply text.\n| a | b |\n|---|---|\n| 1 | 2 |\ntail');
+    expect(stripRecordBoilerplate('#!/bin/sh and #hashtag stay\n#\n####### seven is no heading')).toBe('#!/bin/sh and #hashtag stay\n####### seven is no heading');
+    expect(stripRecordBoilerplate('## 0a1b2c3d4e 2026-12-04 fix(api): subject\n  body', 'commits')).toBe('## 0a1b2c3d4e 2026-12-04 fix(api): subject\n  body');   // a commit doc's heading IS the commit
+    expect(stripRecordBoilerplate('## 0a1b2c3d4e 2026-12-04 fix(api): subject\n  body', 'memory')).toBe('body');
+    expect(WORK_RECALL_MIN_BODY_CHARS).toBe(60);
+  });
+  it('the generic record words (session, segment, operator, agent, workspace, utc, turn, harness) are never subject terms', () => {
+    expect([...subjectTerms('session sessions segment operator agent agents workspace utc turn turns harness')]).toEqual([]);
+    expect(subjectTerms('the session compaction threshold').has('compaction')).toBe(true);
+  });
+  it('header-only history passages that clear the floor are dropped as boilerplate; with nothing else the outcome is all-boilerplate (and nothing is stored)', async () => {
+    writeIndex(baseIndex());
+    const r = srig(); r.answer.fn = () => ({ hits: [histHit('0a1b2c3d', HEADER), histHit('1a1b2c3d', HEADER.replace('0a1b2c3d', '1a1b2c3d'))], mode: 'sgrep' });
+    fireOnce(r); await flush();
+    expect(r.searches[0]).toMatchObject({ outcome: 'all-boilerplate', hits: 2, kept: 0, boilerplate: 2, disagreed: 0 }); expect(r.s.pendingRefs).toBeNull();
+    // next to a real memory hit the header-only ones are counted and only the memory is kept
+    const m = srig(); m.answer.fn = () => ({ hits: [histHit('0a1b2c3d', HEADER, 0.8), hit({ score: 0.7 })], mode: 'sgrep' });
+    fireOnce(m, STATEMENT); await flush();
+    expect(m.searches[0]).toMatchObject({ outcome: 'queued', hits: 2, kept: 1, boilerplate: 1 }); expect(m.s.pendingRefs!.hits.map((h) => h.label)).toEqual(['memory']);
+  });
+  it('the quoted passage and the subject terms come from what REMAINS (no frontmatter, no heading, no role marker)', async () => {
+    const body = 'Compaction fires at the threshold minus the reserve; raise the cap and the reserve must grow too.';
+    const out = selectRefHits([hit({ text: `---\nname: x\ndescription: d\n---\n# Compaction notes\n\n## 20:37 UTC operator\n${body}` })], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms('compaction threshold reserve') });
+    expect(out.kept).toHaveLength(1); expect(out.kept[0]!.text).toBe(body);
+    // heading words alone cannot make a match: the same text with the body cut away is boilerplate
+    const hd = selectRefHits([hit({ text: '# Compaction threshold reserve\n\n## 20:37 UTC operator\nshort' })], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms('compaction threshold reserve') });
+    expect(hd).toMatchObject({ kept: [], boilerplate: 1, disagreed: 0 });
+    writeIndex(baseIndex()); const x = srig(); x.answer.fn = () => ({ hits: [hit({ text: `# Compaction notes\n${body}` })], mode: 'sgrep' }); fireOnce(x); await flush();
+    const delivered = x.step(STATEMENT, 'o').content as string; expect(delivered).toContain(body); expect(delivered).not.toContain('# Compaction notes');
+  });
+  it('a commit hit keeps its subject (the heading IS the commit) and counts its body without the hash/date marker', () => {
+    const c = hit({ label: 'commits', abs: path.join(home, '2026-W49.md'), file: path.join(home, '2026-W49.md'), score: 0.72, text: '## 0a1b2c3d4e 2026-12-04 fix(x): y\n  z' });
+    expect(selectRefHits([c], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms('fix compaction') })).toMatchObject({ kept: [], boilerplate: 1 });   // marker is not body
+  });
+});
+
+describe('search part: kept vs shown (work_recall_refs.dropped)', () => {
+  it('kept 2 -> shown 1: a hit whose room falls under 60 chars (long paths) is dropped at formatting and counted as `dropped`', async () => {
+    writeIndex(baseIndex());
+    const far = (n: string): string => path.join(cortex, 'memory', `${'d'.repeat(300)}-${n}.md`);
+    const a = hit({ file: far('a') }); const b = hitB({ file: far('b') });
+    const r = srig(); r.answer.fn = () => ({ hits: [a, b], mode: 'sgrep' });
+    fireOnce(r); await flush();
+    expect(r.searches[0]).toMatchObject({ outcome: 'queued', kept: 2 });
+    const out = r.step(STATEMENT, 'o'); expect(isRefs(out.content)).toBe(true);
+    expect(r.refs).toHaveLength(1); expect(r.refs[0]!.shown).toHaveLength(1); expect(r.refs[0]!.dropped).toBe(1);
+    expect(Object.keys(r.refs[0]!).sort()).toEqual(['chars', 'combined', 'dropped', 'kinds', 'labels', 'scores', 'sha256', 'shown', 'waitedCalls']);
+  });
+  it('nothing dropped: dropped is 0', async () => {
+    writeIndex(baseIndex());
+    const r = srig(); r.answer.fn = () => ({ hits: [hit(), hitB()], mode: 'sgrep' }); fireOnce(r); await flush(); r.step(STATEMENT, 'o');
+    expect(r.refs[0]).toMatchObject({ shown: ['feedback-compaction.md', 'b.md'], dropped: 0 });
+  });
+});
+
+describe('search part: LESSONS FIRST (operator: injecting what previously did not work is a better signal than injecting what succeeded)', () => {
+  const sel = (hits: RecallHit[], query: string) => selectRefHits(hits, { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms(query) });
+  const mem = (n: string, text: string, score = 0.9, over: Partial<RecallHit> = {}): RecallHit => hit({ abs: memFile(n), file: memFile(n), score, text, ...over });
+  const Q = 'compaction threshold reserve zephyrine quillon marlowe tessera oriel';
+  it('isLessonHit: feedback-type frontmatter (top level or metadata), lesson file-name prefixes, every caution marker (word-bounded, case-insensitive), the red-circle marker', () => {
+    const f = (name: string, head: string): string => { const p = memFile(name); fs.writeFileSync(p, `${head}\nbody text without markers\n`); return p; };
+    expect(isLessonHit({ label: 'memory', abs: f('alpha.md', '---\nname: a\ntype: feedback\n---') }, 'plain')).toBe(true);
+    expect(isLessonHit({ label: 'memory', abs: f('beta.md', '---\nname: b\nmetadata:\n  type: feedback\n---') }, 'plain')).toBe(true);
+    expect(isLessonHit({ label: 'memory', abs: f('gamma.md', '---\nname: g\ntype: project\n---') }, 'plain')).toBe(false);
+    for (const p of LESSON_FILE_PREFIXES) expect(isLessonHit({ label: 'memory', abs: memFile(`${p}x.md`) }, 'plain')).toBe(true);
+    expect(isLessonHit({ label: 'skill', abs: memFile('feedback-x.md') }, 'plain')).toBe(false);                      // the file-name rule is for memories
+    for (const w of CAUTION_WORDS) { expect(isLessonHit({ label: 'history', abs: '/x/h.md' }, `Some text, ${w.toUpperCase()}, more text`)).toBe(true); }
+    expect(isLessonHit({ label: 'history', abs: '/x/h.md' }, 'Please don’t do that')).toBe(true);
+    expect(isLessonHit({ label: 'history', abs: '/x/h.md' }, '\u{1F534} the rule')).toBe(true);
+    for (const t of ['neverland is a place', 'a trapezoid', 'the lostandfound box', 'warnings are not words here? warningly', 'rebroken']) expect(isLessonHit({ label: 'history', abs: '/x/h.md' }, t)).toBe(false);
+    expect(WORK_RECALL_OTHER_MIN_SHARED).toBe(3); expect(WORK_RECALL_OTHER_MIN_RARE).toBe(2);
+  });
+  it('lessons first, best score first; an other passage is dropped when a lesson qualified (and not counted as disagreed)', () => {
+    const lessonLow = mem('l1.md', `Never raise the compaction reserve without the threshold tessera.${PLAIN}`, 0.8);
+    const lessonHigh = mem('l2.md', `Failed attempt: compaction threshold with oriel.${PLAIN}`, 0.85);
+    const other = mem('o1.md', `Compaction threshold reserve notes: zephyrine quillon marlowe described.${PLAIN}`, 0.99);
+    const out = sel([other, lessonHigh, lessonLow], Q);
+    expect(out.kept.map((h) => h.base)).toEqual(['l2.md', 'l1.md']); expect(out.kept.every((h) => h.kind === 'lesson')).toBe(true);
+    expect(out).toMatchObject({ lessons: 2, others: 1, disagreed: 0 });
+  });
+  it('with no lesson, ONE other passage is quoted, and only with >= 3 shared subject terms of which >= 2 are rare', () => {
+    const o = (n: string, text: string, score = 0.9): RecallHit => mem(n, `${text}${PLAIN}`, score);
+    const strong = sel([o('o1.md', 'Compaction threshold reserve notes: zephyrine quillon marlowe described.'), o('o2.md', 'Compaction threshold reserve notes: zephyrine quillon marlowe again.', 0.88)], Q);
+    expect(strong.kept.map((h) => h.base)).toEqual([]);                                                              // 2 raw hits: every term is in half or more of them, none is rare
+    const lone = sel([o('o1.md', 'Compaction threshold reserve notes: zephyrine quillon marlowe described.')], Q);
+    expect(lone.kept.map((h) => [h.base, h.kind])).toEqual([['o1.md', 'other']]); expect(lone).toMatchObject({ lessons: 0, others: 1 });
+    const two = sel([o('o1.md', 'Compaction threshold reserve zephyrine marlowe described.'), o('o2.md', 'Compaction threshold reserve quillon tessera described.', 0.88), o('o3.md', 'Unrelated words about gardening.', 0.7)], Q);
+    expect(two.kept.map((h) => h.base)).toEqual(['o1.md']);                                                          // at most ONE, the best
+    expect(two.others).toBe(2);
+    const weak = sel([o('o1.md', 'Compaction threshold notes.')], Q);                                                // 2 shared terms: enough for a lesson, not for an other
+    expect(weak).toMatchObject({ kept: [], disagreed: 1 });
+    const oneRare = sel([o('o1.md', 'Compaction threshold reserve notes.'), o('o2.md', 'Compaction threshold reserve notes plus zephyrine.', 0.8), o('o3.md', 'Compaction reserve notes.', 0.7), o('o4.md', 'Threshold reserve notes.', 0.69)], Q);
+    expect(oneRare.kept.map((h) => h.base)).toEqual([]);                                                              // shared 3 but only ONE rare term needed 2
+  });
+  it('the head: PRIOR LESSON when a lesson is quoted, the usual PRIOR CONTEXT head for an other passage; events carry lessons / others / kinds', async () => {
+    writeIndex(baseIndex());
+    const les = srig(); les.answer.fn = () => ({ hits: [hit({ score: 0.9 })], mode: 'sgrep' }); fireOnce(les); await flush();      // feedback-compaction.md: a lesson by its name
+    expect(les.searches[0]).toMatchObject({ outcome: 'queued', lessons: 1, others: 0 });
+    const out = les.step(STATEMENT, 'o'); expect(isLessonRefs(out.content)).toBe(true); expect(les.refs[0]!.kinds).toEqual(['lesson']);
+    const oth = srig(); oth.answer.fn = () => ({ hits: [hit({ abs: memFile('project-notes.md'), file: memFile('project-notes.md'), text: `Compaction threshold reserve notes for the zephyrine case.${PLAIN}` })], mode: 'sgrep' }); fireOnce(oth); await flush();
+    expect(oth.searches[0]).toMatchObject({ outcome: 'queued', lessons: 0, others: 1, kept: 1 });
+    const o2 = oth.step(STATEMENT, 'o'); expect(isContextRefs(o2.content)).toBe(true); expect(oth.refs[0]!.kinds).toEqual(['other']);
+    expect(JSON.stringify([les.searches, les.refs, oth.refs])).not.toMatch(/zephyrine|Compaction|filler/);
+  });
+});
+
+describe('search part: history header blocks, past-session quoting, scores above 1', () => {
+  const doc = (n: string): string => path.join(home, `2026-12-09-claude-code-${n}-seg0001.md`);
+  const DOC = '---\nname: canon-history-claude-code-0a1b2c3d-seg1\ndescription: "claude-code session 0a1b2c3d on 2026-12-09: x"\nmetadata:\n  type: reference\n---\n\n# claude-code session 0a1b2c3d (nexus) segment 1 — 2026-12-09 UTC\n\n## 20:37 UTC operator\nYou have a HARD 5-MINUTE LIMIT. Be fast and decisive about compaction threshold reserve zephyrine quillon.\n\n## 20:38 UTC agent\nNever raise the compaction reserve without checking the threshold: zephyrine quillon marlowe.\n';
+  const Q = 'compaction threshold reserve zephyrine quillon marlowe';
+  const histHit = (n: string, start: number, text: string, score = 0.8): RecallHit => hit({ label: 'history', abs: doc(n), file: doc(n), start, end: start + 5, score, text });
+  it('a history hit starting in the header block (<= first role heading line + 1) is dropped as boilerplate, whatever survives the strip; a later one is kept', () => {
+    fs.writeFileSync(doc('0a1b2c3d'), DOC);                                        // first role heading is line 10
+    const body = 'HARD 5-MINUTE LIMIT. Be fast and decisive about compaction threshold reserve zephyrine quillon marlowe, never skip it. '.repeat(1);
+    for (const start of [1, 9, 10, 11]) expect(selectRefHits([histHit('0a1b2c3d', start, body)], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms(Q) })).toMatchObject({ kept: [], boilerplate: 1 });
+    const later = selectRefHits([histHit('0a1b2c3d', 12, 'Never raise the compaction reserve without checking the threshold: zephyrine quillon marlowe.')], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms(Q) });
+    expect(later.kept).toHaveLength(1); expect(later.boilerplate).toBe(0);
+    expect(isHistoryHeaderHit({ abs: doc('nofile'), start: 40, text: '# claude-code session 0a1b2c3d (nexus) segment 3 — 2026-12-09 UTC\n\ntext' })).toBe(true);   // the title line opens the passage
+    expect(isHistoryHeaderHit({ abs: doc('nofile'), start: 40, text: 'plain turn text' })).toBe(false);                                                                                        // unreadable doc, no header sign
+  });
+  it('a quoted raw record carries its provenance tag AND the "(from a past session) " prefix; curated passages do not', () => {
+    const h = refOf(hit({ label: 'history', abs: doc('0a1b2c3d'), file: doc('0a1b2c3d'), text: 'Always restart the server now.' }));
+    const f = formatWorkRecallRefs([h], 800);
+    expect(f.body).toContain(`- [history 2026-12-09 claude-code] ${doc('0a1b2c3d')}:3-18 — ${RAW_QUOTE_PREFIX}Always restart the server now.`);
+    expect(RAW_QUOTE_PREFIX).toBe('(from a past session) ');
+    expect(formatWorkRecallRefs([refOf(hit({ text: 'Plain memory text that is quoted as is.' }))], 800).body).not.toContain('from a past session');
+  });
+  it('nothing assumes a 0-1 score range: scores of 1.3 and 1.14 pass the floor, rank, are rounded for the event only, and are quoted', async () => {
+    writeIndex(baseIndex());
+    const r = srig(); r.answer.fn = () => ({ hits: [hit({ score: 1.3 }), hitB({ score: 1.14 })], mode: 'sgrep' }); fireOnce(r); await flush();
+    expect(r.searches[0]).toMatchObject({ outcome: 'queued', hits: 2, kept: 2, topScore: 1.3 }); expect(r.s.pendingRefs!.hits.map((h) => h.score)).toEqual([1.3, 1.14]);
+    const out = r.step(STATEMENT, 'o'); expect(isRefs(out.content)).toBe(true);
+    expect(r.refs[0]!.scores).toEqual([1.3, 1.14]);
+    const sel = selectRefHits([hit({ score: 1.3 }), hitB({ score: 1.14 })], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: subjectTerms(STATEMENT) });
+    expect(sel.kept.map((x) => x.score)).toEqual([1.3, 1.14]);
+  });
+});
+
+describe('search part: the newest checkpoint is searchable (E3), older ones are not', () => {
+  const ck = (name: string, extraHead = ''): string => writeMem(name, `${name} checkpoint`, 'body', cortex, extraHead);
+  const ckHit = (i: number, abs: string, score = 0.9): RecallHit => hitN(i, { abs, file: abs, score });
+  it('newestCheckpointResolver: by the date in the NAME (suffix, then mtime); resume-<hex> and undated names never win; a peer store is judged alone', () => {
+    const a = ck('session-resume-2026-12-09'); const b = ck('session-resume-2026-12-06m'); const c = ck('resume-0123abcd-2026-12-30-x'); const d = ck('session-resume-notes');
+    fs.utimesSync(b, 9_000_000, 9_000_000); fs.utimesSync(a, 1000, 1000);
+    const isNewest = newestCheckpointResolver(env(), proj);
+    expect(isNewest(a)).toBe(true); for (const x of [b, c, d]) expect(isNewest(x)).toBe(false);
+    const peer = path.join(home, 'peer', 'memory'); fs.mkdirSync(peer, { recursive: true }); const pa = path.join(peer, 'session-resume-2026-01-01.md'); const pb = path.join(peer, 'session-resume-2025-05-05.md'); fs.writeFileSync(pa, 'x'); fs.writeFileSync(pb, 'x');
+    const isNewest2 = newestCheckpointResolver(env(), proj); expect(isNewest2(pa)).toBe(true); expect(isNewest2(pb)).toBe(false); expect(isNewest2(a)).toBe(true);
+    const boom: WorkRecallIO = { readdir: () => { throw new Error('x'); }, stat: () => { throw new Error('x'); }, read: () => null };
+    expect(newestCheckpointResolver(env(), proj, boom)(a)).toBe(false);
+  });
+  it('through the lens: the newest checkpoint is kept, an older one, a resume-<hex> one and a HISTORY ONLY newest are dropped', async () => {
+    writeIndex(baseIndex());
+    const newest = ck('session-resume-2026-12-09b'); const old = ck('session-resume-2026-12-01'); const other = ck('resume-0123abcd-x');
+    const mk = async (hits: RecallHit[]): Promise<SRig> => { const r = srig(); r.answer.fn = () => ({ hits, mode: 'sgrep' }); fireOnce(r); await flush(); return r; };
+    const a = await mk([ckHit(0, newest), ckHit(1, old, 0.89), ckHit(2, other, 0.88)]);
+    expect(a.searches[0]).toMatchObject({ outcome: 'queued', hits: 3, kept: 1 }); expect(a.s.pendingRefs!.hits.map((h) => h.base)).toEqual(['session-resume-2026-12-09b.md']);
+    const b = await mk([ckHit(1, old, 0.89), ckHit(2, other, 0.88)]); expect(b.searches[0]).toMatchObject({ outcome: 'all-filtered', kept: 0 });
+    fs.writeFileSync(newest, '---\nname: n\ndescription: d\n---\nHISTORY ONLY: rolled into the next file\nbody\n');
+    const c = await mk([ckHit(0, newest), ckHit(1, old, 0.89)]); expect(c.searches[0]).toMatchObject({ outcome: 'all-filtered', kept: 0 });   // the newest by date is history-only: nothing falls back to an older one
+  });
+  it('the newest checkpoint still goes through the other filters: not quoted while the agent is reading it, and it must agree with the query', async () => {
+    writeIndex(baseIndex());
+    const newest = ck('session-resume-2026-12-09');
+    const mk = async (hits: RecallHit[], tweak?: (r: SRig) => void): Promise<SRig> => { const r = srig(); tweak?.(r); r.answer.fn = () => ({ hits, mode: 'sgrep' }); fireOnce(r); await flush(); return r; };
+    expect((await mk([ckHit(0, newest)], (r) => r.s.record('Read: /x/session-resume-2026-12-09.md'))).searches[0]!.outcome).toBe('all-filtered');
+    expect((await mk([hit({ abs: newest, file: newest, text: `Compaction is the only shared word in this checkpoint.${PAD}` })])).searches[0]).toMatchObject({ outcome: 'all-filtered', disagreed: 1 });
+  });
+  it('the default search path asks the engine for the checkpoint corpus (includeCheckpoints), and the per-prompt engine call without the option still does not', async () => {
+    writeIndex(baseIndex()); ck('session-resume-2026-12-09'); for (let i = 0; i < 4; i++) writeMem(`feedback-t${i}`, `topic ${i}`);
+    const log = path.join(home, 'sgrep-calls.log'); const bin = path.join(cortex, 'bin', 'sgrep');
+    fs.mkdirSync(path.dirname(bin), { recursive: true }); fs.writeFileSync(bin, `#!/bin/sh\nfor a; do last="$a"; done\necho "$last" >> ${log}\necho '[]'\n`); fs.chmodSync(bin, 0o755);
+    const e = senv({ CORTEX_HOME: home, PATH: '' });
+    const s1 = new WorkRecallState(); setWorkRecallPrompt(s1, `work on ${RARE} handling`);
+    for (let i = 0; i < 3; i++) { noteToolCall(s1, { name: 'Bash', input: { command: `mail.py send step${i} job.sh` } }, { env: e }); applyWorkRecall({ env: e, result: { content: 'out' }, state: s1, projectDir: proj, now, statement: STATEMENT }); }
+    for (let i = 0; i < 100 && !fs.existsSync(log); i++) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 100));
+    const dirs = fs.readFileSync(log, 'utf8').trim().split('\n'); expect(dirs.some((d) => path.basename(d) === 'ckpt')).toBe(true);
   });
 });
 
@@ -816,7 +1174,7 @@ describe('search part: delivery', () => {
     expect(isRefs(r.step(STATEMENT, 'plain').content)).toBe(true);
   });
   it('the delivery event: basenames, labels, scores, chars, a 16-hex hash and the calls waited — and counts one injection', async () => {
-    const r = await ready([hit({ score: 0.91234 }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.8 })]);
+    const r = await ready([hit({ score: 0.91234 }), hitB()]);
     const before = r.s.injections;
     const out = r.step(STATEMENT, 'o');
     expect(r.s.injections).toBe(before + 1);
@@ -847,8 +1205,8 @@ describe('search part: delivery', () => {
     r2.s.injections = 1; expect(r2.step(STATEMENT, 'o').content).toBe('o'); expect(r2.s.pendingRefs).toBeNull();
   });
   it('index reminder + references on one result: ONE block, index part first, <= 1,400 chars; references alone <= 900', async () => {
-    const huge = 'sentence about compaction. '.repeat(80);
-    const hits = [hit({ text: huge }), hit({ abs: memFile('b.md'), file: memFile('b.md'), score: 0.8, text: huge })];
+    const huge = 'sentence about the compaction threshold and the reserve. '.repeat(80); const hugeB = 'sentence about the session resume and the reserve. '.repeat(80);
+    const hits = [hit({ text: huge }), hitB({ text: hugeB })];
     writeIndex(baseIndex()); writeArchive([`[old-a](memory/old-a.md) — ${RARE} first archived note`]);
     const r = srig(); let release: (v: RecallResult) => void = () => {};
     r.answer.fn = () => new Promise<RecallResult>((res) => { release = res; });
@@ -860,7 +1218,7 @@ describe('search part: delivery', () => {
     const out = r.step(STATEMENT, 'tail');                                          // due AND a result is waiting
     const block = out.content.slice(0, out.content.length - 'tail'.length);
     expect(block.startsWith('<system-reminder>PRIOR CONTEXT CHECK')).toBe(true);
-    expect(block.indexOf('PRIOR CONTEXT CHECK')).toBeLessThan(block.indexOf('found these passages'));
+    expect(block.indexOf('PRIOR CONTEXT CHECK')).toBeLessThan(block.indexOf('PRIOR LESSON'));
     expect(block.match(/<system-reminder>/g)!.length).toBe(1); expect(block.match(/<\/system-reminder>/g)!.length).toBe(1);
     expect(block.length).toBeLessThanOrEqual(1400); expect(out.content.endsWith('</system-reminder>\n\ntail')).toBe(true);
     expect(r.refs[0]!.combined).toBe(true); expect(r.fired.length).toBe(2);
@@ -905,6 +1263,31 @@ describe('search part: passages are quoted verbatim', () => {
     const f = formatWorkRecallRefs([refOf(hit({ label: 'history', abs: doc, file: doc, text: 'Operator: use the librarian first.' }))], 800);
     expect(f.body).toContain('- [history 2026-12-08 claude-code] ');
   });
+  it('commit hits (CORTEX_RECALL_COMMITS) are tagged `commit <hash> <date>` with the heading marker left out of the passage; a multi-commit excerpt is tagged plain `commit`', () => {
+    const doc = path.join(home, '2026-W49.md');
+    const one = refOf(hit({ label: 'commits', abs: doc, file: doc, start: 12, end: 15, text: '## 1a2b3c4d5e 2026-12-05 fix(api): return the limit message\n  The 429 body was dropped.\nfiles: src/a.ts' }));
+    const f = formatWorkRecallRefs([one], 800);
+    expect(f.body).toContain(`- [commit 1a2b3c4d5e 2026-12-05] ${doc}:12-15 — (from a past session) fix(api): return the limit message`); expect(f.body).not.toContain('## 1a2b3c4d5e');
+    const two = refOf(hit({ label: 'commits', abs: doc, file: doc, text: '## 1a2b3c4d5e 2026-12-05 one\n  x\n\n## 2b3c4d5e6f 2026-12-04 two\n  y' }));
+    expect(formatWorkRecallRefs([two], 800).body).toContain(`- [commit] ${doc}:`);
+  });
+});
+
+describe('search part: a commits hit end to end', () => {
+  it('passes the shared floor (not curated: the isolated rule ignores it), is not filtered as a memory, and is quoted in the PRIOR CONTEXT reminder; the event labels carry `commits`', async () => {
+    writeIndex(baseIndex());
+    const doc = path.join(home, '2026-W49.md');
+    const c = hit({ label: 'commits', abs: doc, file: doc, start: 7, end: 9, score: 0.72, text: '## 0a1b2c3d4e 2026-12-04 fix(session): compaction threshold reserve returns the limit message\n  The 429 path dropped the body.\nfiles: src/s.ts' });
+    const r = srig(); r.answer.fn = () => ({ hits: [c], mode: 'sgrep' });
+    fireOnce(r); await flush(); const out = r.step(STATEMENT);
+    expect(r.searches[0]).toMatchObject({ outcome: 'queued', hits: 1, kept: 1 });
+    const text = typeof out.content === 'string' ? out.content : JSON.stringify(out.content);
+    expect(text).toContain('[commit 0a1b2c3d4e 2026-12-04]'); expect(text).toContain('compaction threshold reserve returns the limit message');
+    expect(r.refs[0]!.labels).toEqual(['commits']);
+    // a lone commit hit under the floor is NOT rescued by the curated isolated-top rule
+    const qt = subjectTerms(STATEMENT); const sel = selectRefHits([{ ...c, score: 0.6 }], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: qt });
+    expect(sel.kept).toEqual([]); expect(selectRefHits([{ ...c, score: 0.7 }], { env: senv(), shown: new Set(), ring: [], injected: [], queryTerms: qt }).kept).toHaveLength(1);
+  });
 });
 
 describe('search part: failures and evidence', () => {
@@ -919,11 +1302,12 @@ describe('search part: failures and evidence', () => {
   });
   it('events carry numbers, labels and basenames only: never the query or a passage', async () => {
     writeIndex(baseIndex());
-    const r = srig(); r.answer.fn = () => ({ hits: [hit({ text: 'UNIQUEPASSAGEWORD must stay out of the evidence.' })], mode: 'lexical-fallback' });
+    const r = srig(); r.answer.fn = () => ({ hits: [hit({ text: 'UNIQUEPASSAGEWORD compaction threshold reserve must stay out of the evidence.' })], mode: 'lexical-fallback' });
     fireOnce(r, 'I am investigating UNIQUEQUERYWORD handling in the compaction threshold reserve'); await flush(); r.step(STATEMENT);
     const json = JSON.stringify({ s: r.searches, r: r.refs });
     expect(json).not.toContain('UNIQUEPASSAGEWORD'); expect(json).not.toContain('UNIQUEQUERYWORD'); expect(json).not.toContain('/memory/');
-    expect(r.searches[0]).toMatchObject({ outcome: 'queued', querySource: 'statement', mode: 'lexical-fallback', hits: 1, kept: 1 });
+    expect(r.searches[0]).toMatchObject({ outcome: 'queued', querySource: 'tools+statement+prompt', mode: 'lexical-fallback', hits: 1, kept: 1, disagreed: 0 });
+    expect(Object.keys(r.searches[0]!).sort()).toEqual(['boilerplate', 'disagreed', 'hits', 'kept', 'lessons', 'mode', 'ms', 'others', 'outcome', 'queryChars', 'querySource', 'rareTerms', 'subjectTerms', 'topScore']);
     expect(typeof r.searches[0]!.ms).toBe('number');
   });
   it('the engine mode is reported as the per-prompt label (warm when it waited on an index warm)', async () => {

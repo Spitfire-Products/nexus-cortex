@@ -49,7 +49,7 @@ hosted: ship-cortex-sandbox.sh. Measurement: lever ledger entry with engagement 
 ## 5. Mid-loop work recall (`CORTEX_WORK_RECALL`, dark) — a deterministic prior-context reminder
 Prompt-time recall (section 3) sees only the user's words. During a long task the agent can still re-derive, re-diagnose or rebuild something
 that already has history. This lever reminds it, mid-task, to check prior context first. NO model call anywhere. It has TWO parts that share one trigger:
-the index reminder (no search process, no network) and, from 4.141.28, a reference search on the agent's own statement (below, "Part 2").
+the index reminder (no search process, no network) and, from 4.141.28, a reference search keyed on the work, its tool calls first (below, "Part 2").
 - Lever: `CORTEX_WORK_RECALL === 'true'` AND `CORTEX_RECALL === 'true'`. In no profile bundle. Off = every function returns the SAME object it
   was given, reads no file, starts nothing (request bodies byte-identical). Tunables: `_EVERY` (6, min 2), `_MIN_INTERVAL_S` (90), `_SESSION_MAX` (12).
 - Trigger (`recall/workRecall.ts`, evaluated synchronously on each tool call): `noteToolCall` records a short snippet of the call in a ring of 12;
@@ -107,33 +107,96 @@ the index reminder (no search process, no network) and, from 4.141.28, a referen
   printed twice. Operator decision (verbatim): "If the MEMORY.md is loaded into context, then searching it is moot. But the unloaded archive index is
   a far better target". 4.141.28 implements it: candidates = archive index lines + unindexed memories minus the loaded set and the per-prompt
   injections, the DF cap, link-free quoting. Unmeasured; the trial continues.
-### Part 2 — reference search on the agent's own statement (4.141.28, `CORTEX_WORK_RECALL_SEARCH`, default true while the lever is on)
+### Part 2 — reference search on the work: tool calls first, statement and prompt only when they name the subject (4.141.28; reworked 4.141.29; `CORTEX_WORK_RECALL_SEARCH`, default true while the lever is on)
 Why: the field trial showed the index reminder has nothing to quote on a small store (the hot index holds everything live, the archive holds only
 retired checkpoints; 8 of 8 quoted entries were already in context). The operator's ORIGINAL idea (2026-12-09, verbatim): "when I first suggested the
 mid loop work recall I was just envisioning something that would return sgrep references based on the interleaved statements you used to make or your
 tool calls." Part 2 is exactly that, with NO helper model and NO judge (the first version used both and was removed; it must not come back).
-- Query. The orchestrator hands the lens the VISIBLE text of the assistant step that issued the current tool call (`captureWorkRecallStatement` in
-  `CortexOrchestrator.ts`, called right after `armTurnFormatReject` in the streaming and the non-streaming tool loop: the concatenated `type:'text'`
-  blocks of `currentAssistantCanonicalMessage`; thinking / redacted-thinking blocks are never read; `<system-reminder>`-style machine wrappers are
-  stripped, whitespace collapsed). `workRecallStepText` returns null (and the orchestrator stores nothing) when the lever or part 2 is off or
-  `CORTEX_AGENT_DEPTH` > 0. The state keeps the latest NON-EMPTY statement (the last 600 chars; cleared by a new task). The query is that statement
-  when it has >= 40 chars and >= 4 task terms (`taskTerms`), source `statement`; otherwise the task prompt's first 200 chars + the last 6 activity-ring
-  snippets, source `fallback`. The query is <= 500 chars (a longer statement contributes its LAST 500; a fallback keeps the most recent snippets). A FALLBACK query with fewer than 4
-  task terms (a content-free task prompt such as "ok go ahead" plus `ls` / `git status` snippets) starts no search: the real-data check showed such a
-  query still scoring 0.72 / 0.68 against unrelated memories, above the per-prompt floor.
+- Why it was reworked (4.141.29; field evidence from 4 searches by 2 agents on 4.141.28, plus 2 more searches, all unmeasured as to lift):
+  **E1** a tool-first agent writes no visible text (6 of 6 steps had 0 text chars), so every query was the FALLBACK, and on scheduler-started turns that
+  began with the scheduled `[mail poll] ...` prompt, so a mail-poll memory came back first (1.32, irrelevant); its one useful hit (backticks inside
+  shell-quoted mail bodies, while composing mail bodies with backticks through the shell) matched the TOOL-CALL content, not prose. **E2** a 106-char
+  concession paragraph ("your explanation is better than mine ...") describes the agent's stance, not the subject; it cleared the floor (0.75, 0.74) with
+  two history passages whose only similarity was rhetorical. **E3** a fair task statement (76 chars) scored 0.59 < 0.65 and returned nothing while the
+  material that recorded that work sat in the agent's CURRENT checkpoint, which the engine and the lens both excluded. Later: a history passage that shared
+  the genuine terms "macbook", "memory", "work" with the query was useless (those words occur all over the store); all 6 quoted passages on one machine came
+  from another agent's session history; two history hits tied at 0.74 were only a document HEADER; and one search had `kept: 2` but one quoted passage.
+- Query = THE WORK (`buildSearchQuery`, <= 500 chars), from three sources in this order: (a) TOOL CALLS: the last 6 activity-ring snippets (each already
+  holds the call's description / command / file path / pattern / query; the most recent win the room, <= 260 chars), included whenever the ring holds >= 2
+  snippets; (b) the agent's VISIBLE statement of the step (`captureWorkRecallStatement` in `CortexOrchestrator.ts`, text blocks only, thinking /
+  redacted-thinking never read, machine wrappers stripped; the state keeps the latest non-empty one, its last 600 chars; <= 120 chars of it, from the end,
+  go into the query), included only when it has >= 20 chars AND names >= 2 SUBJECT terms (a stance names none and is dropped; the brief's "not in (a)'s
+  term set, or also in (a)" covers every term, so it reduces to "names >= 2 subject terms"); (c) the TASK PROMPT's first 200 chars (what room is left),
+  included only when it is a real typed request: the SAME detector as the per-prompt recall (`shouldRecallPrompt`) says a scheduled / poll / machine
+  prompt is not one and then contributes nothing. `querySource` = the sources used joined with `+` (`tools`, `tools+statement`, `tools+prompt`,
+  `tools+statement+prompt`, `statement+prompt`, `statement`, `prompt`). No search and no event when nothing qualifies (ring < 2 snippets, no qualifying
+  statement, no typed prompt) or the query holds fewer than `WORK_RECALL_MIN_QUERY_TERMS` = 4 subject terms (the old thin-fallback guard: a 34-char
+  `job.sh ls` / `mail.py read` query still scored 0.82 / 0.78 against unrelated memory).
+- SUBJECT TERMS (`subjectTerms`): the stemmed tokens (`tokenizeIdentifier` + `stemTerm`) that are >= 4 chars, not numeric, not in NOISE (grammar, tool and
+  shell words) and not in the generic RECORD words (session, segment, operator, agent, workspace, utc, turn, harness) or the STANCE / PROCESS list
+  (agree, concede, fair, right, wrong, better, worse, explanation, hypothesis, point, reply, answer, question, thanks, sorry, understood, noted, think,
+  believe, seems, look, going, doing, done, next, first, then, now, will, want, need, start, continue, finish, step, work, thing, something, anything and
+  their inflections, plus the pronouns mine / yours / ours and take / taking / challenge from the E2 paragraph), checked on the token and on its stem;
+  interpreter / encoding names (`python3`, `utf8`, `sha256`) are excluded. PLUS every IDENTIFIER-SHAPED token of the ORIGINAL text, whole and
+  lowercased: a token (split on whitespace, quotes, brackets and shell punctuation; leading `-` / `~` and trailing punctuation trimmed; a path
+  contributes its last segment) that contains `_`, an interior `.` or `-`, camelCase, a leading dot, a digit next to a letter, or is a dotted number: file
+  names (`workRecall.ts`), lever names (`CORTEX_OUTPUT_CAP_TOKENS`), commands (`job.sh`), dotfiles (`.env`), versions (`4.141.28`) always count, whatever
+  their parts look like. One text, one set, the same function for the query, the passages and the statement test.
 - Trigger. The same throttle as the index reminder (`workRecallDue`: every N calls, interval, session cap). At a due fire the lens (a) emits the
   index reminder exactly as before (the first fire of a task still always emits the head), and (b) starts ONE background search when none is in
   flight (a due fire that emitted no index reminder starts one too). Fire-and-forget: the tool result that started it is returned at once, errors are
   swallowed, no timer is started by the lens, and a search still unresolved after 5 minutes stops blocking a new one.
-- Search. `recallQueryDetailed(query, { env, projectDir })` — the per-prompt engine unchanged (corpora, shards, time budget, lexical fallback,
-  scoring, the history corpus). The injection rule is the SAME function the per-prompt session uses (`passInjectionFloor` in `promptRecall.ts`,
+- Search. `recallQueryDetailed(query, { env, projectDir, includeCheckpoints: true })` — the per-prompt engine (corpora, shards, time budget, lexical
+  fallback, scoring, the history corpus). `includeCheckpoints` (4.141.29) is an explicit option of the engine: the staged checkpoint corpus (`ckpt` shard)
+  is searched and `session-resume-*` hits are let through without the query containing the word "resume" (nothing fakes the word). The per-prompt recall
+  never sets it: its behaviour is unchanged (tested: without the option the checkpoint directory is not searched and a `session-resume-*` hit is not
+  returned). The injection rule is the SAME function the per-prompt session uses (`passInjectionFloor` in `promptRecall.ts`,
   extracted from `RecallSession.choose`): score >= `recallMinScore(env)` or the isolated curated top hit (>= 0.65 and >= 0.4 ahead of #2).
   Filters on what passes: files the per-prompt recall injected this session (`injectedFiles`, path or basename), files this lens showed
-  (`state.shown`, shared with the index reminder), any file whose basename appears in the activity ring (being read / edited / grepped now), every
-  checkpoint-named memory (`session-resume-*`, `resume-<8 hex>-*`; the newest one is the resume entry that the hot index already links), HISTORY ONLY /
+  (`state.shown`, shared with the index reminder), any file whose basename appears in the activity ring (being read / edited / grepped now), HISTORY ONLY /
   SUPERSEDED memories, `MEMORY.md` (the hot index), and a `history` doc of the CURRENT session (history docs are named
-  `<date>-<harness>-<sid8>-seg<N>.md`, `sid8` = the first 8 chars of the session id, which the lens gets as a getter). At most 2 hits, best score
-  first, one per file.
+  `<date>-<harness>-<sid8>-seg<N>.md`, `sid8` = the first 8 chars of the session id, which the lens gets as a getter). CHECKPOINTS (E3): a checkpoint-named
+  memory is kept ONLY when it is the NEWEST by the date parsed from its file name (`checkpointStamp`: the first `YYYY-MM-DD` of `session-resume-...`,
+  then the suffix order a < b < ... < z < aa, then mtime for an identical date and suffix; `newestCheckpointResolver`: the own stores `<cortex
+  home>/.cortex/memory` and the project's are compared together, a peer store on its own, nothing is read until a checkpoint-named hit asks) AND its head
+  does not say HISTORY ONLY / SUPERSEDED; every older checkpoint, every `resume-<8 hex>-*` and every undated name stays dropped, and when the newest by
+  date is itself history-only nothing falls back to an older one. A kept checkpoint still passes every other filter and the gate below.
+  BOILERPLATE: before the gate and before quoting, the passage is stripped (`stripRecordBoilerplate`, every label) of (a) a leading YAML frontmatter
+  block, (b) every markdown heading line (`^#{1,6}( .*)?$`) and (c) role / time marker lines that are not headings (`20:37 UTC operator`,
+  `**[20:39 UTC] agent:**`; the history docs of `packages/canon/src/canonHistory.ts` write theirs as `## hh:mm UTC operator|agent` headings, which (b)
+  covers; no other variant was found there). Subject terms and the quoted passage come from what REMAINS; fewer than `WORK_RECALL_MIN_BODY_CHARS` = 60
+  chars left (an empty passage included) drops the hit, counted as `boilerplate` (a session-history doc starts with such a header: a title line with the
+  harness name, "session", "segment", the date, and a role marker, which matches almost any query through generic words). Commit-message docs are the
+  exception: their `## <hash> <date> <subject>` heading IS the commit and is kept (the marker is not counted as body).
+  AGREEMENT GATE (every label, after the floor and the filters; a lexical confirmation of the semantic match, the idea of "both rankers agree"): a hit
+  is kept only when its passage shares >= `WORK_RECALL_MIN_SHARED` = 2 DISTINCT subject terms with the QUERY (history / commits: >= 3) AND at least one
+  of the shared terms is RARE. RARE is judged against the STORE: the document frequency of a term is counted over ALL raw hits the engine returned for
+  this search (typically ~250-300 passages, boilerplate stripped), and a shared term is rare when it occurs in the hit itself and in at most
+  `WORK_RECALL_RARE_FRAC` = 10% of the raw hits (with fewer than 20 raw hits: at most half, and at least one hit, so a lone raw hit makes every term rare:
+  nothing to contrast with). Field case: a history passage shared "macbook", "memory", "work" with the query and was useless; those words occur all
+  over the store, so they cannot carry a match. Hits that fail are counted as `disagreed`. Curated hits (memory, skill, knowledge) fill the two slots
+  first, in score order; of the two quoted passages at most `WORK_RECALL_MAX_RAW` = 1 may be a raw record (history, commits), listed after the curated
+  ones (field: all 6 quoted passages on one machine were another agent's session history, 0.74-0.78, none useful; its own memory never surfaced).
+  LESSONS FIRST (operator 2026-12-09, verbatim: "you seem to be closing in on something the decisions store and prior decisions injection already does.
+  In the past we learned that injecting what perviously did not work was a better signal than injecting decisions that suceeded."): the decision-prior
+  lens (`training/DecisionPriorInjector.ts`) is keyed on the tool call and emits only when a prior FAILED; the field agrees: of 17 passages quoted on
+  4.141.28 the only useful ones were cautionary lessons, every descriptive / topical / other-session passage was noise. Every candidate is a LESSON
+  (a memory whose frontmatter `type` or `metadata.type` is `feedback`, or whose file name starts `feedback-`, `trap-`, `lesson-`, `never-`, `dont-`; or any
+  passage, boilerplate stripped, with a caution marker: never, do not, don't, must not, avoid, instead of, failed, fails, failure, broke, broken, wrong,
+  mistake, trap, gotcha, caution, warning, regression, rejected, refused, lost, corrupt, wiped, did not / does not / doesn't work, not supported, or the
+  red-circle marker; word-bounded, case-insensitive; `CAUTION_WORDS`) or OTHER. Lessons take the gate above, best score first, curated before the one
+  raw-record slot. An OTHER passage is quoted only when no lesson qualified in the search, at most one, and only with >= `WORK_RECALL_OTHER_MIN_SHARED` = 3
+  shared subject terms of which >= `WORK_RECALL_OTHER_MIN_RARE` = 2 are rare. A block with a lesson opens `PRIOR LESSON (automatic: a search keyed on your
+  recent tool calls found an earlier lesson or failure on this subject — quoted verbatim; ...)`, a block with only an other passage keeps the `PRIOR
+  CONTEXT` head. The classifier is broad (in the real-data check 39 of 161 floor-passing hits for one query were lessons): it is a start value.
+  HISTORY HEADERS: the 60-char rule was not enough (after stripping a header, a canned prompt of 74 chars survived and read like a live instruction), so
+  for `history` hits it is replaced: a hit whose start line is <= the line of its document's first `## hh:mm UTC operator|agent` heading + 1, or whose
+  passage opens with the doc's title line (`# ... session ... segment N`) or its frontmatter, is dropped as `boilerplate`; other labels keep the strip +
+  60-char rule. A quoted raw record (history, commits) keeps its `[history <date> <harness>]` / `[commit <hash> <date>]` tag AND its text is prefixed
+  `(from a past session) ` so an imperative inside it cannot read as a live instruction.
+  SCORES: the engine's scores exceed 1.0 (field 1.14, 1.32); nothing in the lens assumes 0-1 (no normalisation, no percentage; a test uses 1.3).
+  A query with ZERO rare subject terms keeps nothing (outcome `no-rare-terms`); if every hit that cleared the floor and the filters was boilerplate the
+  outcome is `all-boilerplate`.
 - Delivery. A search result is stored as `pendingRefs` only when the task did not change since it started (`generation`, bumped by a new prompt) and is
   delivered on the NEXT eligible tool result (any call; no throttle wait; a `loopToolBlock` or non-string result is skipped and the pending result
   waits), if it is <= 10 minutes old. It is prepended like the index reminder (tail-only `<system-reminder>…</system-reminder>\n\n` on the string
@@ -146,9 +209,16 @@ tool calls." Part 2 is exactly that, with NO helper model and NO judge (the firs
   chars, the room shared by the hits. When an index reminder is due on the same result both go in ONE `<system-reminder>`, index part first, <= 1,400
   chars. One delivery (or one combined block) counts ONE injection against `CORTEX_WORK_RECALL_SESSION_MAX`; delivered hits are added to `shown`.
 - Evidence (numbers, labels, basenames, a hash; never the query or a passage): `steering_injected {kind:'work_recall_search', outcome:
-  queued|no-hits|below-floor|all-filtered|superseded|error, querySource, queryChars, mode (sgrep|lexical-fallback|warm, the per-prompt label, or
-  'none' on error), hits (raw), kept, topScore, ms}` per search; `steering_injected {kind:'work_recall_refs', shown:[basenames], labels, scores, chars,
-  sha256, waitedCalls (tool calls between the search start and the delivery), combined}` per delivery.
+  queued|no-hits|below-floor|all-boilerplate|no-rare-terms|all-filtered|superseded|error, querySource (tools|statement|prompt joined with +),
+  queryChars, subjectTerms (in the query), rareTerms (how many of them are rare by the store rule), mode (sgrep|lexical-fallback|warm, the per-prompt
+  label, or 'none' on error), hits (raw), kept, disagreed (dropped by the agreement gate), boilerplate (header-only passages), lessons / others (hits that
+  passed their gate), topScore, ms}` per
+  search; `steering_injected {kind:'work_recall_refs', shown:[basenames], labels, scores, chars, sha256, waitedCalls (tool calls between the search
+  start and the delivery), combined, dropped, kinds (`lesson`|`other` per shown passage)}` per delivery. `dropped` = hits the search KEPT that this delivery did not quote: `formatWorkRecallRefs`
+  gives each hit an equal share of what is left of 900 chars (1,400 minus the index reminder in a combined block) after the head and every hit's
+  `[label] path:start-end — ` prefix, drops the last hit when a share is under 60 chars (long absolute paths, or an index reminder in the same block,
+  shrink it) and drops a hit whose passage cannot be quoted whole (a table row wider than the room). That is the cause of a `kept: 2` search followed by
+  a one-passage delivery; it is not a lost result. A delivery in which nothing could be quoted emits no `work_recall_refs` row.
 - Measured / not measured. Unit-tested with a fake search and a fake clock (no sgrep). A real-data check against a copy of the operator's memory store
   with the real engine was run once (see the commit report); it is NOT a measurement of lift. Whether the references change what the agent does is
   unmeasured (default hypothesis = NO LIFT); the labelled-set tuning of the floor for statement-length queries has not been done (an absolute score
@@ -156,3 +226,13 @@ tool calls." Part 2 is exactly that, with NO helper model and NO judge (the firs
 
 - NOT done: no prevention and no blocking (advisory text only); no de-duplication against the per-prompt RECALL block beyond the injected-file exclusion and the shown set; the
   matching constants are unmeasured (Default hypothesis = NO LIFT; measure on interactive operator-correction rate in a field trial).
+
+## 6. Commit-message corpus (`CORTEX_RECALL_COMMITS`, dark) — the project's git history as a recall source
+
+Commit messages are a dense record of what was changed and why. With `CORTEX_RECALL=true` and `CORTEX_RECALL_COMMITS=true` the commit messages of the git repository that contains the project directory (the `projectDir` recall already receives) become a fourth searched corpus beside memory, skills/knowledge and session history. Off (the default, in no profile) ⇒ no git process is spawned, no file is read or written for it, the corpora and the request bodies are byte-identical to before.
+
+- **Docs** (`recall/commitDocs.ts`): one markdown file per ISO week, `<yyyy>-W<ww>.md`, newest commit first. Frontmatter `name: commits-<yyyy>-W<ww>` and `description: git commits <first date>..<last date> (<n> commits)`; each commit is `## <10-char hash> <yyyy-mm-dd> <subject>`, its body (scrubbed, indented, capped at 1,200 chars) and `files: <up to 12 paths>[, +N more]`. They live under `<CORTEX_HOME|HOME>/.cache/nexus-canon/commit-docs/<sha1(repo root)[:10]>/`, in shards `00`..`03` chosen by a hash of the week (a new commit dirties one shard, so sgrep's per-directory index stays incremental), next to the history docs. Weekly files keep the heading-aware chunks small, and an old week is never rewritten.
+- **Build** (background only, never on a prompt's path): the first build is `git log --no-merges --date=short --since=<N days> -n <max> --name-only` (record-separated format); later builds ask for `<last>..HEAD` only and rewrite just the affected weeks, merging them with the blocks already in the file. `state.json` holds the repository root, the last indexed hash, the window and the per-week counts; nothing runs when HEAD equals the last hash. A vanished last commit (rebase) falls back to a full rebuild. Weeks older than the window are pruned. The build is kicked at session start (with the other corpus warms) and by the prompt path at most once every 10 minutes per process (`kickCommitsBuild` / `maybeKickCommitsBuild`), single-flight across processes through the same warm lock the history build uses, hard-capped at 60 s (a hung git is abandoned, nothing is written after the cap, the state is not advanced so the next kick retries), and every failure is swallowed. `git` is spawned with an argument array and only `rev-parse` / `log` (the runner refuses any other subcommand), `--no-pager`, `GIT_OPTIONAL_LOCKS=0`, a 30 s timeout per call. No model call.
+- **Privacy**: every subject, body line and path goes through the canon package's secret scrub plus a mirrored minimal set (`sk-…`, `ghp_…`/`github_pat_…`, `xox…`, `AKIA…`, bearer/basic values, URLs with embedded credentials, hex runs of 32+ chars, base64-looking runs of 32+ chars with letters and digits) and becomes `[redacted]`. The build event carries numbers only: `recall_commits_build {commits, weeks, ms, incremental, added}`; the per-prompt recall rows' `mix` counts `commits`.
+- **Ranking**: corpus weight 0.55 (below memory 1.0 and skills 0.8). A commit hit is scored like a history hit (`0.5 + 0.3·coverage + 0.1·sgrep part` over the stemmed content words of the question, coverage ≥ 0.55, at least two content words) but over its best SINGLE commit block (a chunk can hold several commits, and coverage spread over them is not a match), capped at 0.80 (history 0.90), and the hit is narrowed to that block (text and line range). It is a raw record: never curated for the isolated-top-hit rule (`passInjectionFloor` treats it like history), shares the one raw-record slot of the three with history (`RAW_MAX_SLOTS`), is listed after curated memory, never ranked by the lexical fallback, never a "retired checkpoint". Rendered as `[commit <hash> <date>] <doc>:<lines> (score …)` with the subject and body as the excerpt; an excerpt that is not exactly one commit block is tagged plain `[commit]` and cited by doc file and lines. The mid-loop reference search (`CORTEX_WORK_RECALL_SEARCH`) calls the same engine, so it picks the corpus up with the same tag.
+- **Not done / unmeasured**: default hypothesis NO LIFT; no labelled set for the coverage floor of commit text; merge commits are skipped; squash/rebase rewrites rebuild from scratch; non-git projects (no `.git` above the project directory) simply have no commit corpus.

@@ -13,6 +13,8 @@ import {
   kickHistoryBuild, rescoreHistory, recallModeLabel, recallInjectedDetail, recallSkippedDetail, extraDirs, isConflictFile, historyShardDirs, canonStoreDir, historyDocsDir, historyEnabled,
   stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, focusPassage, looksLikeHistory, historyTerms, historyPointer, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
+import { commitDocsRoot, _resetCommitsCacheForTests, type RunGit } from '../commitDocs.js';
+import { rescoreCommits, commitLabel, commitPassage, COMMITS_WEIGHT, COMMITS_SCORE_CAP, passInjectionFloor } from '../promptRecall.js';
 
 let home: string;
 const write = (p: string, s: string) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, s); };
@@ -520,6 +522,25 @@ describe('checkpoints get their own staged directory (field 12-08: its checkpoin
     await recallQueryDetailed('where did the last session resume from', { env: { HOME: home } as NodeJS.ProcessEnv, corpora, sgrep: bin, warmWaitMs: 0 });
     expect(fs.readFileSync(log, 'utf8').trim().split('\n').sort()).toEqual([path.join(home, 'ckpt'), path.join(home, 'm0')].sort());
   });
+  it('`includeCheckpoints` searches the checkpoint directory without the word "resume" in the query; without it nothing changes (the per-prompt recall never sets it)', async () => {
+    const log = path.join(home, 'sgrep-calls2.log');
+    const bin = path.join(home, 'fake-sgrep2'); write(bin, `#!/bin/sh\nfor a; do last="$a"; done\necho "$last" >> ${log}\necho '[]'\n`); fs.chmodSync(bin, 0o755);
+    const corpora = [{ label: 'memory' as const, dir: path.join(home, 'm0'), weight: 1 }, { label: 'memory' as const, dir: path.join(home, 'ckpt'), weight: 1, checkpoint: true }];
+    for (const c of corpora) fs.mkdirSync(c.dir, { recursive: true });
+    const q = 'why is the recall cap six per session'; const base = { env: { HOME: home } as NodeJS.ProcessEnv, corpora, sgrep: bin, warmWaitMs: 0 };
+    await recallQueryDetailed(q, { ...base, includeCheckpoints: true });
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n').sort()).toEqual([path.join(home, 'ckpt'), path.join(home, 'm0')].sort());
+    fs.writeFileSync(log, '');
+    await recallQueryDetailed(q, base); await recallQueryDetailed(q, { ...base, includeCheckpoints: false });
+    expect(fs.readFileSync(log, 'utf8').trim().split('\n')).toEqual([path.join(home, 'm0'), path.join(home, 'm0')]);
+    // a live `session-resume-*` hit is only let through when checkpoints are asked for
+    const ck = path.join(home, 'lexck'); write(path.join(ck, 'session-resume-2026-12-09.md'), '---\nname: l\ndescription: CURRENT ENTRY POINT\n---\nb');
+    const rows = [{ path: 'session-resume-2026-12-09.md', start: 1, end: 2, content: 'c', scores: { semantic: 1.2, bm25: 20 } }];
+    const hb = path.join(home, 'fake-sgrep3'); write(hb, `#!/bin/sh\nprintf '%s' '${JSON.stringify(rows)}'\n`); fs.chmodSync(hb, 0o755);
+    const only = { env: { HOME: home } as NodeJS.ProcessEnv, corpora: [{ label: 'memory' as const, dir: ck, weight: 1, checkpoint: true }], sgrep: hb, warmWaitMs: 0 };
+    expect((await recallQueryDetailed(q, only)).hits).toEqual([]);
+    expect((await recallQueryDetailed(q, { ...only, includeCheckpoints: true })).hits.map((h) => path.basename(h.abs))).toEqual(['session-resume-2026-12-09.md']);
+  });
 });
 
 describe('history pointer (operator 12-08: "what about things that you didnt write memories for?")', () => {
@@ -709,3 +730,107 @@ describe('the excerpt shows the sentences that answer the prompt (field 12-08)',
   });
 });
 
+
+
+describe('git commit-message corpus (CORTEX_RECALL_COMMITS, dark)', () => {
+  const proj = () => path.join(home, 'proj');
+  const mkRepo = () => fs.mkdirSync(path.join(proj(), '.git'), { recursive: true });
+  const env = (extra: Record<string, string> = {}): NodeJS.ProcessEnv => ({ HOME: home, PATH: '', CORTEX_RECALL: 'true', CORTEX_RECALL_COMMITS: 'true', ...extra } as NodeJS.ProcessEnv);
+  const docsRoot = () => commitDocsRoot(env(), proj());
+  const weekDoc = (shard: string, name: string) => write(path.join(docsRoot(), shard, name), '---\nname: commits-x\ndescription: git commits 2026-12-01..2026-12-05 (2 commits)\n---\n# commits x\n\n## 0a1b2c3d4e 2026-12-04 fix(session): provision returns the limit message\n  The 429 path dropped the body.\nfiles: a.ts\n');
+  const BLOCK_A = '## 0a1b2c3d4e 2026-12-04 fix(session): provision returns the limit message instead of a bare 429\n  The limiter path dropped the body of the response.\nfiles: src/session.ts';
+  const BLOCK_B = '## 9f8e7d6c5b 2026-12-03 chore(release): bump versions\n  Version bump for the packages.\nfiles: package.json';
+  const chit = (o: Partial<RecallHit> = {}): RecallHit => hit({ label: 'commits', abs: '/c/2026-W49.md', file: '/c/2026-W49.md', start: 10, end: 20, score: 0.5, text: `${BLOCK_B}\n\n${BLOCK_A}`, ...o });
+
+  it('discoverCorpora lists the shard dirs only with the lever on, in a git repo, and when docs exist (weight 0.55)', () => {
+    mkRepo(); weekDoc('01', '2026-W49.md'); weekDoc('03', '2026-W50.md'); fs.mkdirSync(path.join(docsRoot(), '02'), { recursive: true }); write(path.join(docsRoot(), 'state.json'), '{}');
+    _resetCommitsCacheForTests();
+    const on = discoverCorpora(env(), proj()).filter((c) => c.label === 'commits');
+    expect(on.map((c) => path.basename(c.dir))).toEqual(['01', '03']); expect(on.every((c) => c.weight === COMMITS_WEIGHT && COMMITS_WEIGHT === 0.55)).toBe(true);
+    expect(discoverCorpora(env(), undefined).some((c) => c.label === 'commits')).toBe(false);                 // no project dir
+    expect(discoverCorpora(env(), home).some((c) => c.label === 'commits')).toBe(false);                      // not inside a repo
+    fs.rmSync(docsRoot(), { recursive: true, force: true });
+    expect(discoverCorpora(env(), proj()).some((c) => c.label === 'commits')).toBe(false);                    // no docs yet
+  });
+  it('lever off ⇒ the corpora are exactly what they were without the lever, even with docs on disk', () => {
+    mkRepo(); weekDoc('01', '2026-W49.md'); _resetCommitsCacheForTests();
+    const base = { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv;
+    const without = JSON.stringify(discoverCorpora(base, proj()));
+    for (const v of ['false', '1', '', 'TRUE']) expect(JSON.stringify(discoverCorpora({ ...base, CORTEX_RECALL_COMMITS: v }, proj()))).toBe(without);
+    expect(without).not.toContain('commits');
+    expect(JSON.stringify(discoverCorpora({ HOME: home, PATH: '', CORTEX_RECALL_COMMITS: 'true' } as NodeJS.ProcessEnv, proj()))).not.toContain('"commits"');   // CORTEX_RECALL itself is the other half
+  });
+  it('lever off ⇒ the prompt path and the session warm never call git and create nothing', async () => {
+    mkRepo(); const calls: string[][] = []; const runGit: RunGit = async (a) => { calls.push(a); return ''; };
+    const e = { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv;
+    await recallForPrompt('how does the provision endpoint return the limit message', 'new', new RecallSession(6, 5), { env: e, projectDir: proj(), runGit });
+    const bin = path.join(home, 'noop-sgrep'); write(bin, '#!/bin/sh\necho "[]"\n'); fs.chmodSync(bin, 0o755);
+    const w = warmRecall({ env: e, projectDir: proj(), sgrep: bin, runGit }); await w.done; await new Promise((r) => setTimeout(r, 50));
+    expect(calls).toEqual([]); expect(fs.existsSync(path.join(home, '.cache', 'nexus-canon'))).toBe(false);
+  });
+  it('lever on ⇒ the prompt path kicks one background build (not awaited), at most once per 10 minutes; the session warm kicks it too', async () => {
+    mkRepo(); _resetWarmStateForTests(); _resetCommitsCacheForTests();
+    const calls: string[][] = []; const runGit: RunGit = async (a) => { calls.push(a); if (a[1] === '--show-toplevel') return proj(); if (a[1] === 'HEAD') return 'a'.repeat(40); return ''; };
+    const built: number[] = [];
+    await recallForPrompt('how does the provision endpoint return the limit message', 'new', new RecallSession(6, 5), { env: env(), projectDir: proj(), runGit, onCommitsBuild: (r) => built.push(r.commits) });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(calls.some((c) => c[0] === 'log')).toBe(true); expect(built).toEqual([0]);
+    const n = calls.length;
+    await recallForPrompt('how does the provision endpoint return the limit message', 'new', new RecallSession(6, 5), { env: env(), projectDir: proj(), runGit }); await new Promise((r) => setTimeout(r, 80));
+    expect(calls.length).toBe(n);                                                                             // throttled
+  });
+  it('rescoreCommits scores the best single commit block, narrows the hit to it, caps under history, drops weak and 1-term queries', () => {
+    const out = rescoreCommits([chit()], 'why does /session/provision return 429 instead of the limit message', COMMITS_WEIGHT);
+    expect(out).toHaveLength(1); const h = out[0]!;
+    expect(h.text.startsWith('## 0a1b2c3d4e 2026-12-04')).toBe(true); expect(h.text).not.toContain('9f8e7d6c5b');   // narrowed to the commit that answers
+    expect(h.start).toBe(10 + BLOCK_B.split('\n').length + 1); expect(h.end).toBe(h.start + BLOCK_A.split('\n').length - 1);
+    expect(h.score).toBeGreaterThan(0.65); expect(h.score).toBeLessThanOrEqual(COMMITS_SCORE_CAP); expect(COMMITS_SCORE_CAP).toBeLessThan(0.9);
+    expect(rescoreCommits([chit()], 'quarterly budget spreadsheet lunch menu', COMMITS_WEIGHT)).toEqual([]);
+    expect(rescoreCommits([chit()], 'what is for lunch', COMMITS_WEIGHT)).toEqual([]);                          // one content word: never enough
+    // coverage spread across TWO commits does not count as a match for either
+    const two = rescoreCommits([chit({ text: '## aaaaaaaaaa 2026-12-01 provision handler\n  x\n\n## bbbbbbbbbb 2026-12-02 limit message wording\n  y' })], 'provision limit message wording', COMMITS_WEIGHT);
+    expect(two).toHaveLength(1); expect(two[0]!.text).toContain('limit message wording'); expect(two[0]!.text).not.toContain('aaaaaaaaaa');   // the block that covers >= 55% alone wins
+    expect(rescoreCommits([chit({ text: '## aaaaaaaaaa 2026-12-01 provision\n  x\n\n## bbbbbbbbbb 2026-12-02 limit\n  y' })], 'provision limit', COMMITS_WEIGHT)).toEqual([]);   // 100% over both blocks together, 50% in each alone
+  });
+  it('the cite is `commit <hash> <date>` for one commit block, plain `commit` otherwise; the passage drops the heading marker', () => {
+    expect(commitLabel(BLOCK_A)).toBe('commit 0a1b2c3d4e 2026-12-04');
+    expect(commitLabel(`---\nname: commits-2026-W49\n---\n# commits 2026-W49\n\n${BLOCK_A}`)).toBe('commit 0a1b2c3d4e 2026-12-04');
+    expect(commitLabel(`${BLOCK_B}\n\n${BLOCK_A}`)).toBe('commit'); expect(commitLabel('  continuation of a body\nfiles: a.ts')).toBe('commit'); expect(commitLabel('')).toBe('commit');
+    expect(commitPassage(BLOCK_A).startsWith('fix(session): provision returns')).toBe(true);
+    const ctx = formatRecallContext([chit({ text: BLOCK_A, start: 14, end: 17, score: 0.74 })], 'why does provision return 429 instead of the limit message')!;
+    expect(ctx).toContain('- [commit 0a1b2c3d4e 2026-12-04] /c/2026-W49.md:14-17 (score 0.74)');
+    expect(ctx).toContain('> fix(session): provision returns the limit message'); expect(ctx).not.toContain('## 0a1b2c3d4e'); expect(ctx).not.toContain('(history lines');
+    expect(formatRecallContext([chit({ text: `${BLOCK_B}\n\n${BLOCK_A}` })], 'x')!).toContain('- [commit] /c/2026-W49.md:10-20');
+  });
+  it('commits are a raw record, not curated: no isolated-top rescue for them, and they do not break a curated hit\'s isolation', () => {
+    expect(passInjectionFloor([chit({ score: 0.7 })], 0.65)).toHaveLength(1); expect(passInjectionFloor([chit({ score: 0.64 })], 0.65)).toEqual([]);
+    const m = hit({ abs: '/a.md', file: '/a.md', score: 0.7 }); const lone = passInjectionFloor([chit({ score: 0.8 }), m, hit({ abs: '/b.md', file: '/b.md', score: 0.2 })], 0.85);
+    expect(lone.map((x) => x.abs)).toEqual(['/a.md']);                                                             // 0.8 < 0.85 floor and it is not curated; the curated #1 is isolated
+    expect(recallWeight('commits', '/c/2026-W49.md')).toBe(1);
+  });
+  it('commits share the single raw slot with history and always read after curated memory', () => {
+    const mem = (n: string, score: number) => hit({ abs: `/${n}.md`, file: `/${n}.md`, score });
+    const hist = hit({ label: 'history', abs: '/h.md', file: '/h.md', score: 0.9 });
+    const out = new RecallSession(6, 0.65).choose([hist, chit({ abs: '/c1.md', file: '/c1.md', score: 0.8 }), chit({ abs: '/c2.md', file: '/c2.md', score: 0.79 }), mem('a', 0.78), mem('b', 0.7)]);
+    expect(out.map((x) => x.label)).toEqual(['memory', 'memory', 'history']);                                       // one raw slot: the best raw hit
+    const c = new RecallSession(6, 0.65).choose([chit({ abs: '/c1.md', file: '/c1.md', score: 0.8 }), chit({ abs: '/c2.md', file: '/c2.md', score: 0.79 }), mem('a', 0.78)]);
+    expect(c.map((x) => x.label)).toEqual(['memory', 'commits']);
+  });
+  it('the per-prompt event mix counts commits', () => {
+    expect(recallInjectedDetail([hit({}), chit()], 100, 'sgrep', undefined, 5).mix).toEqual({ memory: 1, commits: 1 });
+  });
+  it('end to end with a fake sgrep: a commits corpus hit is rescored, narrowed and cited; the lexical fallback never ranks commits', async () => {
+    mkRepo(); weekDoc('01', '2026-W49.md'); _resetCommitsCacheForTests();
+    const dir = path.join(docsRoot(), '01'); const file = path.join(dir, '2026-W49.md');
+    const row = JSON.stringify([{ path: '2026-W49.md', start: 10, end: 20, content: `${BLOCK_B}\n\n${BLOCK_A}`, scores: { semantic: 0.5, bm25: 8 } }]);
+    const bin = path.join(home, 'commits-sgrep'); write(bin, `#!/bin/sh\nprintf '%s\\n' '${row}'\n`); fs.chmodSync(bin, 0o755);
+    const corpora = discoverCorpora(env(), proj()).filter((c) => c.label === 'commits'); expect(corpora).toHaveLength(1);
+    const q = 'why does /session/provision return 429 instead of the limit message';
+    const r = await recallQueryDetailed(q, { env: env(), corpora, sgrep: bin, warmWaitMs: 0 });
+    expect(r.mode).toBe('sgrep'); expect(r.hits).toHaveLength(1); expect(r.hits[0]!.label).toBe('commits'); expect(r.hits[0]!.abs).toBe(file);
+    const text = formatRecallContext(r.hits, q)!; expect(text).toContain('[commit 0a1b2c3d4e 2026-12-04]');
+    const hang = path.join(home, 'hang-commits'); write(hang, '#!/bin/sh\nexec sleep 3\n'); fs.chmodSync(hang, 0o755);
+    expect((await recallQueryDetailed(q, { env: env(), corpora, sgrep: hang, warmWaitMs: 0, budgetMs: 300 })).hits).toEqual([]);   // lexical only: raw records are never ranked that way
+    expect((await recallQueryDetailed(q, { env: env(), corpora, sgrep: null })).hits).toEqual([]);
+  });
+});
