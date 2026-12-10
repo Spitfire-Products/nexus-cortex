@@ -2425,7 +2425,7 @@
       "defaultValue": false,
       "rules": [],
       "meta": {
-        "what": "2026-12-09 (dark): mid-loop WORK RECALL — a background helper pass (never awaited) turns the work in progress into <= 2 archive searches over memory + session history (needs CORTEX_RECALL), a helper judge keeps only high-confidence hits, and one pointer is prepended once to the NEXT tool result as a <system-reminder>; advisory only. Engagement = steering_injected {kind:work_recall}",
+        "what": "2026-12-09 (dark): mid-loop WORK RECALL, a deterministic NO-MODEL prior-context reminder (needs CORTEX_RECALL) — after several tool calls on one task a <system-reminder> telling the agent to check its memory index / archive / checkpoints, with up to 3 verbatim index entries that share rare terms with the task, is prepended once to the CURRENT tool result; advisory only. Engagement = steering_injected {kind:work_recall_reminder | work_recall_pass}",
         "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
         "kind": "flag-true"
       }
@@ -2434,16 +2434,7 @@
       "defaultValue": 6,
       "rules": [],
       "meta": {
-        "what": "work recall: tool calls between background passes (min 2)",
-        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
-        "kind": "value"
-      }
-    },
-    "CORTEX_WORK_RECALL_MAX": {
-      "defaultValue": 2,
-      "rules": [],
-      "meta": {
-        "what": "work recall: pointers per injection (max 3)",
+        "what": "work recall: tool calls on one task (or since the last fire) before a reminder may fire (min 2)",
         "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
         "kind": "value"
       }
@@ -2452,16 +2443,7 @@
       "defaultValue": 90,
       "rules": [],
       "meta": {
-        "what": "work recall: minimum seconds between background passes",
-        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
-        "kind": "value"
-      }
-    },
-    "CORTEX_WORK_RECALL_MIN_SCORE": {
-      "defaultValue": 0.7,
-      "rules": [],
-      "meta": {
-        "what": "work recall: candidate score floor for a search hit to reach the judge",
+        "what": "work recall: minimum seconds between reminder fires",
         "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
         "kind": "value"
       }

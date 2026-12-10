@@ -769,20 +769,39 @@ export class RecallSession {
 }
 
 /** The whole step the orchestrator calls: returns the context text to queue, or null. Dark ⇒ null without touching disk or spawning. */
-export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number; topFile?: string; warm?: boolean; waitedMs?: number }) => void; onPointer?: (chars: number, terms: number) => void } = {}): Promise<string | null> {
+/** The answering path of one prompt's search as banked on the per-prompt recall events: `warm` = the prompt waited on a session-start index warm. */
+export type RecallModeLabel = 'sgrep' | 'lexical-fallback' | 'warm';
+export function recallModeLabel(mode: RecallMode, waitedMs = 0): RecallModeLabel { return waitedMs > 0 ? 'warm' : mode === 'lexical-fallback' ? 'lexical-fallback' : 'sgrep'; }
+
+export interface RecallSkipDetail { mode?: RecallMode; top?: number; topFile?: string; warm?: boolean; waitedMs?: number; /** wall time of this prompt's search, ms */ ms?: number }
+
+/** The `steering_injected {kind:'recall'}` detail: numbers and file names only. `source` keeps the raw search mode; `mode` is the three-valued label; `ms` is the search wall time. */
+export function recallInjectedDetail(hits: RecallHit[], chars: number, mode: RecallMode, warm: { warm: boolean; waitedMs: number } | undefined, ms: number | undefined): Record<string, unknown> {
+  const mix: Record<string, number> = {}; for (const h of hits) mix[h.label] = (mix[h.label] ?? 0) + 1;
+  return { kind: 'recall', source: mode, mode: recallModeLabel(mode, warm?.waitedMs ?? 0), ms: ms ?? 0, warm: warm?.warm ?? false, waitedMs: warm?.waitedMs ?? 0, n: hits.length, chars, mix, files: hits.map((h) => path.basename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6) };
+}
+/** The `recall_skipped` detail: why nothing was injected, plus `ms` and `mode` wherever the search ran (`source` keeps the raw search mode). */
+export function recallSkippedDetail(reason: string, detail: RecallSkipDetail): Record<string, unknown> {
+  const { mode, ...rest } = detail;
+  return mode ? { reason, ...rest, source: mode, mode: recallModeLabel(mode, detail.waitedMs ?? 0) } : { reason, ...rest };
+}
+
+export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }, ms?: number) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail) => void; onPointer?: (chars: number, terms: number) => void } = {}): Promise<string | null> {
   const env = opts.env ?? process.env;
   if (!recallEnabled(env)) return null;
-  const skipped = (reason: RecallSkipReason | 'ineligible' | 'error', detail: { mode?: RecallMode; top?: number; topFile?: string; warm?: boolean; waitedMs?: number } = {}): null => { try { opts.onSkipped?.(reason, detail); } catch { /* observability never breaks recall */ } return null; };
+  const skipped = (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail = {}): null => { try { opts.onSkipped?.(reason, detail); } catch { /* observability never breaks recall */ } return null; };
   if (!shouldRecallPrompt(prompt, source)) return skipped('ineligible');
   try {
     const q = stripMachineText(prompt);
     let pointer: string | null = null;
     if (historyPointerEnabled(env)) { const p = historyPointer(q, !!canonStoreDir(env)); if (p && session.pointerDue()) { pointer = p; try { opts.onPointer?.(p.length, historyTerms(q).length); } catch { /* observability never breaks recall */ } } }
+    const t0 = Date.now();
     const r = await recallQueryDetailed(q, { env, projectDir: opts.projectDir });
+    const ms = Date.now() - t0;   // wall time of THIS prompt's search (incl. any wait on a session-start warm)
     const chosen = session.choose(r.hits);
     const text = formatRecallContext(chosen, q);
-    if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode, { warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
-    if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score, topFile: r.hits[0] ? path.basename(r.hits[0].abs) : undefined, warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }) ?? pointer;
+    if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode, { warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }, ms); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
+    if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score, topFile: r.hits[0] ? path.basename(r.hits[0].abs) : undefined, warm: !!r.warm, waitedMs: r.waitedMs ?? 0, ms }) ?? pointer;
     return pointer ? `${text}\n${pointer}` : text;
   } catch { return skipped('error'); }
 }

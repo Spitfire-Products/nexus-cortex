@@ -46,24 +46,42 @@ fail-open/off ⇒ same reference). Engagement + off-identity: orchestrator-level
 `node scripts/check-env-docs.mjs`, effectiveConfig GROUPS test. Release: changeset + root bump + deploy-nexus-cortex.sh --release;
 hosted: ship-cortex-sandbox.sh. Measurement: lever ledger entry with engagement counts; interactive A/B on operator-correction rate.
 
-## 5. Mid-loop work recall (`CORTEX_WORK_RECALL`, dark)
-Prompt-time recall (section 3) sees only the user's words. Mid-task the useful query is the WORK: the files, errors and decisions the agent is
-in the middle of. This lever closes that gap without touching the request path.
-- Lever: `CORTEX_WORK_RECALL === 'true'` AND `CORTEX_RECALL === 'true'` (it reuses `recallQuery` and its corpora). In no profile bundle. Off =
-  every function returns the SAME object it was given, reads nothing, starts nothing. Tunables: `_EVERY` (6, min 2), `_MIN_INTERVAL_S` (90),
-  `_MIN_SCORE` (0.7), `_MAX` (2, max 3), `_SESSION_MAX` (12).
-- Flow (`recall/workRecall.ts`): `noteToolCall` records a short snippet of each call (description / command / file / pattern / query) in a bounded
-  ring; when due (every N calls, min interval, none in flight, none pending, session cap not reached) it STARTS `runPass` without awaiting it:
-  digest (prompt <= 400 chars + recent activity, <= ~3000) -> helper `generateWorkRecallQueries` (`TASK:` + <= 2 `QUERY:` lines; an empty `TASK:` =
-  routine work, stop) -> `recallQuery` per query -> keep score >= floor, drop already-shown `file:start`, retired checkpoints, same-file repeats
-  (cap 8) -> helper `judgeWorkRecall` (`PICK: n | high|medium | why`; topical similarity alone does not qualify) -> only `high` picks become the
-  pending reminder. `applyWorkRecall` (outermost lens in `processToolTraining`, outside the standing-rule lens) prepends the already-computed
-  reminder to the NEXT string tool result, once, then marks the keys shown. Engagement: `steering_injected {kind:'work_recall', files}`.
-- Cost: two short helper calls per pass; a pass is at most one per N tool calls and per interval. The reminder is <= 900 chars and rides the tail of
-  one tool result, so the cached prefix is untouched.
-- Failure modes: helper/search/judge errors, a missing helper, no hits, a medium-only verdict -> nothing is queued (fail open, `inflight` cleared).
-  A pass that finishes after a new user prompt is dropped (generation counter). A `loopToolBlock` or non-string result is never modified and the
-  pointer waits for the next call. The pointer can be one result late by design.
-- NOT done: no prevention and no blocking (advisory text only; destructive-action control stays in permissions / PreToolUse hooks); no
-  de-duplication against the per-prompt RECALL block beyond the shown set (`alreadyInContext` is supported by the engine but not wired, because
-  `RecallSession` does not expose what it injected); no per-hit sub-agent coverage.
+## 5. Mid-loop work recall (`CORTEX_WORK_RECALL`, dark) — a deterministic prior-context reminder
+Prompt-time recall (section 3) sees only the user's words. During a long task the agent can still re-derive, re-diagnose or rebuild something
+that already has history. This lever reminds it, mid-task, to check prior context first. NO model call, no search process, no network.
+- Lever: `CORTEX_WORK_RECALL === 'true'` AND `CORTEX_RECALL === 'true'`. In no profile bundle. Off = every function returns the SAME object it
+  was given, reads no file, starts nothing (request bodies byte-identical). Tunables: `_EVERY` (6, min 2), `_MIN_INTERVAL_S` (90), `_SESSION_MAX` (12).
+- Trigger (`recall/workRecall.ts`, evaluated synchronously on each tool call): `noteToolCall` records a short snippet of the call in a ring of 12;
+  `applyWorkRecall` (outermost lens in `processToolTraining`, outside the standing-rule lens) fires when ALL hold: tool calls since the task
+  started or since the last fire >= `_EVERY`, time since the last fire >= `_MIN_INTERVAL_S`, injections < `_SESSION_MAX`. No exclusion by prompt kind:
+  a routine poll prompt that takes fewer than `_EVERY` calls never fires, one that turns into real work does. A new, different user prompt starts a
+  new task (`setWorkRecallPrompt`: ring, per-task counters and the first-fire flag reset; the shown-entry set and the session counters do not). The
+  FIRST fire of a task always emits; a later fire emits only when a matching index entry NOT shown before in the session exists, otherwise nothing
+  is injected and a numbers-only `no-new-entries` row is banked.
+- Entries (read at fire time, cached in memory by path + mtime + size; caps: 1,500 memory files, 256 KB per index file, the first 1,200 bytes of a
+  memory file): every list line of `<cortex home>/.cortex/MEMORY.md` and `<project>/.cortex/MEMORY.md` (the state dir under
+  `CORTEX_WORKSPACE_CLEAN`) plus a sibling `ARCHIVE_INDEX.md` when present, and, for every `memory/*.md`, an entry from its frontmatter `name` +
+  `description` (so a memory without an index line is still found). An index line and the memory file it links are ONE entry (the index text wins).
+  Retired checkpoints (`session-resume-*`, `resume-<8 hex>-*`, `HISTORY ONLY` / `SUPERSEDED` headers) are dropped; the newest checkpoint may stay.
+- Matching: task terms = tokens (`tokenizeIdentifier`, `stemTerm`, >= 4 chars, not numeric, minus stop words and tool/shell noise) of the task prompt
+  (<= 400 chars) + the ring. Each term gets an idf weight over the entries; an entry matches when it shares >= 2 distinct task terms AND its summed
+  idf of the shared terms >= 0.25 of the summed idf of the task's 8 rarest terms present in any entry. Ranked by that score; top 3; entries already
+  shown this session are skipped. Constants sit at the top of the file (start values, uncalibrated).
+- Reminder (<= 900 chars INCLUDING the `<system-reminder>` wrapper, prepended once to the CURRENT string tool result as
+  `<system-reminder>…</system-reminder>\n\n`): the head "PRIOR CONTEXT CHECK (automatic, after several tool calls on one task): before you derive,
+  diagnose or rebuild further, check whether this topic already has history — your memory index (MEMORY.md), its archive, and your recent
+  checkpoints. Search them for the subject at hand; open a memory before relying on it.", then, when entries matched, "Index entries that share terms
+  with this task:" and one `- <entry text> → <path relative to the memory root>` line per entry, quoted verbatim (cut at 200 chars, shrunk to fit
+  the 900), never paraphrased, no "why".
+- Evidence: `steering_injected {kind:'work_recall_reminder', calls, entriesScanned, matched, shown:[basenames], chars, sha256 (16 hex of the
+  reminder), ms}` per injection; `steering_injected {kind:'work_recall_pass', outcome:'no-new-entries', calls, entriesScanned, matched, ms}` for a
+  later fire that emitted nothing, so "0 reminders" is distinguishable from "never ran". Numbers, file names and a hash only: never the quoted text.
+- Failure modes: every fs read, the clock and the observers are wrapped; any error returns the result unchanged. A `loopToolBlock` or non-string
+  result is never modified and the fire is not consumed. Sub-agents (`CORTEX_AGENT_DEPTH` > 0) never fire (the parent owns the reminder).
+- Why the first design was dropped (field 2026-12-09): a helper model wrote search queries, sgrep searched memory + session history, a helper judged
+  the candidates and a pointer was injected. Of 4 injections 3 were misleading, the judge answered "high" on every pass, and each pass cost 10-15 s
+  of helper calls. The operator's reading: the point of a mid-turn recall is to remind the agent to check prior context so it does not re-derive
+  something it forgot, which a "check the memory index or its archive" hook does without a model. Removed with it: `generateWorkRecallQueries` /
+  `judgeWorkRecall`, the query/judge prompts and parsers, `CORTEX_WORK_RECALL_MIN_SCORE` and `CORTEX_WORK_RECALL_MAX`.
+- NOT done: no prevention and no blocking (advisory text only); no de-duplication against the per-prompt RECALL block beyond the shown set; the
+  matching constants are unmeasured (Default hypothesis = NO LIFT; measure on interactive operator-correction rate in a field trial).

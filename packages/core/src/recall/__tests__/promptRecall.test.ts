@@ -10,7 +10,7 @@ import path from 'path';
 import {
   shouldRecallPrompt, RECALL_WINDOW_PROMPTS, tryWarmLock, recallWeight, isHistoryOnly, absoluteScore, discoverCorpora, sgrepBinary, parseSgrep, lexicalHits, mergeHits, recallQuery,
   formatRecallContext, RecallSession, recallForPrompt, recallEnabled, type Corpus, type RecallHit,
-  kickHistoryBuild, rescoreHistory, extraDirs, isConflictFile, historyShardDirs, canonStoreDir, historyDocsDir, historyEnabled,
+  kickHistoryBuild, rescoreHistory, recallModeLabel, recallInjectedDetail, recallSkippedDetail, extraDirs, isConflictFile, historyShardDirs, canonStoreDir, historyDocsDir, historyEnabled,
   stageMemory, stripMachineText, lexicalRank, stemTerm, tokenizeIdentifier, warmRecall, _resetWarmStateForTests, recallQueryDetailed, recallMinScore, focusPassage, looksLikeHistory, historyTerms, historyPointer, LEXICAL_MIN_SCORE, SHARD_MIN_FILES, MEMORY_SHARDS,
 } from '../promptRecall.js';
 
@@ -293,6 +293,28 @@ describe('lexical fallback + never stall a prompt (fix 3)', () => {
     const b = path.join(home, '.cortex/bin/sgrep'); write(b, `#!/bin/sh\nprintf '%s' '[{"path":"feedback-a.md","start":1,"end":2,"content":"c","scores":{"semantic":0.8,"bm25":10}}]'\n`); fs.chmodSync(b, 0o755);
     let seen = ''; await recallForPrompt('a long enough query about feedback a', 'new', new RecallSession(6, 0.85), { env: { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv, onChosen: (_h, _c, mode) => { seen = String(mode); } });
     expect(seen).toBe('sgrep');
+  });
+  // 2026-12-10: every per-prompt recall row carries the wall time of the search (ms) and the answering path (mode), numbers only.
+  it('recall events carry ms and mode: the injected row, the skipped row, and the three-valued label', async () => {
+    const mem = path.join(home, '.cortex/memory'); write(path.join(mem, 'feedback-a.md'), '---\nname: a\ndescription: d\n---\nbody');
+    const b = path.join(home, '.cortex/bin/sgrep'); write(b, `#!/bin/sh\nprintf '%s' '[{"path":"feedback-a.md","start":1,"end":2,"content":"c","scores":{"semantic":0.8,"bm25":10}}]'\n`); fs.chmodSync(b, 0o755);
+    const env = { HOME: home, PATH: '', CORTEX_RECALL: 'true' } as NodeJS.ProcessEnv;
+    let injected: Record<string, any> | null = null; let skipped: Record<string, any> | null = null;
+    const session = new RecallSession(6, 0.85);
+    await recallForPrompt('a long enough query about feedback a', 'new', session, { env, onChosen: (h, c, mode, warm, ms) => { injected = recallInjectedDetail(h, c, mode, warm, ms); } });
+    expect(injected).toMatchObject({ kind: 'recall', mode: 'sgrep', source: 'sgrep', n: 1 });
+    expect(typeof injected!.ms).toBe('number'); expect(injected!.ms).toBeGreaterThanOrEqual(0);
+    expect(JSON.stringify(injected)).not.toContain('body');
+    await recallForPrompt('a long enough query about feedback a', 'new', session, { env, onSkipped: (r, d) => { skipped = recallSkippedDetail(r, d); } });   // same file again: cooldown
+    expect(skipped).toMatchObject({ reason: 'cooldown', mode: 'sgrep', source: 'sgrep' });
+    expect(typeof skipped!.ms).toBe('number'); expect(skipped!.ms).toBeGreaterThanOrEqual(0);
+    // an ineligible prompt never searched: no ms, no mode (the code does not know them)
+    let inel: Record<string, any> | null = null;
+    await recallForPrompt('[scheduled [mail poll]] [mail poll] poll', null, new RecallSession(), { env, onSkipped: (r, d) => { inel = recallSkippedDetail(r, d); } });
+    expect(inel).toEqual({ reason: 'ineligible' });
+    expect(recallModeLabel('sgrep')).toBe('sgrep'); expect(recallModeLabel('sgrep-partial')).toBe('sgrep');
+    expect(recallModeLabel('lexical-fallback')).toBe('lexical-fallback'); expect(recallModeLabel('sgrep', 1800)).toBe('warm');
+    expect(recallInjectedDetail([], 0, 'sgrep-partial', { warm: true, waitedMs: 900 }, 1234)).toMatchObject({ source: 'sgrep-partial', mode: 'warm', ms: 1234, waitedMs: 900 });
   });
 });
 

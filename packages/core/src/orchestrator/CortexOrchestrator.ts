@@ -32,7 +32,7 @@ import { shouldAutoInjectMcp } from './mcpAutoInjectPolicy.js';
 import { sanitizeHistoryForDisplay } from './displayHistorySanitizer.js';
 import { verifyCoordinates, deterministicCoordinateScore } from './coordinateVerification.js';
 import { buildRouterSample, appendJsonlRotating } from './cortexTrainingRecord.js';
-import { join as pathJoin, basename as pathBasename } from 'path';
+import { join as pathJoin } from 'path';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { execSync } from 'node:child_process';
 import { ENV_RECON_COMMAND, resolveLiftPlanConfig, parsePlannerResponse, bankPlanText } from '../training/liftPlanner.js';
@@ -122,7 +122,7 @@ import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
 import { applyWorkRecall, noteToolCall as noteWorkRecallToolCall, setWorkRecallPrompt, WorkRecallState, workRecallEnabled } from '../recall/workRecall.js';
-import { recallForPrompt, RecallSession, recallMaxInjections, recallMinScore, warmRecall } from '../recall/promptRecall.js';
+import { recallForPrompt, recallInjectedDetail, recallSkippedDetail, RecallSession, recallMaxInjections, recallMinScore, warmRecall } from '../recall/promptRecall.js';
 import {
   resolveConsultRung,
   resolveMentorConfig,
@@ -11272,7 +11272,7 @@ export class CortexOrchestrator {
   private standingRuleState: StandingRuleState | undefined;
   /** Prompt-time RECALL (CORTEX_RECALL, dark): per-orchestrator session bookkeeping (cap + per-file cooldown). Lazy: a dark session pays nothing. */
   private recallSession: RecallSession | undefined;
-  /** Mid-loop WORK RECALL (CORTEX_WORK_RECALL + CORTEX_RECALL, dark): activity ring, throttle and the pending pointer. Lazy: a dark session pays nothing. */
+  /** Mid-loop WORK RECALL (CORTEX_WORK_RECALL + CORTEX_RECALL, dark): activity ring, throttle and shown entries. Lazy: a dark session pays nothing. */
   private workRecallState: WorkRecallState | undefined;
 
   /**
@@ -11679,8 +11679,8 @@ export class CortexOrchestrator {
 
   /**
    * Mid-loop work-recall lens (docs/RECALL_STANDING_RULES_SPEC.md "Mid-loop work recall"). OUTERMOST lens. Returns the SAME object when the lever
-   * is off (bench/headless byte-identity). Otherwise: notes the call (which may START a background helper+search pass, never awaited) and
-   * prepends an ALREADY-computed pending pointer, once. Never delays or fails a tool result.
+   * is off (bench/headless byte-identity). Otherwise: notes the call and, when the throttle is due, PREPENDS the deterministic prior-context
+   * reminder to THIS result (no model call, no background work). Never delays or fails a tool result.
    */
   private applyWorkRecallLens<R extends { content: string; metadata?: any }>(
     toolUse: { id: string; name: string; input: any },
@@ -11688,29 +11688,19 @@ export class CortexOrchestrator {
     store: DecisionStore | undefined,
   ): R {
     if (!workRecallEnabled(process.env)) return result;
-    if (parseInt(process.env.CORTEX_AGENT_DEPTH ?? '', 10) > 0) return result;   // sub-agents: no background helper passes (prompt-time recall skips them too)
+    if (parseInt(process.env.CORTEX_AGENT_DEPTH ?? '', 10) > 0) return result;   // sub-agents: the parent owns the reminder (prompt-time recall skips them too)
     try {
       const state = (this.workRecallState ??= new WorkRecallState());
-      const hm = this.helperMiddleware;
-      if (hm?.generateWorkRecallQueries && hm?.judgeWorkRecall) {
-        void noteWorkRecallToolCall(state, { name: toolUse.name, input: toolUse.input }, {
-          env: process.env,
-          projectDir: this.config.projectPath,
-          queries: (digest) => hm.generateWorkRecallQueries({ digest }),
-          judge: (task, candidates) => hm.judgeWorkRecall({ task, candidates }),
-          // engagement evidence: one numbers-only row per background pass, whether or not it queued a pointer
-          onPass: (r) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_pass', ...r } }).catch(() => {}); },
-        });
-      }
+      noteWorkRecallToolCall(state, { name: toolUse.name, input: toolUse.input }, { env: process.env });
       return applyWorkRecall({
+        env: process.env,
         result,
         state,
-        onFire: (keys) => {
-          void store?.recordEvent({
-            sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name,
-            detail: { kind: 'work_recall', files: keys.map((k) => pathBasename(k.replace(/:\d+$/, ''))).slice(0, 3) },
-          }).catch(() => {});
-        },
+        projectDir: this.config.projectPath,
+        // engagement evidence: numbers + file basenames + a hash, never the reminder's quoted text
+        onFire: (e) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_reminder', ...e } }).catch(() => {}); },
+        // a fire that emitted nothing: "0 reminders" must be distinguishable from "never ran"
+        onPass: (r) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_pass', ...r } }).catch(() => {}); },
       });
     } catch { return result; }
   }
@@ -12931,19 +12921,16 @@ export class CortexOrchestrator {
       const text = await recallForPrompt(flattenPromptText(content), this.hooks.sessionSource, this.recallSession, {
         projectDir: this.config.projectPath,
         // Engagement evidence banked per session (bench doctrine: an arm that cannot show its treatment fired is a second control). NO content: names, scores, sizes.
-        onChosen: (hits, chars, mode, warm) => {
+        onChosen: (hits, chars, mode, warm, ms) => {
           const store = this.getDecisionStore();
           if (!store) return;
-          const mix: Record<string, number> = {}; for (const h of hits) mix[h.label] = (mix[h.label] ?? 0) + 1;
-          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: {
-            kind: 'recall', source: mode, warm: warm?.warm ?? false, waitedMs: warm?.waitedMs ?? 0, n: hits.length, chars, mix, files: hits.map((h) => pathBasename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6),
-          } }).catch(() => {});
+          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: recallInjectedDetail(hits, chars, mode, warm, ms) as any }).catch(() => {});
         },
         // Why NOTHING was injected (operator 12-08: "no event" must not be ambiguous): cap | no-hits | below-floor | cooldown | ineligible | error. No content.
         onSkipped: (reason, detail) => {
           const store = this.getDecisionStore();
           if (!store) return;
-          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'recall_skipped' as any, detail: { reason, ...detail } }).catch(() => {});
+          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'recall_skipped' as any, detail: recallSkippedDetail(reason, detail) as any }).catch(() => {});
         },
         onPointer: (chars, terms) => {
           const store = this.getDecisionStore();
