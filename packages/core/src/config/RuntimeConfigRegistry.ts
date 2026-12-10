@@ -192,6 +192,7 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   CORTEX_RECALL_MAX:              { tier: 'env' },
   CORTEX_RECALL_MIN_SCORE:        { tier: 'env' },
   CORTEX_WORK_RECALL:             { tier: 'env' },
+  CORTEX_WORK_RECALL_SEARCH:      { tier: 'env' },
   CORTEX_WORK_RECALL_EVERY:       { tier: 'env' },
   CORTEX_WORK_RECALL_MIN_INTERVAL_S: { tier: 'env' },
   CORTEX_WORK_RECALL_SESSION_MAX: { tier: 'env' },

@@ -2448,6 +2448,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_WORK_RECALL_SEARCH": {
+      "defaultValue": true,
+      "rules": [],
+      "meta": {
+        "what": "work recall part 2 (needs CORTEX_WORK_RECALL): at the trigger the per-prompt recall engine also runs in the background with the agent's own last visible statement as the query (no model, no judge); up to 2 passages that clear the per-prompt floor are quoted verbatim on a later tool result. =false keeps the index reminder only. Engagement = steering_injected {kind:work_recall_search | work_recall_refs}",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "flag-not-false"
+      }
+    },
     "CORTEX_WORK_RECALL_SESSION_MAX": {
       "defaultValue": 12,
       "rules": [],

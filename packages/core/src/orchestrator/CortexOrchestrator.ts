@@ -121,7 +121,7 @@ import { prefixMcpToolName, parseMcpToolName } from '../mcp/mcpToolNamespacing.j
 import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore.js';
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
-import { applyWorkRecall, noteToolCall as noteWorkRecallToolCall, setWorkRecallPrompt, WorkRecallState, workRecallEnabled } from '../recall/workRecall.js';
+import { applyWorkRecall, noteToolCall as noteWorkRecallToolCall, setWorkRecallPrompt, WorkRecallState, workRecallEnabled, workRecallStepText } from '../recall/workRecall.js';
 import { recallForPrompt, recallInjectedDetail, recallSkippedDetail, RecallSession, recallMaxInjections, recallMinScore, warmRecall } from '../recall/promptRecall.js';
 import {
   resolveConsultRung,
@@ -3162,6 +3162,7 @@ export class CortexOrchestrator {
           console.log(`[Orchestrator] Extracted tools: ${toolUseBlocks.map((t: any) => t.name).join(', ')}`);
         }
         this.armTurnFormatReject(currentAssistantCanonicalMessage.content, toolUseBlocks, toolCallIteration, false); // HB-TURN-CONTRACT-ENFORCE
+        this.captureWorkRecallStatement(currentAssistantCanonicalMessage.content, toolUseBlocks.length); // work recall (dark): the visible text of the step that issues these calls
         this.applyActionPlanFields(toolUseBlocks, toolCallIteration, false); // R172
 
         // If no tool calls, we're done — UNLESS the response is empty.
@@ -5673,6 +5674,7 @@ export class CortexOrchestrator {
         }));
       ev.noteToolUses(toolUseBlocks);
       this.armTurnFormatReject(currentAssistantCanonicalMessage.content, toolUseBlocks, toolCallIteration, true); // HB-TURN-CONTRACT-ENFORCE
+      this.captureWorkRecallStatement(currentAssistantCanonicalMessage.content, toolUseBlocks.length); // work recall (dark): the visible text of the step that issues these calls
       this.applyActionPlanFields(toolUseBlocks, toolCallIteration, true); // R172
 
       if (toolUseBlocks.length === 0 && !gateReRequest) {
@@ -11274,6 +11276,8 @@ export class CortexOrchestrator {
   private recallSession: RecallSession | undefined;
   /** Mid-loop WORK RECALL (CORTEX_WORK_RECALL + CORTEX_RECALL, dark): activity ring, throttle and shown entries. Lazy: a dark session pays nothing. */
   private workRecallState: WorkRecallState | undefined;
+  /** Work recall (dark): the VISIBLE text of the assistant step that issued the tool calls now executing. Written only while the lever is on. */
+  private workRecallStepText: string | undefined;
 
   /**
    * AskForAdvice executor (MENTORSHIP_ASK_FOR_ADVICE_SPEC v1). Orchestrator-dispatched
@@ -11678,6 +11682,16 @@ export class CortexOrchestrator {
   }
 
   /**
+   * Work recall (dark): remember the visible text blocks of the assistant message that issued this step's tool calls (the query source of the
+   * reference search). Thinking blocks are never read. Lever off, search part off or a sub-agent: `workRecallStepText` returns null and NOTHING is stored.
+   */
+  private captureWorkRecallStatement(content: any[], toolCalls: number): void {
+    if (toolCalls < 1) return;
+    const t = workRecallStepText(content, process.env);
+    if (t !== null) this.workRecallStepText = t;
+  }
+
+  /**
    * Mid-loop work-recall lens (docs/RECALL_STANDING_RULES_SPEC.md "Mid-loop work recall"). OUTERMOST lens. Returns the SAME object when the lever
    * is off (bench/headless byte-identity). Otherwise: notes the call and, when the throttle is due, PREPENDS the deterministic prior-context
    * reminder to THIS result (no model call, no background work). Never delays or fails a tool result.
@@ -11697,10 +11711,17 @@ export class CortexOrchestrator {
         result,
         state,
         projectDir: this.config.projectPath,
+        // memory files the per-prompt recall already injected this session are not candidates (read-only accessor, evaluated at fire time)
+        injectedFiles: () => this.recallSession?.injectedPaths() ?? [],
+        statement: this.workRecallStepText,
+        sessionId: () => this.currentSessionId ?? undefined,
         // engagement evidence: numbers + file basenames + a hash, never the reminder's quoted text
         onFire: (e) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_reminder', ...e } }).catch(() => {}); },
         // a fire that emitted nothing: "0 reminders" must be distinguishable from "never ran"
         onPass: (r) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_pass', ...r } }).catch(() => {}); },
+        // the reference search (second part): one row per finished search, one per delivery; numbers, labels, basenames and a hash only
+        onSearch: (e) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_search', ...e } }).catch(() => {}); },
+        onRefs: (e) => { void store?.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', toolName: toolUse.name, detail: { kind: 'work_recall_refs', ...e } }).catch(() => {}); },
       });
     } catch { return result; }
   }

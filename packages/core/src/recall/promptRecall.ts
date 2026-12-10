@@ -663,7 +663,7 @@ export function focusPassage(passage: string, query: string | undefined, max: nu
 const RECALL_INTRO = 'RECALL (automatic — local memory/skills/knowledge ranked against THIS prompt; each line carries an EXCERPT of the matching passage, not the whole file: open the file for the full text and verify against primaries before acting; "never"/"mine to run" lines are the operator\'s standing rules):';
 
 /** `<date>-<harness>-<sid8>-seg0001.md` → `history 2026-12-08 some-harness` (the label of a history hit). */
-function historyLabel(file: string): string {
+export function historyLabel(file: string): string {
   const m = /^(\d{4}-\d\d-\d\d)-(.+)-[0-9a-f]{8}-seg\d+(?:p\d+)?\.md$/.exec(path.basename(file));
   return m ? `history ${m[1]} ${m[2]}` : 'history';
 }
@@ -729,10 +729,25 @@ export function historyPointer(q: string, canonTools = false): string | null {
 /** A history pointer is not repeated within this many prompts. */
 export const HISTORY_POINTER_COOLDOWN = 5;
 
+/**
+ * The injection floor, as ONE pure function (the per-prompt session and the work-recall reference search both use it): a hit passes when its score
+ * clears `minScore`, or when it is the curated top hit and ISOLATED (>= ISOLATED_MIN_SCORE and >= ISOLATED_MIN_GAP ahead of the next curated hit).
+ * The isolated rule is about CURATED hits (memory / skills / knowledge): raw session history is scored on another scale, so it neither makes a
+ * curated #1 look crowded nor is admitted through the exception.
+ */
+export function passInjectionFloor(hits: RecallHit[], minScore: number): RecallHit[] {
+  const curated = hits.filter((h) => h.label !== 'history');
+  const top = curated[0]; const second = curated[1]?.score ?? 0;
+  const isolated = !!top && top.score >= ISOLATED_MIN_SCORE && top.score - second >= ISOLATED_MIN_GAP;
+  return hits.filter((h) => h.score >= minScore || (h === top && isolated));
+}
+
 /** Per-session bookkeeping: at most `max` injections per RECALL_WINDOW_PROMPTS prompts, a file not repeated within COOLDOWN_PROMPTS prompts. */
 export class RecallSession {
   private prompts = 0; private injectedAt: number[] = []; private seen = new Map<string, number>();
   lastSkip: RecallSkipReason | null = null;
+  /** Read-only: the absolute paths of every file this session's per-prompt recall has injected so far (the work-recall lens skips them). */
+  injectedPaths(): string[] { return [...this.seen.keys()]; }
   private lastPointerAt = -99; private pointerPrompts = 0;
   /** True at most once per HISTORY_POINTER_COOLDOWN prompts (call once per prompt). */
   pointerDue(): boolean { this.pointerPrompts++; if (this.pointerPrompts - this.lastPointerAt <= HISTORY_POINTER_COOLDOWN) return false; this.lastPointerAt = this.pointerPrompts; return true; }
@@ -747,10 +762,7 @@ export class RecallSession {
     // admitted too; ties between several related memories still need the full floor.
     // The isolated-top rule is about CURATED hits (memory / skills / knowledge): raw session history is scored on another scale and must not make a
     // curated #1 look crowded, nor be admitted through it.
-    const curated = hits.filter((h) => h.label !== 'history');
-    const top = curated[0]; const second = curated[1]?.score ?? 0;
-    const isolated = !!top && top.score >= ISOLATED_MIN_SCORE && top.score - second >= ISOLATED_MIN_GAP;
-    const passing = hits.filter((h) => h.score >= this.minScore || (h === top && isolated));
+    const passing = passInjectionFloor(hits, this.minScore);
     // Session history may take at most HISTORY_MAX_SLOTS of the TOP_K slots, so the long tail cannot crowd out curated memory.
     const out: RecallHit[] = []; let hist = 0;
     for (const h of passing) {
