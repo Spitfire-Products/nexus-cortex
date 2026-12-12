@@ -3,7 +3,7 @@
  * List all providers
  */
 
-import { CortexClient } from '../../client/CortexClient.js';
+import { OrchestratorClient } from '../../orchestrator/OrchestratorClient.js';
 import { ConfigManager } from '../../config/ConfigManager.js';
 import { ThemeManager } from '../../themes/ThemeManager.js';
 
@@ -43,14 +43,25 @@ export function groupModelsByProvider(response: any): ProviderSummary[] {
 export async function modelsProviders(
   options: ModelsProvidersOptions = {}
 ): Promise<void> {
-  const config = await ConfigManager.load();
-  const serverUrl = options.serverUrl || config.serverUrl || 'http://localhost:4000';
   const theme = ThemeManager.getTheme();
-  const client = new CortexClient(serverUrl);
+
+  // Same client, mode rule and serverUrl resolution as `cortex models list`:
+  // direct mode runs in-process and needs no running server.
+  const mode = process.env.CORTEX_MODE === 'server' ? 'server' : 'direct';
+  const serverUrl = options.serverUrl || ConfigManager.get('serverUrl');
+  const client = new OrchestratorClient({
+    mode,
+    serverUrl,
+    debug: process.env.DEBUG === 'true'
+  });
 
   try {
-    // Providers are derived from GET /models (there is no /models/providers route)
-    const providers = groupModelsByProvider(await client.get('/models'));
+    await client.initialize();
+    const models = await client.listModels();
+    // Providers are derived from the model list (there is no providers route)
+    const providers = groupModelsByProvider({
+      data: models.map((m: any) => ({ id: m?.id, owned_by: m?.owned_by }))
+    });
 
     // JSON output
     if (options.json) {
@@ -71,7 +82,11 @@ export async function modelsProviders(
     console.log();
 
   } catch (error: any) {
-    console.error(theme.colors.error(`Error: ${error.message}`));
-    process.exit(1);
+    const target = mode === 'server' ? `mode server, ${serverUrl || 'default server URL'}` : 'mode direct';
+    console.error(theme.colors.error(`Error: could not list models (${target}): ${error?.message ?? error}`));
+    process.exitCode = 1;
+  } finally {
+    // Release MCP sockets / watchers so the process exits instead of hanging
+    await client.disconnect();
   }
 }
