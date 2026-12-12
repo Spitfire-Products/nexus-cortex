@@ -2,7 +2,7 @@
 
 Operator direction 12-06: an optional package, installed like `@nexus-cortex/browser` / `@nexus-cortex/desktop`, that gives the agent AND the user a cited
 semantic answer over a corpus — first the nexus-cortex library docs themselves (the way a company points an Inkeep-style docs bot at its documentation),
-then any user-specified corpus: e.g. install on a CRD server, point it at their SOP database, put a search box in front of it on the intranet.
+then any user-specified corpus: e.g. install on a company server, point it at their SOP database, put a search box in front of it on the intranet.
 Name: **`@nexus-cortex/librarian`** (binary `nexus-librarian`, user verb `/ask`, `cortex ask`). License: **AGPL-3.0-only OR LicenseRef-Spitfire-Commercial**,
 same as browser/desktop (the commercial licence covers per-customer installs). It is a SEPARATE package/repo (`nexus-cortex-librarian`): excluded from
 the main export (`deploy-nexus-cortex.sh` --exclude), ignored by changesets, released like desktop (a private release channel + npm).
@@ -19,7 +19,7 @@ the main export (`deploy-nexus-cortex.sh` --exclude), ignored by changesets, rel
 ## Corpora (config, no code)
 `~/.cortex/corpora.json` (user) and `<project>/.cortex/corpora.json` (project, wins by id), or `$LIBRARIAN_CONFIG`:
 ```json
-{ "corpora": [ { "id": "crd-sops", "title": "CRD SOPs", "paths": ["/srv/sops"], "extensions": [".md", ".txt", ".html"], "exclude": ["archive"] } ],
+{ "corpora": [ { "id": "shop-sops", "title": "Shop SOPs", "paths": ["/srv/sops"], "extensions": [".md", ".txt", ".html"], "exclude": ["archive"] } ],
   "answer": { "provider": "extractive" | "openai-compatible", "baseUrl": "http://localhost:11434/v1", "model": "llama3.1:8b", "apiKeyEnv": "OPENAI_API_KEY" } }
 ```
 Built-in corpus `cortex-docs` (later): the public docs/user guide snapshot bundled in the package (public text only; leak gate like the scaffold).

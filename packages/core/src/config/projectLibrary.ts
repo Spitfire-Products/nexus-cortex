@@ -391,8 +391,10 @@ export async function librarySlotSearch(o: { query: string; cwd: string; call: L
     // Words-only is precise and returns in milliseconds; `/ask` and the agent's own corpus_search calls keep the semantic leg.
     const r = await o.call('corpus_search', { query: o.query, k: 3, cwd: o.cwd, lexical: true });
     if (r.isError) return { hits: [], skipped: 'error' };
-    const rows = parseJson(r.text);
-    if (!Array.isArray(rows)) return { hits: [], skipped: 'error' };
+    // package 0.1.0 returned the hit rows as the array itself; 0.1.1+ returns { searched, notSearched, note?, hits } — both are read
+    const parsed = parseJson(r.text);
+    const rows = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { hits?: unknown }).hits)) ? (parsed as { hits: unknown[] }).hits : null;
+    if (!rows) return { hits: [], skipped: 'error' };
     const byId = new Map(allowed.map((c) => [c.id, c]));
     const hits: LibrarySlotHit[] = [];
     for (const x of rows) {

@@ -10,14 +10,14 @@
 import { askAnythingRequest, librarianAvailable as coreLibrarianAvailable, type AskRunOptions } from '@nexus-cortex/core';
 
 /** The CLI has no render loop to protect and a human waiting on a local model: a longer leash and a bigger cap than the TUI's 60 s / 200 KB. */
-const CLI_LIMITS: AskRunOptions = { timeoutMs: 5 * 60_000, maxBytes: 5 * 1024 * 1024, usage: 'usage: cortex ask <question>   (cortex ask --search <query> for passages only)' };
+const CLI_LIMITS: AskRunOptions = { timeoutMs: 5 * 60_000, maxBytes: 5 * 1024 * 1024, usage: 'usage: cortex ask <question>   (--search for passages only, --all for every library, --corpus <id> for one)' };
 
 export function librarianAvailable(): boolean {
   return coreLibrarianAvailable();
 }
 
 /** Run `cortex ask`: `nexus-ontology` first when it is set up, else `nexus-librarian ask|search …`, with the user's words. Returns the process exit code (2 = not installed / bad usage). */
-export async function runAsk(words: string[], opts: { search?: boolean; corpus?: string; k?: number; json?: boolean; library?: boolean } = {}): Promise<number> {
+export async function runAsk(words: string[], opts: { search?: boolean; corpus?: string; all?: boolean; k?: number; json?: boolean; library?: boolean } = {}): Promise<number> {
   const { library, ...req } = opts;
   // --library / --search / --corpus / -k / --json = the librarian only; otherwise a data source (when set up) is tried first, see core askAnything.
   const r = await askAnythingRequest({ question: words.join(' '), ...req }, { ...CLI_LIMITS, ...(library ? { libraryOnly: true } : {}) });

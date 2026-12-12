@@ -23,7 +23,7 @@ function fake(check: (name: string, input: unknown) => Promise<{ allowed: boolea
   for (const k of ['getMcpServerForTool', 'getRawMcpToolName', 'isRetryableError']) self[k] = proto[k];
   return { self, callTool, checkPermission };
 }
-const TOOLS = ['corpus_list', 'corpus_search', 'corpus_answer', 'corpus_add', 'corpus_remove', 'corpus_refresh'].map((name) => ({ serverName: 'nexus-librarian', name }));
+const TOOLS = ['corpus_list', 'corpus_search', 'corpus_answer', 'corpus_add', 'corpus_remove', 'corpus_refresh', 'corpus_scope'].map((name) => ({ serverName: 'nexus-librarian', name }));
 const run = async (self: any, name: string, input: object = { path: '/docs' }) => (await proto.handleToolCalls.call(self, [{ id: 'u1', name, input }], new AbortController().signal))[0];
 
 describe('write-class MCP tools are gated in the MCP branch', () => {
@@ -38,10 +38,10 @@ describe('write-class MCP tools are gated in the MCP branch', () => {
     const r = await run(self, 'nexus-librarian__corpus_remove', { id: 'x' });
     expect(checkPermission).toHaveBeenCalledTimes(1); expect(callTool).toHaveBeenCalledTimes(1); expect(callTool.mock.calls[0]!.slice(0, 3)).toEqual(['nexus-librarian', 'corpus_remove', { id: 'x' }]); expect(r.is_error).toBeFalsy(); expect(r.content).toContain('ran corpus_remove');
   });
-  it('all three write tools ask; corpus_list / corpus_search / corpus_answer are never asked and always run', async () => {
+  it('all four write tools ask; corpus_list / corpus_search / corpus_answer are never asked and always run', async () => {
     const { self, callTool, checkPermission } = fake(() => ({ allowed: true }), TOOLS);
-    for (const t of ['corpus_add', 'corpus_remove', 'corpus_refresh']) await run(self, `nexus-librarian__${t}`);
-    expect(checkPermission.mock.calls.map((c) => c[0])).toEqual(['nexus-librarian__corpus_add', 'nexus-librarian__corpus_remove', 'nexus-librarian__corpus_refresh']);
+    for (const t of ['corpus_add', 'corpus_remove', 'corpus_refresh', 'corpus_scope']) await run(self, `nexus-librarian__${t}`);
+    expect(checkPermission.mock.calls.map((c) => c[0])).toEqual(['nexus-librarian__corpus_add', 'nexus-librarian__corpus_remove', 'nexus-librarian__corpus_refresh', 'nexus-librarian__corpus_scope']);
     checkPermission.mockClear(); callTool.mockClear();
     for (const t of ['corpus_list', 'corpus_search', 'corpus_answer']) await run(self, `nexus-librarian__${t}`, { query: 'x y' });
     expect(checkPermission).not.toHaveBeenCalled(); expect(callTool).toHaveBeenCalledTimes(3);

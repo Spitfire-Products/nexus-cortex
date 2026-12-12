@@ -47,6 +47,24 @@ describe('surfaceStatusLines', () => {
     const t0 = Date.now(); const slow = await surfaceStatusLines('librarian', { env: { PATH: dir }, run: { timeoutMs: 300 } }); expect(Date.now() - t0).toBeLessThan(3000);
     expect(slow.join('\n')).toMatch(/corpora: 1/); expect(slow.join('\n')).not.toMatch(/semantic search/);
   });
+  it('librarian (0.1.1 binary): every registered library with its scope, then what is not searched here and how to reach it; the semantic line says which were not checked', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-'));
+    const status = JSON.stringify({ cwd: '/work', registered: 3, searchedHere: 1, libraries: [{ id: 'canon-history', inScope: true, everywhere: true, files: 746, lastIndexed: '2026-12-11T22:58:00Z' }, { id: 'knowledge', root: '/k', inScope: false, everywhere: false, files: 38, lastIndexed: '2026-12-11T22:50:00Z', otherTypes: { '.docx': 191, '.pdf': 85 } }, { id: 'cortex-docs', builtin: true, inScope: false, everywhere: false, files: null, lastIndexed: null }] });
+    const doctor = JSON.stringify({ ok: true, corpora: [{ id: 'canon-history', status: 'ok' }], libraries: [{ id: 'canon-history', checked: true }, { id: 'knowledge', checked: false }] });
+    bin('nexus-librarian', `case "$1" in status) echo '${status}';; doctor) echo '${doctor}';; *) echo '[]';; esac`);
+    const text = (await surfaceStatusLines('librarian', { env: { PATH: dir } })).join('\n');
+    expect(text).toMatch(/corpora: 3 registered; a question from \/work searches 1 of them/); expect(text).toMatch(/knowledge  in scope here: NO  everywhere: no  38 files, indexed 2026-12-11T22:50:00Z  \(root \/k\)/);
+    expect(text).toMatch(/knowledge: not indexed — unsupported type: 191 .docx, 85 .pdf/); expect(text).toMatch(/not searched from here: knowledge — cortex ask --all, cortex ask --corpus <id>, or cortex librarian scope <id> --everywhere/);
+    expect(text).toMatch(/semantic search: ok for canon-history; not checked here: knowledge \(out of scope: nexus-librarian doctor --all\)/);
+  });
+  it('ontology (0.1.1 binary): lists each source with default / reviewed / read-only / in scope, the next step for a draft, and says an agent call asks but a typed command does not', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-'));
+    const j = JSON.stringify({ sources: [{ name: 'orders', kind: 'sqlite', where: '/d/orders.db', reviewed: false, default: true, inScope: true }, { name: 'shop', kind: 'sqlite', where: '/d/shop.db', reviewed: true, default: false, inScope: false }], message: 'From /d, a question uses "orders".' });
+    bin('nexus-ontology', `echo '${j}'`);
+    const text = (await surfaceStatusLines('ontology', { env: { PATH: dir }, cwd: dir, home: dir })).join('\n');
+    expect(text).toMatch(/sources: 2 connected/); expect(text).toMatch(/\* orders  sqlite  \/d\/orders\.db  \[default · UNREVIEWED draft · read-only · in scope here\]/); expect(text).toMatch(/shop  sqlite  \/d\/shop\.db  \[reviewed · read-only\]/);
+    expect(text).toMatch(/next: look at the draft of "orders", then cortex ontology approve orders/); expect(text).toMatch(/when the AGENT calls them you are asked first/); expect(text).toMatch(/the commands you type yourself/);
+  });
   it('ontology: reports the config file it finds (existence only) or says to create one', async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-'));
     const cfg = path.join(dir, 'o.json'); fs.writeFileSync(cfg, '{}');

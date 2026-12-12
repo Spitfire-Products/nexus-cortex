@@ -124,7 +124,7 @@ describe('parseDataInput', () => {
     expect(parseDataInput('how many tubes')).toEqual({ question: 'how many tubes' });
   });
   it('--source and --choose lead the line (any order, = form, repeatable, quoted values)', () => {
-    expect(parseDataInput('--source crd --choose cost=material --choose "waste kind=dross" total waste')).toEqual({ question: 'total waste', source: 'crd', choose: ['cost=material', 'waste kind=dross'] });
+    expect(parseDataInput('--source plant --choose cost=material --choose "waste kind=dross" total waste')).toEqual({ question: 'total waste', source: 'plant', choose: ['cost=material', 'waste kind=dross'] });
     expect(parseDataInput(`--choose='a=b c' --source=x q`)).toEqual({ question: 'q', source: 'x', choose: ['a=b c'] });
   });
   it('flags after the question stay part of the question', () => {
@@ -146,7 +146,7 @@ describe('parseDataInput', () => {
 describe('buildOntologyArgs', () => {
   it('the question is ONE element; source, choices and --json follow it', () => {
     expect(buildOntologyArgs({ question: 'a b c' })).toEqual(['ask', 'a b c', '--json']);
-    expect(buildOntologyArgs({ question: 'q', source: 'crd', choose: ['a=b', 'c=d'] })).toEqual(['ask', 'q', '--source', 'crd', '--choose', 'a=b', '--choose', 'c=d', '--json']);
+    expect(buildOntologyArgs({ question: 'q', source: 'plant', choose: ['a=b', 'c=d'] })).toEqual(['ask', 'q', '--source', 'plant', '--choose', 'a=b', '--choose', 'c=d', '--json']);
   });
 });
 
@@ -181,9 +181,9 @@ describe('askData', () => {
     const bin = path.join(dir, 'nexus-ontology');
     fs.writeFileSync(bin, `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a" >> "${out}"; done\necho '{"status":"ok","summary":"fine"}'\n`); fs.chmodSync(bin, 0o755);
     const q = `what is "$(touch ${dir}/pwned)" \`touch ${dir}/pwned2\`; touch ${dir}/pwned3 && echo 'x'`;
-    const r = await askDataFromText(`--source crd --choose cost=material ${q}`, { resolveBinary: () => bin });
+    const r = await askDataFromText(`--source plant --choose cost=material ${q}`, { resolveBinary: () => bin });
     expect(r).toEqual({ ok: true, text: '[ok] fine', exitCode: 0, status: 'ok' });
-    expect(fs.readFileSync(out, 'utf8').split('\0').slice(0, -1)).toEqual(['ask', q, '--source', 'crd', '--choose', 'cost=material', '--json']);
+    expect(fs.readFileSync(out, 'utf8').split('\0').slice(0, -1)).toEqual(['ask', q, '--source', 'plant', '--choose', 'cost=material', '--json']);
     expect(fs.readdirSync(dir).filter((f) => f.startsWith('pwned'))).toEqual([]);
   });
   it.runIf(posix)('each of the four statuses: status parsed, text rendered, ok only for ok, exit code from the child', async () => {

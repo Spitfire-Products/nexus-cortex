@@ -17,12 +17,14 @@ export type { AskResult, AskRunOptions };
 
 export const LIBRARIAN_BIN = 'nexus-librarian';
 export const LIBRARIAN_NOT_INSTALLED = 'The librarian package is not installed. Install it with: npm install -g @nexus-cortex/librarian  (then point it at a folder of documents: cortex librarian add <folder>, or ask the agent to)';
-export const ASK_USAGE = 'usage: /ask [--search] [--corpus <id>] [-k <n>] <question>';
+export const ASK_USAGE = 'usage: /ask [--search] [--all | --corpus <id>] [-k <n>] <question>';
 
 export interface AskRequest {
   question: string;
   search?: boolean;
   corpus?: string;
+  /** search every registered library, whatever the directory (the librarian's --all) */
+  all?: boolean;
   k?: number;
   json?: boolean;
 }
@@ -36,6 +38,7 @@ export function librarianAvailable(env: NodeJS.ProcessEnv = process.env): boolea
 export function buildLibrarianArgs(req: AskRequest): string[] {
   const args = [req.search ? 'search' : 'ask', req.question];
   if (req.corpus) args.push('--corpus', req.corpus);
+  if (req.all) args.push('--all');
   if (req.k) args.push('-k', String(req.k));
   if (req.json) args.push('--json');
   return args;
@@ -47,7 +50,7 @@ export interface ParsedAskInput extends AskRequest {
 }
 
 /**
- * Parse the text after `/ask`: the simple flags (`--search`, `--corpus <id>` / `--corpus=<id>`, `-k <n>` / `-k=<n>`) are taken only while they
+ * Parse the text after `/ask`: the simple flags (`--search`, `--all`, `--corpus <id>` / `--corpus=<id>`, `-k <n>` / `-k=<n>`) are taken only while they
  * lead the line; everything from the first other token on is the question, verbatim (quotes, `$(…)`, backticks, `;` untouched).
  */
 export function parseAskInput(text: string): ParsedAskInput {
@@ -56,6 +59,7 @@ export function parseAskInput(text: string): ParsedAskInput {
   for (;;) {
     let m: RegExpMatchArray | null;
     if ((m = rest.match(/^--search(?:\s+|$)/))) { out.search = true; rest = rest.slice(m[0].length); continue; }
+    if ((m = rest.match(/^--all(?:\s+|$)/))) { out.all = true; rest = rest.slice(m[0].length); continue; }
     if ((m = rest.match(/^--corpus(?:=|\s+)(\S+)(?:\s+|$)/))) { out.corpus = m[1]!; rest = rest.slice(m[0].length); continue; }
     if ((m = rest.match(/^-k(?:=|\s+)(\S+)(?:\s+|$)/))) {
       const n = Number(m[1]);

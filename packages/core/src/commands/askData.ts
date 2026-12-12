@@ -42,6 +42,9 @@ export interface DataAnswer {
   warnings?: string[];
   /** the source's ontology is an unapproved auto-draft: the figures are provisional (the warning sentence is in `warnings`) */
   unreviewed?: boolean;
+  /** words of the question were not used by any definition: the figure answers it WITHOUT them (the sentence is in `warnings`; `ignored` lists the words) */
+  partial?: boolean;
+  ignored?: string[];
   clarifications?: Array<{ kind: string; mention: string; question: string; interpretations: Array<{ id: string; label: string; definition?: string }> }>;
   missing?: string[];
   reason?: string;
@@ -125,7 +128,7 @@ export function renderDataAnswer(a: DataAnswer, opts: { maxRows?: number } = {})
     }
     L.push('', 'Ask again with the choice added, e.g. --choose "<mention>=<id>" before the question.');
   } else {
-    L.push(`[${a.status}] ${a.summary ?? ''}`.trimEnd());
+    L.push(`[${a.status}${a.partial ? ', partial' : ''}] ${a.summary ?? ''}`.trimEnd());
     if ((a.status === 'unanswerable' || a.status === 'refused') && a.reason && !(a.summary ?? '').includes(a.reason)) L.push(`reason: ${a.reason}`);
     const table = renderTable(a, maxRows);
     if (table.length) L.push('', ...table);

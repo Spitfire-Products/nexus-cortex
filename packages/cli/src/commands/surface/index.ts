@@ -30,6 +30,12 @@ export async function runSurface(kind: SurfaceKind, action: string | undefined, 
   if (action && isSurfaceSetupVerb(kind, action)) return runSurfaceSetupVerb(kind, action, rest, opts);
   const spec = SURFACE_SPECS[kind];
   switch (action ?? 'status') {
+    case 'list': {   // the obvious verb: the librarian's libraries / the ontology's sources
+      if (kind === 'ontology') return runSurfaceSetupVerb(kind, 'sources', rest, opts);
+      if (opts.json) { console.log(JSON.stringify(resolveSurface(kind))); return 0; }
+      for (const l of await surfaceStatusLines(kind)) console.log(l);
+      return 0;
+    }
     case 'status': {
       if (opts.json) { console.log(JSON.stringify(resolveSurface(kind))); return 0; }
       for (const l of await surfaceStatusLines(kind)) console.log(l);
@@ -41,7 +47,8 @@ export async function runSurface(kind: SurfaceKind, action: string | undefined, 
       setSwitch(kind, value);
       const r = resolveSurface(kind);
       if (!r.using) { console.log(`${spec.envKey}=${value} saved, but ${r.reason}.`); return 1; }
-      console.log(`${spec.envKey}=${value} — new sessions get ${spec.tools.join(', ')} (${spec.server}), connected in-process.`);
+      console.log(`${spec.envKey}=${value} — new sessions get ${spec.tools.join(', ')} (${spec.server}), connected in-process. A session that is already running does NOT have them: restart cortex or start a new session.`);
+      console.log(`Use: ${spec.use} To set it up: ${kind === 'librarian' ? 'cortex librarian add <folder>' : 'cortex ontology connect --sqlite <file> | --stdb <database>'}, or ask the agent (${spec.setupTools.join(', ')}: each asks you first; your own terminal commands do not ask).`);
       if (value === 'auto') console.log('Automatic project library: in a terminal session, a folder with enough documents gets a searchable library built in the background (docs only, nothing written in the folder; one line tells you). Sub-agents and headless runs never build or change one. Undo for a folder: cortex librarian remove <id>; let it try again: cortex librarian forget <dir>.');
       return 0;
     }
@@ -59,7 +66,7 @@ export async function runSurface(kind: SurfaceKind, action: string | undefined, 
       return 0;
     }
     default:
-      console.error(`usage: cortex ${kind} status | install | enable${kind === 'librarian' ? ' [--auto]' : ''} | disable${kind === 'librarian' ? ' | forget [dir] | add <dir> | remove <id> | refresh [id] | scope' : ' | detect [dir] | connect --sqlite <file>|--stdb <database> | approve <name> | remove <name> | sources'}`);
+      console.error(`usage: cortex ${kind} status | list | install | enable${kind === 'librarian' ? ' [--auto]' : ''} | disable${kind === 'librarian' ? ' | forget [dir] | add <dir> | remove <id> | refresh [id] | scope' : ' | detect [dir] | connect --sqlite <file>|--stdb <database> | approve <name> | remove <name> | sources'}`);
       return 2;
   }
 }

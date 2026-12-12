@@ -248,6 +248,11 @@ describe('the recall slot search (corpus_list + corpus_search under one box)', (
     expect(r).toMatchObject({ asked: true, hits: [{ corpus: 'project', file: 'guide/setup.md', heading: 'Install', start: 12, end: 30, root: proj }, { file: 'b.md' }] });
     expect(r.skipped).toBeUndefined();
   });
+  it('package 0.1.1 returns { searched, notSearched, hits }: the slot reads the hits from it exactly as from the old bare array', async () => {
+    const f = fake({ corpora: [{ id: 'project', root: proj, paths: [proj], inScope: true }], search: ok({ searched: ['project'], notSearched: [], hits: [row()] }) });
+    const r = await librarySlotSearch({ query: 'how do I install', cwd: proj, call: f.call, timeoutMs: 500, nexusRepo: false });
+    expect(r).toMatchObject({ asked: true, hits: [{ corpus: 'project', file: 'guide/setup.md', start: 12, end: 30 }] }); expect(r.skipped).toBeUndefined();
+  });
   it('the built-in cortex-docs corpus is never used: only the built-in in scope -> no search at all; its rows are dropped when mixed', async () => {
     const onlyBuiltin = fake({ corpora: [] });
     expect(await librarySlotSearch({ query: 'q q q', cwd: proj, call: onlyBuiltin.call, nexusRepo: false })).toMatchObject({ hits: [], asked: false, skipped: 'no-corpus' });

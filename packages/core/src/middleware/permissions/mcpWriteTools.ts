@@ -4,14 +4,14 @@
  * orchestrator asks the permission system about it under its canonical `<server>__<tool>` name — the same graylist tier `Write` / `Edit` have: the
  * user is asked unless the session auto-approves (auto-approve / YOLO), and a permission profile cannot turn it into a silent allow.
  *
- * Today: the optional librarian's setup tools (`corpus_add`, `corpus_remove`, `corpus_refresh`) and the optional ontology's (`data_connect`, `data_approve`,
+ * Today: the optional librarian's setup tools (`corpus_add`, `corpus_remove`, `corpus_refresh`, `corpus_scope`) and the optional ontology's (`data_connect`, `data_approve`,
  * `data_remove`). They only read documents / connect a database READ-ONLY and write the package's own config, index and draft files, but they change what
  * the agent will later answer from, so the user says yes first. `corpus_list`, `corpus_search`, `corpus_answer`, `data_describe`, `data_query`,
  * `data_sql` and `data_detect` (it only looks) stay read-class (never asked).
  * A server that is not connected never reaches this table, so with NEXUS_LIBRARIAN / NEXUS_ONTOLOGY unset nothing here is ever consulted.
  */
 export const MCP_WRITE_TOOLS: Readonly<Record<string, readonly string[]>> = {
-  'nexus-librarian': ['corpus_add', 'corpus_remove', 'corpus_refresh'],
+  'nexus-librarian': ['corpus_add', 'corpus_remove', 'corpus_refresh', 'corpus_scope'],
   'nexus-ontology': ['data_connect', 'data_approve', 'data_remove'],
 };
 

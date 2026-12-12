@@ -1,7 +1,7 @@
 # @nexus-cortex/ontology — ask your databases in plain language (SPEC, 2026-12-06)
 
 Operator direction 12-06: a package (sibling of `@nexus-cortex/librarian`) that points the harness at a database, builds a relational ONTOLOGY over it (the idea behind
-NVIDIA's Auto-Ontology: a semantic layer between business words and tables), and answers structured questions in natural language. Worked example (CRD, a tube/steel shop):
+NVIDIA's Auto-Ontology: a semantic layer between business words and tables), and answers structured questions in natural language. Worked example (a tube/steel shop):
 *"what was the total cost of 4130 waste over 2" diameter and below 4" diameter tubes processed in the last quarter?"* → one number (or a small table), the exact query that
 produced it, and the definitions it relied on. Same licence/packaging as librarian and desktop: AGPL-3.0-only OR commercial, separate package + repo, excluded from the main export.
 
@@ -34,7 +34,7 @@ SQLite (prototype, tests), PostgreSQL, MySQL/MariaDB, SQL Server (ODBC); adapter
 
 ## Measurement (skill `harness-lever-development`)
 `nexus-ontology eval golden.yaml`: question → gold SQL/result; EXECUTION accuracy (result sets equal), not SQL string match; plus ambiguity-handling cases (must ask, not guess) and refusal cases (write attempts,
-excluded columns). The CRD sample question is the first golden case. A synthetic manufacturing database (tubes, heats, operations, scrap ledger, costs, fiscal calendar) is the test fixture: NEVER real customer data in the repo.
+excluded columns). The sample question is the first golden case. A synthetic manufacturing database (tubes, heats, operations, scrap ledger, costs, fiscal calendar) is the test fixture: NEVER real customer data in the repo.
 
 ## Safety
 Read-only role mandatory (the package refuses a connection that can write); SQL allow-list parser; no DDL/DML ever; statement timeout; row cap; audit log of every question → SQL → rowcount; excluded columns never selected or sampled;

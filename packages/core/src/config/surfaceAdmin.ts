@@ -23,12 +23,19 @@ export interface SurfaceSpec {
   packageName: string;
   bin: string;
   server: 'nexus-librarian' | 'nexus-ontology';
+  /** the question tools */
   tools: string[];
+  /** the tools that change something (the agent asks you first) */
+  setupTools: string[];
+  /** one plain sentence: which tool for what (printed by `enable`) */
+  use: string;
 }
 
 export const SURFACE_SPECS: Record<SurfaceKind, SurfaceSpec> = {
-  librarian: { kind: 'librarian', envKey: 'NEXUS_LIBRARIAN', packageName: LIBRARIAN_PACKAGE, bin: LIBRARIAN_BIN, server: 'nexus-librarian', tools: ['corpus_list', 'corpus_search', 'corpus_answer'] },
-  ontology: { kind: 'ontology', envKey: 'NEXUS_ONTOLOGY', packageName: ONTOLOGY_PACKAGE, bin: ONTOLOGY_BIN, server: 'nexus-ontology', tools: ['data_describe', 'data_query', 'data_sql'] },
+  librarian: { kind: 'librarian', envKey: 'NEXUS_LIBRARIAN', packageName: LIBRARIAN_PACKAGE, bin: LIBRARIAN_BIN, server: 'nexus-librarian', tools: ['corpus_list', 'corpus_search', 'corpus_answer'], setupTools: ['corpus_add', 'corpus_scope', 'corpus_refresh', 'corpus_remove'],
+    use: 'corpus_answer for a question about your documents (cited answer), corpus_search to find the passages, corpus_list to see which libraries exist and which are searched from the current directory.' },
+  ontology: { kind: 'ontology', envKey: 'NEXUS_ONTOLOGY', packageName: ONTOLOGY_PACKAGE, bin: ONTOLOGY_BIN, server: 'nexus-ontology', tools: ['data_describe', 'data_query', 'data_sql'], setupTools: ['data_detect', 'data_connect', 'data_approve', 'data_remove'],
+    use: 'data_query for a figure from your database in plain language, data_describe for what can be asked, data_sql for a structured query when the names are known.' },
 };
 
 export function resolveSurface(kind: SurfaceKind, env: NodeJS.ProcessEnv = process.env): OptionalSurface {
@@ -42,11 +49,46 @@ async function librarianSemanticLine(env: NodeJS.ProcessEnv, run?: AskRunOptions
   try {
     const r = await runOptionalBinary({ bin: LIBRARIAN_BIN, args: ['doctor', '--json'], notInstalledText: LIBRARIAN_NOT_INSTALLED }, { timeoutMs: 30_000, env, ...run });
     if (r.timedOut || r.notInstalled) return null;
-    const j = JSON.parse(r.stdout) as { corpora?: Array<{ id?: unknown; status?: unknown; degraded?: unknown }> };   // exit 1 = degraded: the JSON is still on stdout
+    const j = JSON.parse(r.stdout) as { corpora?: Array<{ id?: unknown; status?: unknown; degraded?: unknown }>; libraries?: Array<{ id?: unknown; checked?: unknown }> };   // exit 1 = degraded: the JSON is still on stdout
     if (!Array.isArray(j.corpora) || !j.corpora.length) return null;
     const bad = j.corpora.filter((c) => c && c.status === 'degraded');
-    if (bad.length) return `  semantic search: DEGRADED — ${bad.map((c) => `${String(c.id)} (${c.degraded === 'timeout' ? 'not answering in time' : c.degraded === 'absent' ? 'sgrep not installed' : 'sgrep failed'})`).join(', ')}: results use word matching only (details: nexus-librarian doctor)`;
-    return j.corpora.some((c) => c && c.status === 'ok') ? '  semantic search: ok' : '  semantic search: off (switched off for the libraries checked)';
+    // 0.1.1 binaries also list EVERY registered library: say how many were checked (doctor only looks at the libraries that cover the current directory unless --all)
+    const notChecked = Array.isArray(j.libraries) ? j.libraries.filter((l) => l && l.checked === false).map((l) => String(l.id)) : [];
+    const tail = notChecked.length ? `; not checked here: ${notChecked.join(', ')} (out of scope: nexus-librarian doctor --all)` : '';
+    if (bad.length) return `  semantic search: DEGRADED — ${bad.map((c) => `${String(c.id)} (${c.degraded === 'timeout' ? 'not answering in time' : c.degraded === 'absent' ? 'sgrep not installed' : 'sgrep failed'})`).join(', ')}: results use word matching only (details: nexus-librarian doctor)${tail}`;
+    return (j.corpora.some((c) => c && c.status === 'ok') ? '  semantic search: ok' : '  semantic search: off (switched off for the libraries checked)') + (notChecked.length ? ` for ${j.corpora.map((c) => String(c.id)).join(', ')}${tail}` : '');
+  } catch { return null; }
+}
+
+interface LibraryStatusJson { cwd?: string; registered?: number; searchedHere?: number; libraries?: Array<{ id?: string; root?: string; builtin?: boolean; inScope?: boolean; everywhere?: boolean; files?: number | null; lastIndexed?: string | null; otherTypes?: Record<string, number> }> }
+/** Every registered library with its scope, from `nexus-librarian status --json` (0.1.1+); null when the binary is older or says nothing usable (the caller falls back to the plain count). */
+async function librarianLibraryLines(env: NodeJS.ProcessEnv, run?: AskRunOptions): Promise<string[] | null> {
+  try {
+    const r = await runOptionalBinary({ bin: LIBRARIAN_BIN, args: ['status', '--json'], notInstalledText: LIBRARIAN_NOT_INSTALLED }, { timeoutMs: 15_000, env, ...run });
+    if (!r.ok || r.timedOut || r.notInstalled) return null;
+    const j = JSON.parse(r.stdout) as LibraryStatusJson; if (!Array.isArray(j.libraries)) return null;
+    const n = j.libraries.length; const cwd = j.cwd ?? process.cwd();
+    const lines = [`  corpora: ${n} registered; a question from ${cwd} searches ${j.searchedHere ?? j.libraries.filter((l) => l.inScope).length} of them`];
+    for (const l of j.libraries) lines.push(`    ${String(l.id)}  in scope here: ${l.inScope ? 'yes' : 'NO'}  everywhere: ${l.builtin ? 'no' : l.everywhere ? 'yes' : 'no'}  ${l.files == null ? 'not indexed yet' : `${l.files} files, indexed ${String(l.lastIndexed ?? '?')}`}  (${l.builtin ? 'built-in docs' : l.root ? `root ${l.root}` : 'hand-written entry, no root'})`);
+    for (const l of j.libraries) { const ot = Object.entries(l.otherTypes ?? {}).sort((a, b) => b[1] - a[1]); if (ot.length) lines.push(`      ${String(l.id)}: not indexed — unsupported type: ${ot.slice(0, 6).map(([x, n]) => `${n} ${x}`).join(', ')}${ot.length > 6 ? ', …' : ''} (PDF, Word and Excel are not read in this version)`); }
+    const out = j.libraries.filter((l) => !l.inScope && !l.builtin).map((l) => String(l.id));
+    if (out.length) lines.push(`    not searched from here: ${out.join(', ')} — cortex ask --all, cortex ask --corpus <id>, or cortex librarian scope <id> --everywhere`);
+    return lines;
+  } catch { return null; }
+}
+
+interface SourcesJson { configFile?: string | null; demo?: boolean; sources?: Array<{ name?: string; kind?: string; where?: string; reviewed?: boolean | null; default?: boolean; inScope?: boolean }>; message?: string }
+/** Every connected data source with default / reviewed / read-only / in scope, from `nexus-ontology sources --json`; null when the binary is not there or older. The demo is never listed. */
+async function ontologySourceLines(env: NodeJS.ProcessEnv, run?: AskRunOptions): Promise<string[] | null> {
+  try {
+    const r = await runOptionalBinary({ bin: ONTOLOGY_BIN, args: ['sources', '--json'], notInstalledText: '' }, { timeoutMs: 15_000, env: { ...env, ONTOLOGY_NO_DEMO: '1' }, ...run });
+    if (!r.ok || r.timedOut || r.notInstalled) return null;
+    const j = JSON.parse(r.stdout) as SourcesJson; if (!Array.isArray(j.sources)) return null;
+    if (!j.sources.length) return ['  sources: none connected — cortex ontology detect [dir], then cortex ontology connect --sqlite <file> | --stdb <database>'];
+    const lines = [`  sources: ${j.sources.length} connected${j.message ? ` — ${j.message}` : ''}`];
+    for (const s of j.sources) lines.push(`    ${s.default ? '*' : ' '} ${String(s.name)}  ${String(s.kind)}  ${String(s.where)}  [${[s.default ? 'default' : '', s.reviewed === false ? 'UNREVIEWED draft' : s.reviewed === true ? 'reviewed' : 'hand-written', 'read-only', s.inScope ? 'in scope here' : ''].filter(Boolean).join(' · ')}]`);
+    for (const s of j.sources.filter((x) => x.reviewed === false)) lines.push(`    next: look at the draft of "${String(s.name)}", then cortex ontology approve ${String(s.name)} (answers say UNREVIEWED until then)`);
+    return lines;
   } catch { return null; }
 }
 
@@ -55,7 +97,7 @@ export async function surfaceStatusLines(kind: SurfaceKind, opts: SurfaceStatusO
   const env = opts.env ?? process.env;
   const spec = SURFACE_SPECS[kind];
   const r = resolveSurface(kind, env);
-  const lines = [`${kind}: ${r.using ? `ACTIVE — served in-process as ${spec.server} (tools: ${spec.tools.join(', ')})` : r.on ? `ON but not active — ${r.reason}` : `off — ${r.reason}`}`];
+  const lines = [`${kind}: ${r.using ? `ACTIVE — served in-process as ${spec.server} (tools: ${spec.tools.join(', ')}; setup tools, asked first: ${spec.setupTools.join(', ')}) — a session already running needs a restart to have them` : r.on ? `ON but not active — ${r.reason}` : `off — ${r.reason}`}`];
   if (kind === 'librarian') {
     const mode = (r as { mode?: string }).mode ?? 'off';
     lines.push(`  mode: ${mode}${mode === 'auto' ? ' — on, plus the automatic project library (built in the background for a folder you work in; docs only, nothing written there) and one cited library pointer per prompt while CORTEX_RECALL is on' : mode === 'on' ? ' — the tools only (cortex librarian enable --auto adds the automatic project library)' : ''}`);
@@ -72,14 +114,16 @@ export async function surfaceStatusLines(kind: SurfaceKind, opts: SurfaceStatusO
   if (dir && !bin) lines.push('  note: the package is resolvable (agent surface works) but its binary is not on PATH, so /ask, /data and cortex ask|data cannot reach it');
   if (kind === 'librarian') {
     if (bin) {
-      const run = await runOptionalBinary({ bin: LIBRARIAN_BIN, args: ['list'], notInstalledText: LIBRARIAN_NOT_INSTALLED }, { timeoutMs: 15_000, env, ...opts.run });
+      const detailed = await librarianLibraryLines(env, opts.run);
+      const run = detailed ? null : await runOptionalBinary({ bin: LIBRARIAN_BIN, args: ['list'], notInstalledText: LIBRARIAN_NOT_INSTALLED }, { timeoutMs: 15_000, env, ...opts.run });
       let n: number | undefined;
-      try { const v = JSON.parse(run.stdout) as unknown; if (Array.isArray(v)) n = v.length; } catch { /* not JSON */ }
-      lines.push(n !== undefined ? `  corpora: ${n}` : /No corpora configured/i.test(run.text) ? '  corpora: 0 — add a folder of documents: cortex librarian add <folder>' : `  corpora: unknown (${run.text.split('\n')[0] ?? 'no answer'})`);
+      if (detailed) n = Number(/corpora: (\d+)/.exec(detailed[0]!)?.[1] ?? 0); else try { const v = JSON.parse(run!.stdout) as unknown; if (Array.isArray(v)) n = v.length; } catch { /* not JSON */ }
+      if (detailed) lines.push(...detailed); else lines.push(n !== undefined ? `  corpora: ${n}` : /No corpora configured|No library is set up/i.test(run!.text) ? '  corpora: 0 — add a folder of documents: cortex librarian add <folder>' : `  corpora: unknown (${run!.text.split('\n')[0] ?? 'no answer'})`);
       if (n !== undefined && n > 0) { const sem = await librarianSemanticLine(env, opts.run); if (sem) lines.push(sem); }
     } else lines.push('  corpora: unknown (the binary is not on PATH)');
   } else {
-    lines.push('  agent setup tools: data_detect (only looks), data_connect / data_approve / data_remove (asked like a file write; sub-agents get the surface read-only); a new connection is read-only and its drafted definitions are marked unreviewed until approved');
+    lines.push('  agent setup tools: data_detect (only looks), data_connect / data_approve / data_remove (when the AGENT calls them you are asked first, like a file write; the commands you type yourself — cortex ontology connect … — do not ask: they are you acting; sub-agents get the surface read-only); a new connection is read-only and its drafted definitions are marked unreviewed until approved');
+    const srcLines = findOnPath(spec.bin, env) ? await ontologySourceLines(env, opts.run) : null; if (srcLines) lines.push(...srcLines);
     const found = ontologyConfigFiles(env, opts.cwd, opts.home).filter((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } });
     lines.push(found.length ? `  config: ${found[0]}` : '  config: none — create ~/.cortex/ontology.json, or just connect a database: cortex ontology connect --sqlite <file> | --stdb <database> (or ask the agent); until then the agent has no data source and never answers from the built-in synthetic demo');
   }

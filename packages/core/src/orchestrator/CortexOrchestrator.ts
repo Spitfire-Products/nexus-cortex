@@ -100,6 +100,7 @@ import { resolveTurnStatusMode, turnStatusActive, buildTurnStatusLine, appendSta
 import { browseCarryEnabled, browseCarryBlock, browseCarryApplies, lastUrlIn, sawBotWall, sawScriptedBrowser, BROWSER_WALL_LINE, countDirectBrowserCalls, directBrowseLine, directBrowseNudgeThreshold, looksMultiStepBrowseTask, directConfirmEnabled, DIRECT_CONFIRM_TEXT, browseDirectAvailable, withoutBrowseDirect, WEB_TOOL_NAMES, SOURCES_REMINDER_LINE, looksLikeReverification, reverifyGuardEnabled, REVERIFY_TEXT, REVERIFY_MAX, reverifyKey, subAgentEndTurnEnv, looksLikeProbe, probeGuardEnabled, PROBE_TEXT } from './browserWallNudge.js';
 import { resolveEndTurnIntegrityMode } from './integrityVerification.js';
 import { isEssentialMcpTool } from '../mcp/essentialMcpTools.js';
+import { buildMcpAnnouncement, mcpServerOfTool } from './mcpAnnouncement.js';
 import { resolveCortexStateDir, cortexStatePath, resolveWorkspaceClean, cortexProjectDir } from '../utils/stateDir.js';
 import { collectWorkspaceDelta, detectCheckCommand, runCheck, resolveJudgeGroundingConfig, classifyCheckRun, isInvestigateCommandAllowed, specCheckParses, readFileSlice, formatEvidenceRound } from '../training/judgeEvidence.js';
 import { resolveMentorRoleConfig, describeMentorWire, describeMentorDelivery, mentorSurfaceTimeoutMs, type MentorCallMeta } from '../training/mentorRole.js';
@@ -631,6 +632,8 @@ export class CortexOrchestrator {
   private currentModelId: string;
   private messageHistory: Message[] = [];
   private turnNumber: number = 0;
+  /** the optional library / data servers' announcement group was delivered in this process (a resumed session is not at turn 0, so it would otherwise never be announced) */
+  private optionalSurfaceAnnounced = false;
   /** HB-COMPACTION-RESUME v2: pressure-rung checkpoint state (once per band; reused at compaction). */
   private lastCheckpointBand = 0;
   /** CORTEX_PRESSURE_NOTICE: highest checkpoint band already announced to the agent (independent of lastCheckpointBand: it must work with the helper checkpoint off). */
@@ -2497,20 +2500,11 @@ export class CortexOrchestrator {
     // MCP servers and their tools, so it understands the landscape beyond the raw
     // tools array. Only inject on the first turn (turnNumber === 0) to avoid
     // repeating the announcement every turn.
-    if (mcpTools.length > 0 && this.turnNumber === 0) {
-      const serverGroups = new Map<string, string[]>();
-      for (const t of mcpTools) {
-        const server = mcpServerOfTool(t);
-        if (!serverGroups.has(server)) serverGroups.set(server, []);
-        serverGroups.get(server)!.push(t.name);
-      }
-      const lines: string[] = ['# MCP Server Instructions\n\nThe following MCP servers are connected and their tools are available:'];
-      for (const [server, tools] of serverGroups) {
-        lines.push(`\n## ${server}\n${tools.length} tools: ${tools.join(', ')}`);
-      }
-      const mcpAnnouncement = `<harness-note source="automated-harness" from-user="false">\n${lines.join('\n')}\n</harness-note>`;
-      if (Array.isArray(injectedContent)) {
-        (injectedContent as any[]).unshift({ type: 'text', text: mcpAnnouncement });
+    {   // shared by the streaming and non-streaming paths: orchestrator/mcpAnnouncement.ts (it also announces the optional library / data servers once on a RESUMED session)
+      const ann = buildMcpAnnouncement(mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
+      if (ann.text && Array.isArray(injectedContent)) {
+        (injectedContent as any[]).unshift({ type: 'text', text: ann.text });
+        if (ann.optional) this.optionalSurfaceAnnounced = true;
       }
     }
 
@@ -5215,20 +5209,11 @@ export class CortexOrchestrator {
     }
 
     // R42: MCP tool announcement (same as sendMessage path)
-    if (mcpTools.length > 0 && this.turnNumber === 0) {
-      const serverGroups = new Map<string, string[]>();
-      for (const t of mcpTools) {
-        const server = mcpServerOfTool(t);
-        if (!serverGroups.has(server)) serverGroups.set(server, []);
-        serverGroups.get(server)!.push(t.name);
-      }
-      const lines: string[] = ['# MCP Server Instructions\n\nThe following MCP servers are connected and their tools are available:'];
-      for (const [server, tools] of serverGroups) {
-        lines.push(`\n## ${server}\n${tools.length} tools: ${tools.join(', ')}`);
-      }
-      const mcpAnnouncement = `<harness-note source="automated-harness" from-user="false">\n${lines.join('\n')}\n</harness-note>`;
-      if (Array.isArray(injectedContent)) {
-        (injectedContent as any[]).unshift({ type: 'text', text: mcpAnnouncement });
+    {   // shared by the streaming and non-streaming paths: orchestrator/mcpAnnouncement.ts (it also announces the optional library / data servers once on a RESUMED session)
+      const ann = buildMcpAnnouncement(mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
+      if (ann.text && Array.isArray(injectedContent)) {
+        (injectedContent as any[]).unshift({ type: 'text', text: ann.text });
+        if (ann.optional) this.optionalSurfaceAnnounced = true;
       }
     }
 
@@ -13331,7 +13316,5 @@ export function resumedHistoryHasToolResult(messages: readonly unknown[]): boole
   return false;
 }
 
-/** The server an MCP tool belongs to, for the turn-0 announcement: the tool's own field, its metadata, else the `server__tool` prefix. Exported for tests. */
-export function mcpServerOfTool(t: { name: string; serverName?: string; metadata?: { serverName?: string } }): string {
-  return t.serverName || t.metadata?.serverName || (t.name.includes('__') ? t.name.split('__')[0]! : 'unknown');
-}
+/** The server an MCP tool belongs to, for the turn-0 announcement (moved to ./mcpAnnouncement.ts; re-exported here for existing imports). */
+export { mcpServerOfTool };

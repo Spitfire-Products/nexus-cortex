@@ -2,7 +2,7 @@
  * askAnything — the ONE `/ask` entry point for documents AND data (neoncortex + fuzzycortex `/ask`, `cortex ask`).
  *
  * Routing (spec: docs/ONTOLOGY_PACKAGE_SPEC.md "Relation to librarian"):
- *   - an explicit librarian option (`--search`, `--corpus`, `-k`), `libraryOnly` or JSON output  -> the librarian only;
+ *   - an explicit librarian option (`--search`, `--all`, `--corpus`, `-k`), `libraryOnly` or JSON output  -> the librarian only;
  *   - else, when the ontology binary is on PATH AND an ontology config file exists               -> `askData` first (short timeout);
  *       status ok | ambiguous | refused -> that answer, labelled `[data]` (ambiguous carries a one-line way out to the documents);
  *       unanswerable, an unreadable data source (refused + source_error), not JSON, timeout, any failure -> the librarian, labelled `[library]`
@@ -45,7 +45,7 @@ export const DOCS_HINT = 'Not a data question? Add --search before the question 
 export async function askAnythingRequest(req: AskRequest, opts: AskAnythingOptions = {}): Promise<AskAnythingResult> {
   const { dataTimeoutMs, resolveOntologyBinary, ontologyConfigured: configured, libraryOnly, ...runOpts } = opts;
   const question = req.question.trim();
-  const explicitLibrary = !!(req.search || req.corpus || req.k || req.json);
+  const explicitLibrary = !!(req.search || req.corpus || req.all || req.k || req.json);
   if (!question || explicitLibrary || libraryOnly) return askLibrary(req, runOpts);
 
   const env = runOpts.env ?? process.env;

@@ -121,14 +121,14 @@ connected, in plain language, read-only (`cortex ontology connect --sqlite <file
 separately licensed package (`cortex librarian install`, `cortex ontology install`; AGPL-3.0-only or commercial) and nothing else. They are handled by the
 terminal UI itself: no model is involved and the question and answer stay out of the conversation.
 
-A folder is skipped or refused in the cases you would expect: secret-looking file names, symlinks, git-ignored files and files over 2 MB are not read; your home
+A library answers by default only from inside its own folder (`cortex ask --all` searches every library, `--corpus <id>` one, `cortex librarian add <folder> --everywhere` or `cortex librarian scope <id> --everywhere` makes one answer from anywhere); `add` and every answer say which libraries were searched and which were not. PDF, Word and Excel files are not read in this version (they are counted as "not indexed" when you add a folder). A folder is skipped or refused in the cases you would expect: secret-looking file names, symlinks, git-ignored files and files over 2 MB are not read; your home
 directory, system folders and `~/.cortex` are refused; more than 5,000 files or 200 MB stops the add. Nothing is written in the folder (the registry is
 `~/.cortex/corpora.json`, the index is under `~/.cortex/librarian/`). Every question re-checks the folder, so edits are picked up without a refresh. A freshly
 connected database is marked **unreviewed** in every answer until you check the drafted definitions and run `cortex ontology approve <name>`.
 
-To let the agent use them while it works, run `cortex librarian enable` and `cortex ontology enable` (`cortex librarian enable --auto` also builds a library
+To let the agent use them while it works, run `cortex librarian enable` and `cortex ontology enable`, then restart `cortex` (a session that is already running does not get the tools; a new or resumed one is told they exist and when to use each) (`cortex librarian enable --auto` also builds a library
 for a folder you work in, in the background, in a terminal session only). The tools that change a library or a data connection ask for approval like a file
-write, and sub-agents get a read-only view. `cortex librarian status` and `cortex ontology status` show what is on and what covers the current folder.
+write, and sub-agents get a read-only view. `cortex librarian status` lists every library (root, searched from here, everywhere, files, last indexed) and `cortex ontology status` every data source (default, reviewed, read-only).
 
 The full guide, with examples, scoping rules, what is skipped and why, troubleshooting and privacy, is [library-and-data.md](library-and-data.md).
 

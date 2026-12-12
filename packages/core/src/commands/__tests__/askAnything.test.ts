@@ -146,12 +146,12 @@ describe.runIf(posix)('askAnything routing', () => {
 
   it('explicit librarian options → librarian only (data never asked, no label)', async () => {
     const r = rig(answer('ok'));
-    for (const text of ['--corpus sops what is x', '--search alarm', '-k 2 what is x']) {
+    for (const text of ['--corpus sops what is x', '--search alarm', '-k 2 what is x', '--all what is x']) {
       const res = await askAnything(text, r.opts);
       expect(res).toEqual({ ok: true, text: 'library answer [1]', exitCode: 0 });
     }
     expect(r.calls().data).toEqual([]);
-    expect(r.calls().lib.length).toBe(3);
+    expect(r.calls().lib.length).toBe(4);
   });
 
   it('libraryOnly (cortex ask --library) and json output skip the data attempt', async () => {

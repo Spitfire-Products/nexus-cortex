@@ -311,6 +311,13 @@ EXAMPLES:
   cortex --json "list files" | jq '.toolUses[].name'
   cortex --new "Let's start over"
 
+LIBRARY & DATA (optional packages: cortex librarian install / cortex ontology install, then enable):
+  cortex ask "<question>"                Cited answer from your document libraries (--all = every library, --corpus <id> = one)
+  cortex data "<question>"               Plain-language question over a connected database (read-only)
+  cortex librarian add <folder>          Set up a library on a folder of documents; also: status, list, scope, refresh, remove
+  cortex ontology connect --sqlite <f>   Connect a database read-only; also: status, detect, approve <name>, sources, remove
+  In the terminal UI: /ask and /data. After enable, restart the session so the agent gets the tools.
+
 PR MANAGEMENT:
   cortex --pr review owner/repo 123      Review a PR with parallel agents
   cortex --pr list owner/repo            List open PRs

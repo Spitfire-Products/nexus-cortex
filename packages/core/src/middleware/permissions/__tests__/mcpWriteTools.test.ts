@@ -36,11 +36,11 @@ async function check(tool: string, opts: { profile?: 'dev' | 'prod' | 'none'; an
 
 describe('classification table', () => {
   it('only the three librarian and the three ontology setup tools are write-class, by (server, raw name)', () => {
-    expect(MCP_WRITE_TOOLS).toEqual({ 'nexus-librarian': ['corpus_add', 'corpus_remove', 'corpus_refresh'], 'nexus-ontology': ['data_connect', 'data_approve', 'data_remove'] });
+    expect(MCP_WRITE_TOOLS).toEqual({ 'nexus-librarian': ['corpus_add', 'corpus_remove', 'corpus_refresh', 'corpus_scope'], 'nexus-ontology': ['data_connect', 'data_approve', 'data_remove'] });
     for (const t of ['data_connect', 'data_approve', 'data_remove']) { expect(mcpWriteToolName('nexus-ontology', t)).toBe(`nexus-ontology__${t}`); expect(isMcpWriteToolName(`nexus-ontology__${t}`)).toBe(true); expect(mcpWriteToolName('nexus-librarian', t)).toBeUndefined(); }
     for (const t of ['data_describe', 'data_query', 'data_sql', 'data_detect']) { expect(mcpWriteToolName('nexus-ontology', t)).toBeUndefined(); expect(isMcpWriteToolName(`nexus-ontology__${t}`)).toBe(false); }
     expect(mcpWriteToolName('nexus-librarian', 'corpus_add')).toBe('nexus-librarian__corpus_add'); expect(mcpWriteToolName('other', 'data_connect')).toBeUndefined();
-    for (const t of ['corpus_add', 'corpus_remove', 'corpus_refresh']) { expect(mcpWriteToolName('nexus-librarian', t)).toBe(`nexus-librarian__${t}`); expect(isMcpWriteToolName(`nexus-librarian__${t}`)).toBe(true); }
+    for (const t of ['corpus_add', 'corpus_remove', 'corpus_refresh', 'corpus_scope']) { expect(mcpWriteToolName('nexus-librarian', t)).toBe(`nexus-librarian__${t}`); expect(isMcpWriteToolName(`nexus-librarian__${t}`)).toBe(true); }
     for (const t of ['corpus_list', 'corpus_search', 'corpus_answer']) { expect(mcpWriteToolName('nexus-librarian', t)).toBeUndefined(); expect(isMcpWriteToolName(`nexus-librarian__${t}`)).toBe(false); }
     expect(mcpWriteToolName('other-server', 'corpus_add')).toBeUndefined(); expect(mcpWriteToolName(undefined, 'corpus_add')).toBeUndefined(); expect(isMcpWriteToolName('corpus_add')).toBe(false);
   });
@@ -53,7 +53,7 @@ describe('the policy through the real permission middleware', () => {
       const yes = await check('nexus-librarian__corpus_add', { profile, answer: true }); expect(yes.asked).toBe(true); expect(yes.allowed).toBe(true);
     });
     it(`[profile ${profile}] the three write tools ask; the read tools and look-alikes never do`, async () => {
-      for (const t of ['corpus_add', 'corpus_remove', 'corpus_refresh']) expect((await check(`nexus-librarian__${t}`, { profile })).asked, t).toBe(true);
+      for (const t of ['corpus_add', 'corpus_remove', 'corpus_refresh', 'corpus_scope']) expect((await check(`nexus-librarian__${t}`, { profile })).asked, t).toBe(true);
       for (const t of ['nexus-librarian__corpus_list', 'nexus-librarian__corpus_search', 'nexus-librarian__corpus_answer', 'other__corpus_add', 'corpus_add']) { const r = await check(t, { profile }); expect(r.asked, t).toBe(false); }
     });
   }

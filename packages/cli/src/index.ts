@@ -590,7 +590,7 @@ program
 // Optional library / data surfaces for the AGENT (operator 2026-12-10), on the desktop pattern: OFF by default; enable = NEXUS_LIBRARIAN / NEXUS_ONTOLOGY=on.
 program
   .command('librarian [action] [args...]')
-  .description('Give the agent the library tools (corpus_list, corpus_search, corpus_answer): status | install | enable [--auto] | disable | forget [dir]; set a library up from a folder: add <dir> [--dry-run] [--id x] [--title t] [--ext .md,.txt] [--exclude a,b] [--project] [--force] | remove <id> [--delete-index] | refresh [id] | scope — needs the optional @nexus-cortex/librarian package')
+  .description('Your document libraries and the agent tools for them (corpus_list, corpus_search, corpus_answer, corpus_add, …): status | list | install | enable [--auto] | disable | forget [dir]; set a library up from a folder: add <dir> [--dry-run] [--everywhere] [--id x] [--title t] [--ext .md,.txt] [--exclude a,b] [--project] [--force] | scope [<id> --everywhere|--local] | refresh [id] | remove <id> [--delete-index] — needs the optional @nexus-cortex/librarian package')
   .option('--json', 'machine-readable output')
   .option('--auto', 'enable: also build a library for a folder you work in, automatically and in the background (NEXUS_LIBRARIAN=auto; terminal sessions only)')
   .allowUnknownOption()
@@ -616,19 +616,21 @@ program
   .description('Cited answer from your document corpora (the nexus-cortex docs, a SOP folder, …) — needs the optional @nexus-cortex/librarian package')
   .option('--search', 'passages only (no answer)')
   .option('--corpus <id>', 'limit to one corpus')
+  .option('--all', 'search every registered library, whatever directory you are in (the default is the libraries that cover this directory)')
   .option('-k <n>', 'how many passages', (v: string) => parseInt(v, 10))
   .option('--library', 'documents only: skip the data source even when the optional ontology package is set up')
   .option('--json', 'machine-readable output')
   .addHelpText('after', `
-A library answers from inside its own folder; from elsewhere name it with --corpus <id>.
+A library added with 'cortex librarian add <folder>' answers from inside its own folder (add --everywhere to answer from any directory); from elsewhere name it with --corpus <id> or search all of them with --all. The answer ends with which libraries were searched.
 When a data source is connected, a plain question is tried against the data first (--library skips that).
 
 Examples:
   cortex ask "how many vacation days carry over?"
   cortex ask --corpus handbook "who approves badge requests?"
+  cortex ask --all "where is the lockout procedure?"
   cortex ask --search -k 5 "failover"
   cortex librarian add ~/projects/handbook        set up a library first`)
-  .action(async (words: string[], options: { search?: boolean; corpus?: string; k?: number; json?: boolean; library?: boolean }) => {
+  .action(async (words: string[], options: { search?: boolean; corpus?: string; all?: boolean; k?: number; json?: boolean; library?: boolean }) => {
     const { runAsk } = await import('./commands/ask/index.js');
     process.exit(await runAsk(words, options));
   });

@@ -156,3 +156,12 @@ describe('askLibraryFromText', () => {
     expect(r.ok).toBe(false); expect(r.text).toMatch(/positive number[\s\S]*usage: \/ask/);
   });
 });
+
+describe('--all (search every registered library)', () => {
+  it('parseAskInput reads a leading --all; buildLibrarianArgs passes it; the usage line names it', () => {
+    expect(parseAskInput('--all where is the lockout procedure')).toMatchObject({ all: true, question: 'where is the lockout procedure' });
+    expect(parseAskInput('--search --all lockout')).toMatchObject({ search: true, all: true, question: 'lockout' });
+    expect(buildLibrarianArgs({ question: 'q', all: true })).toEqual(['ask', 'q', '--all']); expect(buildLibrarianArgs({ question: 'q' })).toEqual(['ask', 'q']);
+    expect(ASK_USAGE).toContain('--all');
+  });
+});

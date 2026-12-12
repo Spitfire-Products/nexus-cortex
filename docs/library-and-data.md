@@ -19,7 +19,7 @@ cortex librarian install        # for documents
 cortex ontology install         # for databases
 ```
 
-**Documents.** Point the library at a folder, then ask. Ask from inside that folder, or add `--corpus <id>` (the id is printed when you add it):
+**Documents.** Point the library at a folder, then ask. A library is searched by default only from inside its folder; from anywhere else add `--all` (every library), `--corpus <id>` (one), or add it with `--everywhere`. `add` prints this when it finishes, and every answer ends with the libraries it searched:
 
 ```bash
 cortex librarian add ~/projects/handbook
@@ -138,6 +138,8 @@ Preview (nothing written): /home/you/projects/handbook would become corpus "hand
   3 files, 5 passages, 1 KB   (types .md .mdx .txt .rst .adoc .html .htm; git ignore rules applied)
   skipped: 4 ignored, 3 secret-looking, 1 over 2 MB
   would register in /home/you/.cortex/corpora.json (global)
+  would be searched from: only from inside /home/you/projects/handbook (a question asked from another directory skips it)
+  from elsewhere: --everywhere at add time (or later: nexus-librarian scope handbook --everywhere), --corpus handbook for one question, or --all
 ```
 
 Then add it for real, which builds the index:
@@ -148,6 +150,8 @@ Added corpus "handbook" from /home/you/projects/handbook
   3 files, 5 passages, 1 KB   (types .md .mdx .txt .rst .adoc .html .htm; git ignore rules applied)
   skipped: 4 ignored, 3 secret-looking, 1 over 2 MB
   registered in /home/you/.cortex/corpora.json (global) in 13 ms
+  searched from: only from inside /home/you/projects/handbook (a question asked from another directory skips it) — from /home/you a question still searches: canon-history
+  from elsewhere: --everywhere at add time (or later: nexus-librarian scope handbook --everywhere), --corpus handbook for one question, or --all
 ```
 
 A *passage* is the text under one heading; a long section is split at paragraph breaks into pieces of up to about 1,200 characters.
@@ -168,6 +172,9 @@ The line `git ignore rules applied` appears when the folder is inside a git work
 | `--json` | Print the summary as JSON |
 
 **What is read.** Markdown, text, reStructuredText, AsciiDoc and HTML files (HTML tags are stripped, headings kept). The folder is only read; nothing in it is changed.
+
+**File types it does not read.** Only the types above are indexed. PDF, Word (`.doc`, `.docx`), Excel and other formats are **not extracted in 0.1.x**; `add` (dry run and real), `refresh`, `status`, `doctor` and the `corpus_add` result count what was left out by extension
+(`not indexed — unsupported type: 191 .docx, 85 .pdf, 11 .xlsx; this version reads .md .mdx .txt .rst .adoc .html .htm (PDF, Word and Excel text is not extracted yet: export those to .md or .txt to include them)`) so you can see it. A folder with NONE of the readable types (a folder of only PDFs and Word files) prints `NOTHING TO INDEX …` on a dry run and exits 3; a real `add` is refused with the same list and **no empty library is registered** (`--force` registers it anyway). Office lock files (`~$report.docx`) are skipped silently as junk.
 
 **What is skipped.** The summary counts each kind:
 
@@ -204,8 +211,9 @@ Narrow it, or repeat the command with `--force`. A folder with no readable files
 | What automatic mode remembers | `~/.cortex/project-library.json` |
 
 **Which library answers.** A library made by `add` remembers its folder. A question without `--corpus` searches the libraries whose folder contains the folder you are in
-(the deepest first), plus any library added with `--everywhere`, plus any hand-written entry in `corpora.json` that has no folder. From a folder none of your libraries covers, only the built-in
-manual answers. `--corpus <id>` ignores all of this and searches that one library from anywhere. `cortex ask` has no `--all`; `nexus-librarian ask --all` (the program itself) searches every library of yours.
+(the deepest first), plus any library added with `--everywhere`, plus any hand-written entry in `corpora.json` that has no folder (those are searched from every directory, which is why an older library can appear in a folder it does not live in). From a folder none of your libraries covers, only the built-in
+manual answers. `--corpus <id>` ignores all of this and searches that one library from anywhere; `--all` (`cortex ask --all`, `/ask --all`) searches every library of yours.
+**Every answer says which libraries it searched** (`Searched: handbook.`) and names the registered ones it did not (`Not searched from here (out of scope): sops. Include them with --all …`). When the passages found are weak and a library that was not searched (the built-in manual included) matches the question clearly better, it adds `A better match for this question may be in cortex-docs (hooks.md): ask it with --corpus cortex-docs.`
 
 ```
 $ cd ~/projects/handbook && cortex librarian scope
@@ -219,7 +227,7 @@ None of your corpora covers /home/you, so a question searches only the built-in 
   * cortex-docs (built-in)
 ```
 
-An `--everywhere` library answers from both places:
+An `--everywhere` library answers from both places (and a library already added can be switched either way without removing it: `cortex librarian scope sops --everywhere` / `--local`):
 
 ```
 $ cortex librarian add ~/projects/sops --everywhere --id sops --title "Company SOPs"
@@ -236,6 +244,10 @@ From /home/you, a question searches: sops.
 cortex librarian refresh [id]                  # re-check one library, or all of them; --force ignores the size limit
 cortex librarian remove <id> [--delete-index]  # forget a library; your documents are never touched
 cortex librarian scope                         # what a question from here would search
+cortex librarian scope <id> --everywhere       # searched from every directory;  --local = only from inside its own folder
+cortex librarian status                        # every library: root, in scope here, everywhere, files, last indexed, file types left out
+cortex librarian list                          # the same as status
+nexus-librarian doctor [--all]                 # is search by meaning answering? lists every registered library; --all checks the ones out of scope too
 ```
 
 The built-in `cortex-docs` library cannot be removed. To switch it off, put `"builtin": false` at the top level of `~/.cortex/corpora.json`.
@@ -270,13 +282,14 @@ Preview the connection, then connect:
 ```
 $ cortex ontology connect --sqlite ~/projects/shop/shop.db --dry-run
 Preview (nothing written): "shop" would connect sqlite /home/you/projects/shop/shop.db
-  2 tables: customers (4), orders (6)
+  2 tables: customers (4 columns), orders (6 columns)
   drafted ontology: 2 entities, 6 dimensions, 3 metrics, 1 joins
   1 secret-looking column excluded: customers.api_key (their values are never read)
   access: read-only. opened read-only (SQLITE_OPEN_READONLY) with PRAGMA query_only. verified: the database file (size, modification time) and the files beside it are identical before and after reading
   would write the draft ontology /home/you/.cortex/ontology/shop.draft.json
   would register in /home/you/.cortex/ontology.json (global) as the default source
   The draft is usable at once, but every answer from it says its definitions are UNREVIEWED until you approve it (nexus-ontology approve shop).
+  Next: run it again without --dry-run to connect for real.
 
 $ cortex ontology connect --sqlite ~/projects/shop/shop.db
 Connected "shop" (sqlite) /home/you/projects/shop/shop.db
@@ -284,7 +297,10 @@ Connected "shop" (sqlite) /home/you/projects/shop/shop.db
   wrote the draft ontology /home/you/.cortex/ontology/shop.draft.json
   registered in /home/you/.cortex/ontology.json (global) as the default source
   Answers from "shop" are marked UNREVIEWED until you approve the draft (edit /home/you/.cortex/ontology/shop.draft.json first if you like, then: nexus-ontology approve shop).
+  Next: 1. look at the draft (/home/you/.cortex/ontology/shop.draft.json)  2. nexus-ontology approve shop  3. ask: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>")
 ```
+
+The draft gets a count, a sum for quantity-like columns, and **an average, a minimum and a maximum for every numeric column** ("average springback", "maximum wall"). Text columns with a small set of values are matched by value even when their name ends in `_id` (a code such as `M-TB1` or `J103`); a value word that is only PART of a stored value ("304 tube" for `304 tube 2.0x0.083`) selects every value that contains those words. When two tables share an `x_id` column and no entity is called `x`, a review note says why no join was drafted and how to add one.
 
 For SpacetimeDB: `cortex ontology connect --stdb <database> [--host https://…]`. The default host is `https://maincloud.spacetimedb.com`. Access comes from your SpacetimeDB
 command-line login (`spacetime login`), which is read each time a question runs.
@@ -307,8 +323,9 @@ files you can open. The first source you connect becomes the default. Without `-
 ```
 $ cortex ontology sources
 From /home/you/projects/shop, a question uses "shop" (its folder contains this directory).
-  * shop (in scope here)  sqlite  /home/you/projects/shop/shop.db  UNREVIEWED draft
+  * shop  sqlite  /home/you/projects/shop/shop.db  [default · UNREVIEWED draft · read-only · in scope here]
   config: /home/you/.cortex/ontology.json
+Next: look at the draft (/home/you/.cortex/ontology/shop.draft.json), then: nexus-ontology approve shop   (answers from "shop" say UNREVIEWED until then)
 ```
 
 ### Review the draft, then approve
@@ -343,7 +360,7 @@ When the file is right, approve it. The file is checked again and an invalid one
 
 ```
 $ cortex ontology approve shop
-Approved "shop": 2 entities, 6 dimensions, 3 metrics, 1 joins from /home/you/.cortex/ontology/shop.draft.json. Answers from it are no longer marked unreviewed.
+Approved "shop": 2 entities, 6 dimensions, 3 metrics, 1 joins from /home/you/.cortex/ontology/shop.draft.json. Answers from it are no longer marked unreviewed. Ask with: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>").
 ```
 
 `cortex ontology remove <name> [--delete-draft]` disconnects a source. The database is never touched.
@@ -354,7 +371,7 @@ Every answer has one of four statuses.
 
 | Status | Meaning |
 |---|---|
-| `ok` | A figure, plus *how it was computed* (the `SELECT` statements sent and the steps done in code), the *definitions used*, how time words were read, and every rule applied |
+| `ok` | A figure (`[ok, partial]` when words of the question were not used by any definition: the figure then answers the question WITHOUT them, `ignored` lists the words and a `PARTIAL` warning says so), plus *how it was computed* (the `SELECT` statements sent and the steps done in code), the *definitions used*, how time words were read, and every rule applied |
 | `ambiguous` | A word fits two or more definitions. Nothing is guessed: you get each choice and the flag to add |
 | `unanswerable` | Names what is missing: no metric matches, no time column, or a table or column the source lacks |
 | `refused` | A write request, an excluded term, too many rows (more than 100,000), a query that ran longer than 30 seconds, or a source that could not be read (database down, login expired) |
@@ -382,12 +399,14 @@ computed from the rows read; a model is never needed (an optional planner model,
 `/ask` and `/data` work with no setting. To let the **agent** call the library and your data while it works on a task, turn the tools on. They are loaded into new sessions:
 
 ```bash
-cortex librarian enable            # NEXUS_LIBRARIAN=on     tools: corpus_list, corpus_search, corpus_answer (+ corpus_add, corpus_remove, corpus_refresh)
+cortex librarian enable            # NEXUS_LIBRARIAN=on     tools: corpus_list, corpus_search, corpus_answer (+ corpus_add, corpus_scope, corpus_refresh, corpus_remove)
 cortex librarian enable --auto     # NEXUS_LIBRARIAN=auto   everything above, plus the automatic project library
 cortex ontology enable             # NEXUS_ONTOLOGY=on      tools: data_describe, data_query, data_sql, data_detect (+ data_connect, data_approve, data_remove)
 cortex librarian disable           # or: cortex ontology disable
 cortex librarian status            # what is on, what covers this folder, whether the package and program are found
 ```
+
+**A session that is already running does not get the tools: restart `cortex` (or start a new session) after `enable`.** A new or resumed session is told at its start, in one short note, that the tools exist and when to use each (`corpus_answer` for a question about your documents, `corpus_search` for the passages, `corpus_list` for which libraries exist and which are searched from here; `data_query` for a figure from your database, `data_describe` for what can be asked); you do not have to name a tool.
 
 The switches are saved to `~/.cortex/.env` as `NEXUS_LIBRARIAN` and `NEXUS_ONTOLOGY`. `NEXUS_LIBRARIAN` accepts `on` or `auto`; `NEXUS_ONTOLOGY` accepts only `on`
 (`cortex ontology enable --auto` is accepted but does nothing different). Anything else, or empty, is off, and while off no tool, prompt text or startup work exists.
@@ -396,8 +415,8 @@ If `enable` says the surface is saved but not active, the package is not install
 **The agent can set things up in conversation.** Ask it to "find a database in this folder" or "set up a library from ~/projects/handbook". It uses `data_detect` (which only looks)
 and a preview call (`dry_run`) first, shows you the counts, and acts only after you say yes. Without a connected source it offers to look for one; it never answers from demo data.
 
-**You are asked before anything changes.** `corpus_add`, `corpus_remove`, `corpus_refresh`, `data_connect`, `data_approve` and `data_remove` ask for approval the way `Write` and `Edit` do,
-including the preview call, unless the session auto-approves (auto-approve or YOLO mode; see [Auto-approve in the TUIs](user-guide.md#auto-approve-in-the-tuis-cortexconfigjson)). A permission profile cannot turn them into a silent allow.
+**You are asked before anything changes.** `corpus_add`, `corpus_remove`, `corpus_refresh`, `corpus_scope`, `data_connect`, `data_approve` and `data_remove` ask for approval when the **agent** calls them, the way `Write` and `Edit` do,
+including the preview call, unless the session auto-approves; the commands you type yourself in a terminal (`cortex librarian add`, `cortex ontology connect`) do not ask, because you are the one acting. Auto-approve or YOLO mode skips the prompt (see [Auto-approve in the TUIs](user-guide.md#auto-approve-in-the-tuis-cortexconfigjson)); a permission profile cannot turn them into a silent allow.
 The read tools (`corpus_list`, `corpus_search`, `corpus_answer`, `data_describe`, `data_query`, `data_sql`, `data_detect`) never ask.
 
 **Sub-agents and headless runs are read-only.** They can search a library and query a source, but the change tools do not exist for them. The same holds when you set `LIBRARIAN_READONLY=1` or `ONTOLOGY_READONLY=1` yourself.
@@ -428,7 +447,7 @@ A change that keeps both the size and the modification time the same is not noti
 nexus-cortex installs `sgrep` into `~/.cortex/bin` the first time it runs (`cortex tools status` shows it, `cortex tools install` installs it by hand). The librarian looks for it at the path in `SGREP`,
 then `~/.cortex/bin/sgrep`, `~/.local/bin/sgrep`, `/usr/local/bin/sgrep`.
 
-**Without sgrep only the words of your question count.** Words are matched exactly, with no stemming (`deadline` does not match `deadlines`), so the question must use words that are in the document:
+**Without sgrep only the words of your question count.** For a library made by `add`, simple word endings are folded (`signs` matches `sign`, `deadlines` matches `deadline`) and a passage needs to cover at least 35% of the question's weight; a hand-written library in `corpora.json` keeps exact words and 50% unless its entry says `"stem": true` / `"minMass": 0.35`. Otherwise the question must use words that are in the document:
 
 ```
 $ nexus-librarian ask "when must an expense report be submitted?"          # the document says "Submit"
@@ -443,6 +462,46 @@ cache and is slower; a search by meaning that takes more than 8 seconds is dropp
 Know that `sgrep` reads the **whole folder** to build its cache, not only the files the librarian indexed. It skips dot-files, but it does read, for example, a `credentials.txt` or a file over 2 MB.
 Hits in files the librarian did not index are thrown away, so nothing secret-looking is ever shown or returned, but the text is read by `sgrep` and its embeddings are cached under `~/.cortex/librarian/.sgrep-cache`.
 To keep sgrep away from a library, set `"semantic": false` on it in `corpora.json`.
+
+## Configuration reference
+
+Everything `add` and `connect` do can also be written by hand. Read the effective state with `cortex librarian status | scope`, `nexus-librarian doctor`, `cortex ontology sources`.
+
+**Libraries: `corpora.json`.** Read from `~/.cortex/corpora.json` (the home is `CORTEX_HOME`, else `HOME`), then `<current folder>/.cortex/corpora.json` (only when you work from that exact folder), then the file named by `LIBRARIAN_CONFIG`. A later file wins by `id`. Relative paths are relative to the file.
+
+| Field | Default | Effect |
+|---|---|---|
+| `id`, `title` | | The name you use with `--corpus`, and a display name |
+| `paths` | | The folders searched |
+| `root` | | Written by `add`: the folder it was made from. A library with a `root` is searched by default only from inside it and is read by the safe scanner. Without a `root` (a hand-written entry) it is searched from every directory |
+| `everywhere` | `false` | `true` = searched from every directory (`add --everywhere`, `scope <id> --everywhere`) |
+| `extensions` | `.md .mdx .txt .rst .adoc .html .htm` (hand-written: `.md .mdx .txt .rst .html .htm`) | File types read. PDF / Word / Excel are not extracted |
+| `exclude` | none | Names, paths or `*` `?` patterns to skip |
+| `semantic` | on | `false` = never use `sgrep` for this library (words only) |
+| `stem` | `true` when it has a `root`, else `false` | Fold simple word endings (`signs` = `sign`) |
+| `minMass` | `0.35` when it has a `root`, else `0.5` | Share of the question's weight a passage's words must cover |
+| `lexWeight`, `semanticMin`, `semanticOnlyMin`, `weights`, `demoteHeader` | see the package README | Ranking knobs; measure with `nexus-librarian eval` before changing them |
+| top level `builtin` | `true` | `false` removes the built-in `cortex-docs` library |
+| top level `answer` | extractive | An optional model that writes the answer (see above) |
+| top level `storeDir` | `~/.cortex/librarian` | Where indexes are kept |
+
+Limits when adding: 5,000 files, 200 MB of text, 2 MB per file, 40 directory levels (`--force` lifts the first three).
+
+**Data sources: `ontology.json`.** The FIRST of these that exists is used (they are not merged): the file named by `ONTOLOGY_CONFIG`, `<current folder>/.cortex/ontology.json`, `~/.cortex/ontology.json`.
+
+| Field | Effect |
+|---|---|
+| `sources.<name>.source` | `{ "type": "sqlite", "path": … }` or `{ "type": "stdb", "database": …, "host"?: …, "tables"?: [...] }`; nothing else can be connected. No password, token or connection string is ever stored: SpacetimeDB access is your CLI login |
+| `sources.<name>.ontology` | The definitions file (the draft `connect` wrote, which you can edit) |
+| `sources.<name>.reviewed` | `false` = an unapproved draft (every answer says so); `true` after `approve`; absent = written by hand, no review state |
+| `sources.<name>.root` | For a SQLite file: its folder; a question asked from inside it prefers this source |
+| `default` | The source used when none is named and none covers the folder |
+| `planner` | Optional `{ "type": "model", "baseUrl", "model", "apiKeyEnv" }` (the key is read from the NAMED environment variable); `{ "type": "rules" }` is the default |
+| `auditFile` | Optional file that every question and the statements it ran are appended to |
+
+**Switches.** `NEXUS_LIBRARIAN=on|auto` and `NEXUS_ONTOLOGY=on` (in `~/.cortex/.env`, written by `cortex librarian|ontology enable`) give the **agent** its tools; a running session needs a restart. `/ask`, `/data`, `cortex ask|data` need no switch. `LIBRARIAN_READONLY=1` / `ONTOLOGY_READONLY=1` remove every tool that changes something.
+
+**A team recipe.** A shared folder of procedures everyone should be able to ask from any directory: `cortex librarian add /srv/sops --everywhere --id sops --title "Company SOPs"` (preview with `--dry-run` first). A reporting database the agent may read but never change: `cortex ontology connect --sqlite /srv/reports/plant.db --name plant`, read the draft, `cortex ontology approve plant`; the connection is read-only by construction, and for a copy that cannot change under you point it at a snapshot.
 
 ## Package settings
 
@@ -467,15 +526,15 @@ If the agent's library search fails with `The library search did not finish with
 **"The librarian package is not installed."** (or "The ontology package is not installed.") The program is not on your `PATH`. Run `cortex librarian install` / `cortex ontology install`, then
 `cortex librarian status` to see which part is missing: the package beside nexus-cortex (the agent tools) or the program on `PATH` (`/ask`, `/data`).
 
-**"No passage in the library matches that question."** The command exits 0, so this is not an error. In order of likelihood:
+**"No passage in <libraries> matches that question."** The command exits 0, so this is not an error; the line names the libraries that were searched. In order of likelihood:
 1. The question uses different words from the document (see above). Rephrase with the document's words, or run `cortex tools status` to check that `sgrep` is installed.
-2. Your library does not cover the folder you are in, and the manual answered instead. Run `cortex librarian scope`, `cd` into the library's folder, or add `--corpus <id>`.
+2. Your library does not cover the folder you are in. The `Not searched from here` line under the answer names it: add `--all`, `--corpus <id>`, or `cortex librarian scope <id> --everywhere`. `cortex librarian status` lists every library and whether it is searched from here.
 3. A library you expected is switched to word matching only: run `nexus-librarian doctor` to see whether search by meaning is answering.
 4. The question is long and chatty. Ask with the key words of the topic; `--search` shows what was found.
 
 **"These definitions were drafted automatically and have not been reviewed."** The source was connected by `connect` and not yet approved. Open the draft, fix it, then `cortex ontology approve <name>`.
 
-**A figure looks too big, and a word of the question is missing from the explanation.** Read the `ignored words` line. A word that is not in the definitions is ignored, and the answer is for all rows.
+**A figure looks too big, and a word of the question is missing from the explanation.** An answer that ignored words is labelled `[ok, partial]` with a `PARTIAL` warning naming them (and an `ignored words` line). A word that is not in the definitions is ignored, and the answer is for all rows.
 Only text columns with 40 or fewer distinct values are matched automatically; for a larger column, or one whose name looks like an id or free text, add `"values": { "sample": true }` to its dimension in the draft. A spelling that differs from what the column stores can be mapped under `"values": { "canonical": … }`;
 `examples/ontology.json` in the ontology package shows the format.
 
@@ -504,4 +563,4 @@ still tries the data side and falls back to documents.
 - **Secret filtering is by name** (files) and by column name (databases), not by content.
 - **Limits.** A library: 5,000 files or 200 MB of text, 2,000,000 bytes per file, the listed file types only. A data source: 200 tables unless you name them, 100,000 rows per table read and 30 seconds per query; joins, grouping and sums
   are done in code on the rows fetched, so very large tables need filters. One metric per question. Only SQLite files and SpacetimeDB databases. No stemming and no OCR, and a library answer is an extract of your text, not a new sentence.
-- **Status.** Both packages are version 0.1.0.
+- **Status.** Both packages are version 0.1.1.
