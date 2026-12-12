@@ -51,7 +51,7 @@ import { InteractiveMenu } from '../commands/system-message/InteractiveMenu.js';
 import { SystemMessageStore } from '@nexus-cortex/core/system-messages/SystemMessageStore.js';
 import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine } from '@nexus-cortex/core';
-import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey } from '@nexus-cortex/core';
+import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
 import { ModelPickerDialog } from './components/ModelPickerDialog.js';
 import { SigninsDialog } from './components/SigninsDialog.js';
@@ -213,8 +213,10 @@ const MessageDisplay: React.FC<{
 
     case MessageType.Info:
       return (
-        <Box marginY={1}>
-          <Text dimColor>ℹ {item.infoContent}</Text>
+        <Box marginY={1} flexDirection="column">
+          {item.markdown
+            ? <SimpleMarkdown text={item.infoContent} width={contentWidth} />
+            : <Text dimColor>ℹ {item.infoContent}</Text>}
         </Box>
       );
 
@@ -1720,6 +1722,9 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         // Set sub-agent event callback for parallel agent display
         orchestratorClient.setSubAgentEventCallback(handleSubAgentEvent);
 
+        // One-line notices from the library (e.g. the automatic project library says once that it built a library for this folder).
+        orchestratorClient.setNoticeCallback((text) => addItem({ type: MessageType.Info, infoContent: text }, Date.now()));
+
         setClient(orchestratorClient);
         setInitialized(true);
 
@@ -1747,7 +1752,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     };
 
     initClient();
-  }, [modelId, projectPath, debug, approvalHandler, initialAutoApprove, handleSubAgentEvent]);
+  }, [modelId, projectPath, debug, approvalHandler, initialAutoApprove, handleSubAgentEvent, addItem]);
 
   // Debug message handler
   const handleDebugMessage = useCallback((message: string) => {
@@ -1886,6 +1891,33 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
       case 'signins': {
         setShowSignins(true);
+        return { handled: true };
+      }
+
+      case 'ask': {
+        // /ask [--search] [--corpus <id>] [-k <n>] <question> — one entry point for documents and data: core `askAnything` routes a plain question to the
+        // optional @nexus-cortex/ontology package first (only when its binary AND a config file exist; 20 s), else / on "unanswerable" to the optional
+        // @nexus-cortex/librarian package. Same core function as `cortex ask`: async, argv-array spawn, output CAPTURED (never written to the Ink screen).
+        // Handled here, so the question is not a model turn and never enters the conversation history.
+        const askText = raw.replace(/^\S+\s*/, '');
+        if (askText) addItem({ type: MessageType.Info, infoContent: `Asking: ${askText}` }, Date.now());
+        const asked = await askAnything(askText);
+        addItem(asked.ok || asked.source === 'data'
+          ? { type: MessageType.Info, infoContent: asked.text || 'No output.', ...(asked.ok && asked.source !== 'data' ? { markdown: true } : {}) }
+          : { type: MessageType.Error, errorContent: asked.text }, Date.now());
+        return { handled: true };
+      }
+
+      case 'data': {
+        // /data [--source <name>] [--choose key=value] <question> — ask your databases in plain language through the optional
+        // @nexus-cortex/ontology package (core `askDataFromText`, same function as `cortex data`). ONLY the ontology: no fallback to the library.
+        // An ambiguous / unanswerable / refused answer is an answer (info), not an error. Not a model turn; never enters the conversation history.
+        const dataText = raw.replace(/^\S+\s*/, '');
+        if (dataText) addItem({ type: MessageType.Info, infoContent: `Asking your data: ${dataText}` }, Date.now());
+        const answered = await askDataFromText(dataText);
+        addItem(answered.ok || answered.status
+          ? { type: MessageType.Info, infoContent: answered.text || 'No output.' }
+          : { type: MessageType.Error, errorContent: answered.text }, Date.now());
         return { handled: true };
       }
 

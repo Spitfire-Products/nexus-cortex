@@ -82,10 +82,29 @@ export class MemoryWrite {
     if (!TYPES.includes(type)) {
       return { success: false, message: `Invalid type "${type}" — one of: ${TYPES.join(', ')}.` };
     }
-    const description = (input.description ?? '').trim();
-    if (!description) return { success: false, message: 'description (one line) is required.' };
+    let description = (input.description ?? '').trim();
     const content = (input.content ?? '').trim();
-    if (!content) return { success: false, message: 'content is required for write.' };
+    if (!content) {
+      // Index-only update (2026-12-10, field gap from both Mac agents): an EXISTING memory can have its description / index line refreshed
+      // without resending the body. No description either = re-create the index line from the file's own frontmatter.
+      let existing: string;
+      try { existing = await fs.readFile(filePath, 'utf-8'); } catch {
+        return { success: false, message: 'content is required to create a memory. (To refresh only the description / index line of an EXISTING memory, omit content.)' };
+      }
+      const fm = existing.match(/^---\n([\s\S]*?)\n---\n?/);
+      const fmBody = fm?.[1] ?? '';
+      const oldDesc = (fmBody.match(/^description:[ \t]*(.*)$/m)?.[1] ?? '').trim();
+      if (!description) description = oldDesc;
+      if (!description) return { success: false, message: 'description (one line) is required — the file has none in its frontmatter.' };
+      const oneLine = description.replace(/\s+/g, ' ').trim();
+      if (fm && oneLine !== oldDesc) {
+        const head = /^description:.*$/m.test(fmBody) ? fmBody.replace(/^description:.*$/m, () => `description: ${oneLine}`) : `${fmBody}\ndescription: ${oneLine}`;
+        await fs.writeFile(filePath, `---\n${head}\n---\n${existing.slice(fm[0].length)}`, 'utf-8');
+      }
+      await upsertIndexLine(projectPath, name, indexLine(name, description));
+      return { success: true, message: `Refreshed index line for memory "${name}"${fm && oneLine !== oldDesc ? ' + description in the file' : ''} (body unchanged).` };
+    }
+    if (!description) return { success: false, message: 'description (one line) is required.' };
 
     await fs.mkdir(dir, { recursive: true });
     let existed = false;

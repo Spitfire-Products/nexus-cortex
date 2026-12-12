@@ -155,6 +155,14 @@ Set the keys for the providers you use; leave the rest blank. A model is only av
 | `CORTEX_DECISIONS_MAX_BYTES` | `2097152` | Rotation cap (bytes) for `decisions.jsonl` (default 2 MB). |
 | `CORTEX_GIT_CONTEXT` | `true` | Per-turn "Repository State" note (branch/status/recent commits + cross-agent staleness warnings). |
 
+#### Library and data surfaces (optional packages)
+
+| Variable | Default | What it does / how to use it |
+|----------|---------|------------------------------|
+| `NEXUS_LIBRARIAN` | off | `on` = the agent gets the document-library tools (`corpus_list`, `corpus_search`, `corpus_answer` and the setup tools) from the optional `@nexus-cortex/librarian` package. `auto` = `on` plus the automatic project library: a terminal session builds, refreshes and points to a library for the folder you work in (docs only, nothing written there; never in sub-agents or headless runs). Anything else = off. Set with `cortex librarian enable [--auto]`. |
+| `NEXUS_ONTOLOGY` | off | `on` = the agent gets the database tools (`data_describe`, `data_query`, `data_sql`, `data_detect` and the setup tools) from the optional `@nexus-cortex/ontology` package; a database is connected only on your yes. Set with `cortex ontology enable`. |
+| `CORTEX_RECALL_LIBRARY_TIMEOUT_MS` | `800` | With `NEXUS_LIBRARIAN=auto` and `CORTEX_RECALL=true`: the time box for the one library passage added to a prompt's recall block; on timeout nothing is added. |
+
 #### Orchestrator mode
 
 | Variable | Default | What it does / how to use it |

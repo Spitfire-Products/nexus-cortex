@@ -175,3 +175,12 @@ export { anchorAppliesToProcess, delegateAnchorEnv, delegateMcpEnv, DELEGATE_ANC
 
 export { resolveDesktop, localDesktopPackageDir } from './config/localDesktop.js';
 export type { DesktopSurface } from './config/localDesktop.js';
+export { resolveLibrarian, localLibrarianPackageDir, LIBRARIAN_PACKAGE, librarianMode } from './config/localLibrarian.js';
+export type { LibrarianSurface, LibrarianMode } from './config/localLibrarian.js';
+export { forgetLibraryDir, libraryStateFor, libraryStatePath, scopedLibraryCorpora, projectLibrarySection } from './config/projectLibrary.js';
+export type { DirLibraryRecord, DirLibraryState } from './config/projectLibrary.js';
+export { resolveOntology, localOntologyPackageDir, ONTOLOGY_PACKAGE } from './config/localOntology.js';
+export type { OntologySurface } from './config/localOntology.js';
+export { activeOptionalSurfaceServers } from './config/optionalSurfaces.js';
+export { SURFACE_SPECS, resolveSurface, surfaceStatusLines } from './config/surfaceAdmin.js';
+export type { SurfaceKind, SurfaceSpec } from './config/surfaceAdmin.js';

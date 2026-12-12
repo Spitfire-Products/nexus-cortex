@@ -17,6 +17,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { CanonicalTool } from '../types/CanonicalTool.js';
 import { cortexProjectDir } from '../../utils/stateDir.js';
+import { projectLibrarySection, reconcileLibrarySection, orientMachineFacts } from '../../config/projectLibrary.js';
 
 export interface InitCortexContextInput {
   /**
@@ -143,6 +144,8 @@ export interface ProjectScanResult {
   existingGeminiMd?: string;
   targetPath: string;
   scope: string;
+  /** The one `## Library` section (NEXUS_LIBRARIAN on|auto AND a corpus in scope for this directory); absent otherwise, and then the prompt below is exactly what it was before. */
+  librarySection?: string;
 }
 
 /**
@@ -155,7 +158,7 @@ export class InitCortexContext {
    */
   static async scan(
     workingDir: string,
-    options: { scope?: 'auto' | 'global'; max_depth?: number } = {}
+    options: { scope?: 'auto' | 'global'; max_depth?: number; /** the section text, `null` = none; undefined = look (config/projectLibrary.ts) */ librarySection?: string | null; /** ontology data_detect names for the section's one data-sources line (not connected, no values) */ dataSources?: string[] } = {}
   ): Promise<ProjectScanResult> {
     const scope = options.scope || 'auto';
     const scanDir = scope === 'global' ? process.env.HOME || '~' : workingDir;
@@ -176,6 +179,10 @@ export class InitCortexContext {
     try { existingClaudeMd = await fs.readFile(path.join(scanDir, 'CLAUDE.md'), 'utf-8'); } catch {}
     try { existingGeminiMd = await fs.readFile(path.join(scanDir, 'GEMINI.md'), 'utf-8'); } catch {}
 
+    // The ONE library pointer section (never for the global file; null = nothing, the output is then byte-identical to before).
+    // One writer per fact: when orient's machine-authored block (in the CORTEX.md read above) already states the library, this section yields to it.
+    const librarySection = scope === 'global' ? null : reconcileLibrarySection(options.librarySection !== undefined ? options.librarySection : projectLibrarySection(workingDir, { dataSources: options.dataSources }), existingCortexMd);
+
     return {
       tree: context.tree,
       dependencies: context.dependencies,
@@ -189,6 +196,7 @@ export class InitCortexContext {
       existingGeminiMd,
       targetPath: path.join(targetDir, 'CORTEX.md'),
       scope,
+      ...(librarySection ? { librarySection } : {}),
     };
   }
 
@@ -288,6 +296,25 @@ export class InitCortexContext {
     if (scan.existingCortexMd) {
       sections.push('An existing CORTEX.md was found. Suggest improvements and incorporate new findings.');
       sections.push('Preserve any manually-written sections that are still accurate.');
+      const machine = orientMachineFacts(scan.existingCortexMd);
+      if (machine.library || machine.data) {
+        sections.push('The block between `<!-- orient:auto:begin -->` and `<!-- orient:auto:end -->` is machine-authored and already states the library / data-source facts of this folder: keep it exactly as it is, markers included, and write nothing more about the library or data sources.');
+      }
+    }
+    if (scan.librarySection?.startsWith('## Data sources')) {
+      sections.push('## Data sources section');
+      sections.push('Keep this section in CORTEX.md exactly as written, as the last section. It is generated: add nothing else about data sources.');
+      sections.push('```markdown');
+      sections.push(scan.librarySection);
+      sections.push('```');
+      sections.push('');
+    } else if (scan.librarySection) {
+      sections.push('## Library section');
+      sections.push('Keep this section in CORTEX.md exactly as written, as the last section (replace any older `## Library` section with it). It is generated: add no document content and nothing else about the library.');
+      sections.push('```markdown');
+      sections.push(scan.librarySection);
+      sections.push('```');
+      sections.push('');
     }
     sections.push(`Write the file to: ${scan.targetPath}`);
 
@@ -303,7 +330,8 @@ export class InitCortexContext {
    */
   static async execute(
     input: InitCortexContextInput,
-    workingDir: string
+    workingDir: string,
+    extras: { dataSources?: string[] } = {}
   ): Promise<InitCortexContextOutput> {
     try {
       const scope = input.scope || 'auto';
@@ -312,6 +340,7 @@ export class InitCortexContext {
       const scan = await this.scan(workingDir, {
         scope,
         max_depth: input.max_depth,
+        ...(extras.dataSources?.length ? { dataSources: extras.dataSources } : {}),
       });
 
       // Auto-create MEMORY.md if none exists

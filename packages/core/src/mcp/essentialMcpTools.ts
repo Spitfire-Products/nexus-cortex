@@ -13,6 +13,11 @@ export const ESSENTIAL_MCP_TOOLS: Record<string, ReadonlySet<string>> = {
     'wait_for', 'dismiss_overlays', 'evaluate', 'close_session',          // flow
     'steps', 'page_state',                                                 // several actions in one call; one read of URL/filters/main count (2026-11-03)
   ]),
+  // 2026-12-10 optional library / data surfaces (NEXUS_LIBRARIAN / NEXUS_ONTOLOGY): the QUESTION tools are direct; the SETUP tools (add / remove /
+  // refresh a library; detect / connect / approve / remove a data source; raw semantic SQL) stay deferred and are found through SearchTools with
+  // their real schemas — same progressive-discovery form as the browser. Before this entry both servers arrived whole (6 + 7 schemas per request).
+  'nexus-librarian': new Set(['corpus_search', 'corpus_answer', 'corpus_list']),
+  'nexus-ontology': new Set(['data_query', 'data_describe']),
 };
 
 /** Is this tool in its server's essential set? True for every tool of a server without a curated set. */

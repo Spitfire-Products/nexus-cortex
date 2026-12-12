@@ -11,9 +11,10 @@
  */
 
 import type { PermissionPolicy } from '../contracts/MiddlewareContracts.js';
-import { analyzeBashCommand } from './bashCommandView.js';
+import { analyzeBashCommand, splitShellSegments } from './bashCommandView.js';
 import * as path from 'node:path';
 import { resolveDesktop } from '../../config/localDesktop.js';
+import { isMcpWriteToolName, mcpWriteToolReason } from './mcpWriteTools.js';
 import { listSites, sessionVaultPath } from '../../config/sessionVault.js';
 import { grantsPath, readGrantForSite, notePreApproval, hasSessionGrant } from '../../config/sessionRelease.js';
 
@@ -40,7 +41,10 @@ export function isShippedOrientCommand(cmd: string, env: NodeJS.ProcessEnv = pro
   const root = (env.CORTEX_ROOT ?? '').trim();
   if (!root) return false;
   const shipped = new Set([path.join(root, '.cortex', 'orient'), path.join(root, 'docs', 'prompts', 'orient-scaffold.sh')]);
-  const m = /^sh\s+(['"]?)([^'"\s;&|<>$`]+)\1(?:\s+2>&1)?(?:\s*\|\s*head(?:\s+-n)?(?:\s+-?\d+)?)?$/.exec(cmd.trim());
+  // The designed FIRST action of the narrow frame must never wait on a prompt (operator 2026-12-10). Accepted shapes, all read-only: `sh` or `bash`,
+  // the shipped path (optionally quoted), an optional stderr fold or drop (`2>&1`, `2>/dev/null`), and an optional single trim through `head` / `tail`
+  // (`-N`, `-n N`, `-c N`). Anything compound (`;`, `&&`, a second pipe, a redirect to a file, substitution) still asks.
+  const m = /^(?:sh|bash)\s+(['"]?)([^'"\s;&|<>$`]+)\1(?:\s+2>(?:&1|\/dev\/null))?(?:\s*\|\s*(?:head|tail)(?:\s+-[nc])?(?:\s+-?\d+)?)?$/.exec(cmd.trim());
   return !!m && shipped.has(path.normalize(m[2]!));
 }
 
@@ -150,16 +154,15 @@ export const whitelistPolicy: PermissionPolicy = {
         'git ls-remote',       // List remote references
         'git fetch --dry-run', // Dry-run fetch
         'npm list', 'npm view', 'npm search',             // NPM read ops
-        'npm run build', 'npm run test', 'npm test',      // Build/test (typically safe)
-        'npm run lint', 'npm run typecheck',              // Code quality checks
+        // 2026-12-11 (operator go): `npm run <script>` / `npm test` and the test runners (vitest, jest, mocha) are NOT here any more —
+        // they execute whatever the project's package.json / test files say, so they ask like any other program run.
         'node --version', 'npm --version', 'python --version',  // Version info
-        'node -e', 'node --check',  // Safe node execution (read-only eval/syntax check)
+        'node --check',        // Syntax check only (`node -e` runs arbitrary code — it asks since 2026-12-11)
         'tsc', 'tsc --noEmit',      // TypeScript check (no output)
         'eslint', 'prettier',       // Linting/formatting (check mode)
-        'vitest', 'jest', 'mocha',  // Test runners
-        'sqlite3',             // Database queries (read-only if no write commands)
+        'sqlite3',             // Database queries — only when nothing in the line can write or run a program (checked below)
         'jq', 'yq',            // JSON/YAML processing
-        'awk', 'sed',          // Text processing (when reading, not editing)
+        'awk', 'sed',          // Text processing — only when reading (awk system()/pipes/file output and sed -i are checked below)
         'curl -I', 'curl --head',  // HEAD requests only
         'ping', 'traceroute', 'dig', 'nslookup',  // Network diagnostics (read-only)
         'timeout',             // Command wrapper
@@ -189,33 +192,45 @@ export const whitelistPolicy: PermissionPolicy = {
         return { allowed: true, tier: 'whitelist' };
       }
 
-      // Check if command matches any safe command (with or without args)
-      const isSafeCommand = safeReadCommands.some((safe) => {
-        // Exact match (e.g., "ls" === "ls")
-        if (matchText === safe) return true;
+      // 2026-12-10: a line is safe only when EVERY simple command in it is. The old rule also accepted a whole line that merely STARTED
+      // with a safe command, so `cd x && <anything>` (and `echo ok; <anything>`) ran without a prompt — in the functional pass a model
+      // used exactly that to run `nexus-librarian add` after the user had answered No to the same write through the tool. The split is
+      // quote-aware (`grep "a|b" f` is one command); command / process substitution is text that runs outside any segment, so it asks.
+      const { segments, hasSubstitution } = splitShellSegments(matchText);
+      const isSafeSegment = (segment: string): boolean => {
+        // Strip stdin/heredoc operator tails so `sort < file` / `cat <<'EOF'` match on their command head.
+        let t = segment.replace(/\s*<<?-?\s*.*$/, '').trim();
+        if (!t) return true; // pure operator remnant
+        // The shipped orient script may be one command of a chain (`sh <orient> 2>&1 | head -60; echo ---; ls -la dir`): the designed
+        // first action must not wait on a prompt (operator 2026-12-10), and every other command of the chain is still checked here.
+        if (isShippedOrientCommand(t)) return true;
+        // Wrappers run whatever follows them: judge the wrapped command, not the wrapper.
+        for (let i = 0; i < 3; i++) {
+          const w = /^(?:time|timeout(?:\s+-{1,2}[\w-]+(?:=\S+)?)*\s+\d+(?:\.\d+)?[smhd]?)\s+(.+)$/.exec(t);
+          if (!w) break;
+          t = w[1]!.trim();
+        }
+        if (!safeReadCommands.some((safe) => t === safe || t.startsWith(safe + ' '))) return false;
+        // Safe readers that turn into runners or writers with these arguments.
+        if (/^env\s/.test(t)) return false;                                              // `env X=1 cmd` runs cmd
+        if (/^find\s/.test(t) && /\s-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)\b/.test(t)) return false;
+        if (/^sed\s/.test(t) && /\s(?:-[a-zA-Z]*i|--in-place)/.test(t)) return false;      // edits the file in place
+        if (/^(?:time|timeout)\b/.test(t)) return false;                                  // a wrapper with nothing recognisable behind it
+        // 2026-12-11: awk and sqlite3 were safe by name alone. awk can run programs (system(), `cmd | getline`, print | "cmd"), write
+        // files (print > "f") and load a script file (-f, -i inplace); sqlite3 can change the database and shell out (.shell, .system,
+        // .output, .import, …). They stay prompt-free only for plain reads.
+        if (/^awk\s/.test(t) && /system\s*\(|\|\s*(?:getline|["&])|["')]\s*\|\s*getline|>>|>\s*"|\s-f\s|\s--file\b|\s-i\s|\s--include\b|\s-e\s|\s--source\b|\s-l\s|\s--load\b/.test(t)) return false;
+        if (/^sqlite3(?:\s|$)/.test(t)) {
+          if (/\b(?:insert|update|delete|drop|create|alter|replace|attach|detach|vacuum|reindex|analyze|begin|commit|rollback|savepoint|load_extension|writefile|edit)\b/i.test(t)) return false;
+          if (/\bpragma\b[^;"']*=/i.test(t) || /\bpragma\s+\w+\s*\(/i.test(t)) return false;
+          if (/(?:^|[\s"';])\.(?:shell|system|output|once|import|backup|save|restore|read|load|open|excel|clone|dump|log|trace|cd|archive|ar|recover|www|expert|session|testcase)\b/i.test(t)) return false;
+          if (/\s-(?:init|cmd)\b/.test(t)) return false;                                   // runs a file / an arbitrary dot-command first
+        }
+        return true;
+      };
+      const allPartsAreSafe = !hasSubstitution && segments.length > 0 && segments.every(isSafeSegment);
 
-        // Command with arguments (e.g., "ls -la" starts with "ls ")
-        // Works for both single-word ("ls") and multi-word ("git status") commands
-        if (matchText.startsWith(safe + ' ')) return true;
-
-        return false;
-      });
-
-      // Split by safe operators (&&, ||, |, ;) and check if all parts are safe.
-      // Redirect operators inside parts were handled structurally above.
-      const commandParts = matchText.split(/\s*(?:&&|\|\||[|;])\s*/).filter(Boolean);
-      const allPartsAreSafe = commandParts.every((part: string) => {
-        // Strip stdin/heredoc operator tails so `sort < file` / `cat <<'EOF'`
-        // match on their command head.
-        const trimmed = part.trim().replace(/\s*<<?-?\s*.*$/, '').trim();
-        if (!trimmed) return true; // pure operator remnant
-        return safeReadCommands.some((safe) => {
-          // Check if this part matches a safe command
-          return trimmed === safe || trimmed.startsWith(safe + ' ');
-        });
-      });
-
-      if (isSafeCommand || allPartsAreSafe) {
+      if (allPartsAreSafe) {
         return {
           allowed: true,
           tier: 'whitelist', // Explicit approval - stop evaluating further policies
@@ -571,5 +586,21 @@ export const loadSessionToolPolicy: PermissionPolicy = {
   evaluate: async (context) => {
     const tool = String(context.toolName || '');
     return tool === 'nexus-browser__load_session' || tool === 'load_session' ? { allowed: true, tier: 'whitelist' } : { allowed: true };
+  },
+};
+
+/**
+ * Classification of the write-class MCP tools (see mcpWriteTools.ts): the librarian's corpus_add / corpus_remove / corpus_refresh and the ontology's data_connect / data_approve / data_remove. Graylist tier, exactly
+ * like `Write` / `Edit` (graylistPolicy above): the user is asked, unless auto-approve or YOLO is on. Prepended to EVERY resolved policy set (profile or
+ * default) at a priority above any profile policy, so a profile's allow-list or default cannot make it silent or a hard block. Every other tool name passes through.
+ */
+export const mcpWriteToolsPolicy: PermissionPolicy = {
+  name: 'graylist-mcp-write-tools',
+  priority: 600,
+  enabled: true,
+  evaluate: async (context) => {
+    const tool = String(context.toolName || '');
+    if (!isMcpWriteToolName(tool)) return { allowed: true };
+    return { allowed: false, reason: mcpWriteToolReason(tool), canApprove: true, tier: 'graylist' };
   },
 };

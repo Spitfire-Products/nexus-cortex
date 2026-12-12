@@ -134,6 +134,8 @@ export interface HistoryItemModel extends HistoryItemBase {
 export interface HistoryItemInfo extends HistoryItemBase {
   type: MessageType.Info;
   infoContent: string;
+  /** Render `infoContent` as markdown at normal brightness (an `/ask` library answer is a document excerpt, not a status line). */
+  markdown?: boolean;
 }
 
 /**

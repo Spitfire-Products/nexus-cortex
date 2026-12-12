@@ -84,6 +84,8 @@ export interface McpServerConfig {
    */
   inProcessModule?: string;
   inProcessFactory?: string;
+  /** inprocess transport: environment variables set in THIS process just before the factory is called (an in-process server reads process.env; e.g. the librarian's LIBRARIAN_READONLY=1 in a sub-agent). */
+  inProcessEnv?: Record<string, string>;
 
   /** Command to execute (stdio transport) */
   command?: string;
@@ -215,6 +217,7 @@ export class McpClient {
       const mod = await import(pathToFileURL(this.config.inProcessModule).href + ver);
       const factory = mod[this.config.inProcessFactory || 'createLocalBrowserMCP'];
       if (typeof factory !== 'function') throw new Error(`inprocess: ${this.config.inProcessModule} has no ${this.config.inProcessFactory || 'createLocalBrowserMCP'}()`);
+      for (const [k, v] of Object.entries(this.config.inProcessEnv ?? {})) process.env[k] = v;
       const inst = await factory();
       const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
       await inst.server.connect(serverSide);

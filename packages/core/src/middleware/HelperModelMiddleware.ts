@@ -36,6 +36,7 @@ import {
   resolveLiftPlanConfig,
   type LiftPlanContext,
 } from '../training/liftPlanner.js';
+import { buildPlannerToolSection, type LiftToolSurface } from '../training/liftToolSurface.js'; // CORTEX_LIFT_TOOL_SURFACE (dark)
 import { ATTEMPT_JUDGE_SYSTEM } from '../training/attemptJudge.js'; // R251
 import {
   resolverSystemPrompt,
@@ -1609,12 +1610,15 @@ Give concise, actionable guidance in plain text with these labeled parts:
     /** R171: EVIDENCE blocks from earlier investigation rounds + whether INVESTIGATE is offered / withdrawn this call. */
     evidenceRounds?: string[];
     investigate?: 'offer' | 'withdraw';
+    /** CORTEX_LIFT_TOOL_SURFACE (dark): direct tools of pinned MCP servers; the orchestrator passes it only when the lever is on. */
+    toolSurface?: LiftToolSurface;
   }): Promise<string> {
     const ctx: LiftPlanContext = {
       task: context.task,
       observations: context.observations,
       envReport: context.envReport,
       evidenceRounds: context.evidenceRounds, // R171
+      ...(context.toolSurface ? { toolSurface: context.toolSurface } : {}), // absent key when off → ctx identical to before
     };
     const body = buildPlannerUserPrompt(ctx, context.investigate);
     const cfg = resolveLiftPlanConfig();
@@ -1625,7 +1629,7 @@ Give concise, actionable guidance in plain text with these labeled parts:
         // first-call abort (0.6 × max(base, thinking table)) follows it — until now the lever governed only the orchestrator's outer wait and
         // every long plan was aborted at 180 s regardless (10-05 cap cell: firstCallTimeoutMs 180,000 with the lever at 1,000,000).
         mentor: resolveMentorRoleConfig('lift-plan', process.env, { modelId: context.helperModelId, effort: cfg.effort, outputBudgetTokens: cfg.outputBudgetTokens, timeoutMs: parseInt(process.env.CORTEX_LIFT_PLAN_TIMEOUT_MS ?? '90000', 10) || 90000 }),
-        persona: plannerSystem(process.env, context.investigate), // R171
+        persona: plannerSystem(process.env, context.investigate, buildPlannerToolSection(context.toolSurface) ? { toolSurface: true } : undefined), // R171; clause only with the section
         task: context.investigate === 'offer'
           ? 'Either investigate first (first line INVESTIGATE, then CHECK:/READ: lines) or produce the criteria-anchored numbered plan (or a RETIRE plan). Do not write the full solution.'
           : 'Produce the criteria-anchored numbered plan (or a RETIRE plan). Do not write the full ' +

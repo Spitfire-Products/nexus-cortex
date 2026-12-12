@@ -13,6 +13,9 @@ import { spawnSync } from 'node:child_process';
 export const OPTIONAL_PACKAGES = {
   browser: '@nexus-cortex/browser',
   desktop: '@nexus-cortex/desktop',
+  // 2026-12-10: the library (`/ask`) and data (`/data`) packages are refreshed by `cortex update` like the other optional packages when installed
+  librarian: '@nexus-cortex/librarian',
+  ontology: '@nexus-cortex/ontology',
 } as const;
 export type OptionalKind = keyof typeof OPTIONAL_PACKAGES;
 export const OPTIONAL_KINDS = Object.keys(OPTIONAL_PACKAGES) as OptionalKind[];
@@ -88,6 +91,8 @@ export function runCortex(args: string[], extraEnv: Record<string, string> = {})
 /** The follow-up that makes a just-installed package usable: the browser installs its runtime pieces; the desktop asks to be enabled. */
 export function setupArgs(kind: OptionalKind, interactive: boolean): string[] | null {
   if (kind === 'browser') return ['browser', 'install', '--yes'];
+  // Library / data packages need no setup step: an update only refreshes them; switching the surface on stays the user's choice (cortex librarian|ontology enable).
+  if (kind === 'librarian' || kind === 'ontology') return null;
   // Desktop: macOS has only the real screen (typed confirmation, so a terminal is required); Linux defaults to the private virtual display.
   if (process.platform === 'darwin') return interactive ? ['desktop', 'enable', '--real'] : null;
   return ['desktop', 'enable', '--virtual', '--yes'];

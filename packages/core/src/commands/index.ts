@@ -33,3 +33,69 @@ export {
   createCompleter,
   type CompleterConfig,
 } from './SlashCommandCompleter.js';
+
+// Ask the library (`cortex ask` + TUI `/ask`): spawns the optional nexus-librarian binary, captures its output
+export {
+  askLibrary,
+  askLibraryFromText,
+  parseAskInput,
+  buildLibrarianArgs,
+  librarianAvailable,
+  findOnPath,
+  sanitizeForTerminal,
+  LIBRARIAN_NOT_INSTALLED,
+  ASK_USAGE,
+  type AskRequest,
+  type AskResult,
+  type AskRunOptions,
+  type ParsedAskInput,
+} from './askLibrary.js';
+
+// Set up the library (`cortex librarian add|remove|refresh|scope`): a pass-through to the optional nexus-librarian binary
+export {
+  runLibrarianSetup,
+  buildLibrarianSetupArgs,
+  isLibrarianSetupVerb,
+  LIBRARIAN_SETUP_VERBS,
+  LIBRARIAN_SETUP_LIMITS,
+  type LibrarianSetupVerb,
+} from './librarianSetup.js';
+// The same pass-through for both optional surfaces (`cortex ontology detect|connect|approve|remove|sources` too)
+export {
+  runSurfaceSetup,
+  buildSurfaceSetupArgs,
+  isSurfaceSetupVerb,
+  SURFACE_SETUP_VERBS,
+  SURFACE_SETUP_LIMITS,
+  type SetupSurface,
+} from './surfaceSetup.js';
+export { type BinaryRun } from './runOptionalBinary.js';
+
+// Ask your data (`cortex data` + TUI `/data`) and the one `/ask` router over documents + data: spawn the optional nexus-ontology / nexus-librarian binaries
+export {
+  askData,
+  askDataFromText,
+  parseDataInput,
+  parseDataAnswer,
+  buildOntologyArgs,
+  renderDataAnswer,
+  ontologyAvailable,
+  ontologyConfigured,
+  ontologyConfigFiles,
+  ONTOLOGY_BIN,
+  ONTOLOGY_NOT_INSTALLED,
+  DATA_USAGE,
+  DATA_MAX_ROWS_SHOWN,
+  type DataAnswer,
+  type DataRequest,
+  type DataResult,
+  type DataStatus,
+  type ParsedDataInput,
+} from './askData.js';
+export {
+  askAnything,
+  askAnythingRequest,
+  DATA_ROUTE_TIMEOUT_MS,
+  type AskAnythingOptions,
+  type AskAnythingResult,
+} from './askAnything.js';

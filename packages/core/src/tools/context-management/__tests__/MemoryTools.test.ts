@@ -22,6 +22,34 @@ afterEach(async () => {
 const idx = () => fs.readFile(path.join(dir, '.cortex', 'MEMORY.md'), 'utf-8');
 
 describe('MemoryWrite', () => {
+  it('index-only update: no content on an existing memory keeps the body and refreshes description + index line', async () => {
+    await MemoryWrite.execute({ name: 'deploy-flow', type: 'feedback', description: 'old line', content: 'BODY stays\n\nsecond para' }, dir);
+    const file = path.join(dir, '.cortex', 'memory', 'deploy-flow.md');
+    const r = await MemoryWrite.execute({ name: 'deploy-flow', description: 'new $1 line' }, dir);
+    expect(r.success).toBe(true);
+    const fact = await fs.readFile(file, 'utf-8');
+    expect(fact).toContain('description: new $1 line');
+    expect(fact).not.toContain('old line');
+    expect(fact).toContain('type: feedback');
+    expect(fact).toContain('BODY stays\n\nsecond para');
+    const index = await idx();
+    expect(index).toContain('(memory/deploy-flow.md) — new $1 line');
+    expect(index.split('\n').filter((l) => l.includes('(memory/deploy-flow.md)')).length).toBe(1);
+  });
+  it('index-only update: no content and no description re-creates a lost index line from the frontmatter', async () => {
+    await MemoryWrite.execute({ name: 'kept', description: 'the line', content: 'x' }, dir);
+    await fs.writeFile(path.join(dir, '.cortex', 'MEMORY.md'), '# Memory\n', 'utf-8');
+    const before = await fs.readFile(path.join(dir, '.cortex', 'memory', 'kept.md'), 'utf-8');
+    const r = await MemoryWrite.execute({ name: 'kept' }, dir);
+    expect(r.success).toBe(true);
+    expect(await idx()).toContain('(memory/kept.md) — the line');
+    expect(await fs.readFile(path.join(dir, '.cortex', 'memory', 'kept.md'), 'utf-8')).toBe(before);
+  });
+  it('no content on a memory that does not exist is still refused', async () => {
+    const r = await MemoryWrite.execute({ name: 'absent', description: 'd' }, dir);
+    expect(r.success).toBe(false);
+    expect(r.message).toContain('content is required');
+  });
   it('creates a per-fact file with frontmatter + one index line', async () => {
     const r = await MemoryWrite.execute(
       { name: 'deploy-flow', type: 'project', description: 'deploy via script X', content: 'detail' }, dir);

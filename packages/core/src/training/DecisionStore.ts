@@ -83,6 +83,7 @@ export type SteeringEventKind =
   | 'compute_nudge' // HB-COMPUTE-NUDGE (dark): 'compute/test instead' tail after a heavily-reasoned step — detail {round, reasoningTokens, fired, threshold, streaming}
   | 'effort_pulse' // def-efdbb67fd8: think-harder ablation arm fired (mechanism-engagement evidence)
   | 'time_budget_break' // #2 (2026-09-04): the per-turn wall-clock deadline forced synthesis (mechanism-engagement evidence)
+  | 'lift_tool_note' // CORTEX_LIFT_TOOL_SURFACE (dark): the lift note gained the tool-arrival sentence — detail {servers, tools, directTotal, chars}
   | 'lift_plan' // LIFT_MENTOR_PLANNER: bounded mentor-planner fired at the lift (mechanism-engagement evidence; detail carries {planChars, retire, criteriaStated})
   | 'endturn_resolver' // endTurnResolver: mentor-as-EndTurn-judge fired at finish (detail carries {meets, planChars, rejects})
   | 'accept_gate' // R260 HB-ACCEPT-GATE: typed decision model over an accept-class verdict (detail carries {mode, model, pDone, pVerified, threshold, actionBefore, actionAfter, held, latencyMs})

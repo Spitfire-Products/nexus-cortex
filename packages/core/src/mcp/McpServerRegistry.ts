@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDesktop } from '../config/localDesktop.js';
+import { resolveLibrarian } from '../config/localLibrarian.js';
+import { resolveOntology } from '../config/localOntology.js';
 /**
  * MCP Server Registry
  *
@@ -50,8 +52,10 @@ export interface McpServerDefinition {
 
   /** inprocess transport: absolute path of the ESM module exporting createLocalBrowserMCP() (the @nexus-cortex/browser dist/index.js). */
   inProcessModule?: string;
-  /** inprocess transport: the factory export (default createLocalBrowserMCP; nexus-desktop uses createDesktopMCP). */
+  /** inprocess transport: the factory export (default createLocalBrowserMCP; nexus-desktop uses createDesktopMCP, nexus-librarian createLibrarianMCP, nexus-ontology createOntologyMCP). */
   inProcessFactory?: string;
+  /** inprocess transport: env set in the harness process before the factory runs (see McpServerConfig.inProcessEnv). */
+  inProcessEnv?: Record<string, string>;
 
   /** HTTP endpoint URL (for transport 'http'). */
   url?: string;
@@ -115,6 +119,37 @@ function desktopDefinition(): McpServerDefinition | null {
   return { name: 'nexus-desktop', displayName: 'Nexus Desktop', category: 'custom' as McpServerCategory, command: '', transport: 'inprocess',
     inProcessModule: d.indexJs, inProcessFactory: 'createDesktopMCP', connectTimeoutMs: 60_000,
     description: `Control this computer (${d.mode === 'real' ? "the user's own screen" : 'a private virtual display'}): screen, mouse, keyboard, native-app accessibility — keyboard first, failsafe spot + stop file, audit log.`,
+    verified: true } as McpServerDefinition;
+}
+
+/** "nexus-librarian" exists only while the librarian surface is ACTIVE (NEXUS_LIBRARIAN=on + the @nexus-cortex/librarian package installed): the
+ *  corpus_list / corpus_search / corpus_answer tools on their own in-process server (cited answers over the user's document corpora). */
+function librarianDefinition(): McpServerDefinition | null {
+  const l = resolveLibrarian();
+  if (!l.using || !l.indexJs) return null;
+  return { name: 'nexus-librarian', displayName: 'Nexus Librarian', category: 'custom' as McpServerCategory, command: '', transport: 'inprocess',
+    inProcessModule: l.indexJs, inProcessFactory: 'createLibrarianMCP', connectTimeoutMs: 60_000,
+    // A sub-agent (agent-mode.ts sets CORTEX_SUBAGENT=1 in the child) gets the library READ-ONLY: the package then does not register corpus_add /
+    // corpus_remove / corpus_refresh at all (and refuses them on its CLI). The factory takes (lib?, opts?), so the switch travels as the package's own env.
+    ...(process.env.CORTEX_SUBAGENT === '1' ? { inProcessEnv: { LIBRARIAN_READONLY: '1' } } : {}),
+    description: "Search and answer from the user's own document corpora with numbered citations (list corpora, search passages, cited answer).",
+    verified: true } as McpServerDefinition;
+}
+
+/** "nexus-ontology" exists only while the ontology surface is ACTIVE (NEXUS_ONTOLOGY=on + the @nexus-cortex/ontology package installed): the
+ *  data_describe / data_query / data_sql tools plus the setup tools (data_detect, data_connect, data_approve, data_remove) on their own in-process server
+ *  (read-only questions over the user's databases; the user connects one by asking the agent). It is registered WITHOUT a config file so a fresh install can
+ *  be set up from a conversation; until a source is connected it answers "no data source yet" and never the package's built-in synthetic demo. */
+function ontologyDefinition(): McpServerDefinition | null {
+  const o = resolveOntology();
+  if (!o.using || !o.indexJs) return null;
+  return { name: 'nexus-ontology', displayName: 'Nexus Ontology', category: 'custom' as McpServerCategory, command: '', transport: 'inprocess',
+    inProcessModule: o.indexJs, inProcessFactory: 'createOntologyMCP', connectTimeoutMs: 60_000,
+    // ONTOLOGY_NO_DEMO: always (main session and sub-agents) — with no config file the package has ZERO sources instead of its built-in synthetic demo.
+    // ONTOLOGY_READONLY: sub-agents only (agent-mode.ts sets CORTEX_SUBAGENT=1 in the child) — the package then does not register data_connect / data_approve / data_remove.
+    // (The factory takes (cfg?, open?, opts?), so both switches travel as the package's own env; they are set in this process by the in-process transport.)
+    inProcessEnv: { ONTOLOGY_NO_DEMO: '1', ...(process.env.CORTEX_SUBAGENT === '1' ? { ONTOLOGY_READONLY: '1' } : {}) },
+    description: "Ask the user's databases in plain language through a semantic layer: describe what can be asked, structured explainable answers, read-only. The user can ask the agent to find and connect a SQLite file or SpacetimeDB database (it previews first and asks).",
     verified: true } as McpServerDefinition;
 }
 
@@ -308,6 +343,8 @@ export class McpServerRegistry {
    */
   getServer(name: string): McpServerDefinition | undefined {
     if (name === 'nexus-desktop') return desktopDefinition() ?? undefined;
+    if (name === 'nexus-librarian') return librarianDefinition() ?? undefined;
+    if (name === 'nexus-ontology') return ontologyDefinition() ?? undefined;
     const def = this.servers.get(name);
     return def && name === 'nexus-browser' ? withBrowserBackend(def) : def;
   }
@@ -318,7 +355,9 @@ export class McpServerRegistry {
   getAllServers(): McpServerDefinition[] {
     const all = Array.from(this.servers.values()).map((d) => (d.name === 'nexus-browser' ? withBrowserBackend(d) : d));
     const desk = desktopDefinition();
-    return desk ? [...all, desk] : all;
+    const lib = librarianDefinition();
+    const onto = ontologyDefinition();
+    return desk || lib || onto ? [...all, ...(desk ? [desk] : []), ...(lib ? [lib] : []), ...(onto ? [onto] : [])] : all;
   }
 
   /**

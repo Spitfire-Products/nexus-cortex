@@ -60,6 +60,7 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   CORTEX_LIFT_PLAN_DOCTRINE: { tier: 'env' },
   CORTEX_LIFT_PLAN_TOOL_ROUNDS: { tier: 'env' },
   CORTEX_LIFT_PLAN_TOOL_ROUND_BUDGET_MS: { tier: 'env' },
+  CORTEX_LIFT_TOOL_SURFACE: { tier: 'env' },   // read per lift from process.env (dark)
   CORTEX_ENDTURN_TIER: { tier: 'env' },
   CORTEX_COMPACTION_RESUME: { tier: 'env' },
   CORTEX_COMPACTION_CHECKPOINT_PCT: { tier: 'env' },
@@ -191,6 +192,7 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   CORTEX_RECALL:                  { tier: 'env' },
   CORTEX_RECALL_MAX:              { tier: 'env' },
   CORTEX_RECALL_MIN_SCORE:        { tier: 'env' },
+  CORTEX_RECALL_LIBRARY_TIMEOUT_MS: { tier: 'env' },
   CORTEX_RECALL_COMMITS:          { tier: 'env' },
   CORTEX_RECALL_COMMITS_DAYS:     { tier: 'env' },
   CORTEX_RECALL_COMMITS_MAX:      { tier: 'env' },

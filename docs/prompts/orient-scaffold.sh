@@ -18,6 +18,64 @@ if [ "$CLEAN" = "1" ]; then
     CX="${HOME:-/tmp}/.cortex/projects/$H"; mkdir -p "$CX" 2>/dev/null && [ -w "$CX" ] || { CX="${TMPDIR:-/tmp}/nexus-cortex/$H"; mkdir -p "$CX" 2>/dev/null; }
   fi
 fi
+# Library / data lines (CORTEX_ORIENT_LIBRARY, default on when present, 2026-12-10): when a registered document library or a connected data source
+# covers this folder, say so FIRST — before the workspace map — so it survives `| head -50` and the planner's first ~2000 characters (the
+# archived orient findings: a plan names an asset only if orient showed it), and a plan and a first action can use it instead of grepping for documents that are not in the tree.
+# The optional binaries answer (`nexus-librarian scope --json`, `nexus-ontology sources --json` with ONTOLOGY_NO_DEMO=1 so the built-in demo never
+# counts), each under a hard 2 s limit and parsed with awk only. A binary that is absent, slow or unreadable prints nothing, so with no library /
+# data source in scope the output is byte for byte what it was. The tools clause only when the surface switch is on. 0 / false / off = never.
+cx_timed() { # cx_timed SECONDS CMD ARGS... : stdout of CMD, killed after SECONDS; stderr dropped; always returns 0
+  _ct="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then timeout "$_ct" "$@" 2>/dev/null </dev/null; return 0; fi
+  "$@" 2>/dev/null </dev/null &
+  _cp=$!
+  ( sleep "$_ct"; kill "$_cp" 2>/dev/null ) >/dev/null 2>&1 &
+  _cw=$!
+  wait "$_cp" 2>/dev/null
+  kill "$_cw" 2>/dev/null
+  return 0
+}
+OL_LIB=""; OL_DATA=""; OL_MDLIB=""; OL_MDDATA=""
+case "${CORTEX_ORIENT_LIBRARY:-1}" in 0|false|FALSE|False|off|OFF|Off|no|NO) ;; *)
+  if command -v nexus-librarian >/dev/null 2>&1; then
+    OL_J=$(cx_timed 2 nexus-librarian scope --json | awk '
+      /^[ \t]*\{[ \t]*$/ { id=""; bi=0; ins=0; next }
+      /"id":/ { s=$0; sub(/^.*"id":[ \t]*"/, "", s); sub(/".*$/, "", s); id=s; next }
+      /"builtin":[ \t]*true/ { bi=1; next }
+      /"inScope":[ \t]*true/ { ins=1; next }
+      /^[ \t]*\},?[ \t]*$/ { if (id != "" && ins && !bi) { gsub(/[^A-Za-z0-9._-]/, "", id); if (id != "") { n++; if (n <= 3) list = list (list == "" ? "" : ", ") "\"" id "\"" } } id=""; bi=0; ins=0 }
+      END { if (n > 0) print n "|" list }')
+    if [ -n "$OL_J" ]; then
+      case "$(printf %s "${NEXUS_LIBRARIAN:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+        on|auto) OL_T="; after your first tool call the tools nexus-librarian__corpus_search / nexus-librarian__corpus_answer are callable directly";;
+        *) OL_T="";;
+      esac
+      if [ "${OL_J%%|*}" = "1" ]; then OL_W="a searchable document library (${OL_J#*|}). Ask it"; else OL_W="searchable document libraries (${OL_J#*|}). Ask them"; fi
+      OL_LIB=$(printf '%s' "-- library: this folder has $OL_W before grepping docs: \`nexus-librarian ask \"<question>\"\` (cited passages)$OL_T.")
+      OL_MDLIB=$(printf '%s' "- A searchable document library covers this folder (${OL_J#*|}): ask it with \`nexus-librarian ask \"<question>\"\` before grepping documents (cited passages).")
+    fi
+  fi
+  if command -v nexus-ontology >/dev/null 2>&1; then
+    OL_J=$(cx_timed 2 env ONTOLOGY_NO_DEMO=1 nexus-ontology sources --json | awk '
+      /^[ \t]*"name":/ { s=$0; sub(/^.*"name":[ \t]*"/, "", s); sub(/".*$/, "", s); nm=s; next }
+      /"default":[ \t]*true/ { df=1; next }
+      /"inScope":[ \t]*true/ { ins=1; next }
+      /"reason":[ \t]*"default"/ { rd=1; next }
+      /^[ \t]*\},?[ \t]*$/ { if (nm != "") { gsub(/[^A-Za-z0-9._-]/, "", nm); if (nm != "") { if (ins) { n++; if (n <= 3) list = list (list == "" ? "" : ", ") "\"" nm "\"" } if (df) dn = nm } } nm=""; df=0; ins=0 }
+      END { if (n > 0) print n "|" list; else if (rd && dn != "") print "1|\"" dn "\"" }')
+    if [ -n "$OL_J" ]; then
+      case "$(printf %s "${NEXUS_ONTOLOGY:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+        on) OL_T="; after your first tool call nexus-ontology__data_query is callable directly";;
+        *) OL_T="";;
+      esac
+      if [ "${OL_J%%|*}" = "1" ]; then OL_W="source"; else OL_W="sources"; fi
+      OL_DATA=$(printf '%s' "-- data: connected data $OL_W ${OL_J#*|}: ask in plain language with \`nexus-ontology ask \"<question>\"\`$OL_T.")
+      OL_MDDATA=$(printf '%s' "- Connected data $OL_W (${OL_J#*|}): ask in plain language with \`nexus-ontology ask \"<question>\"\`.")
+    fi
+  fi
+;; esac
+[ -n "$OL_LIB" ] && printf '%s\n' "$OL_LIB"
+[ -n "$OL_DATA" ] && printf '%s\n' "$OL_DATA"
 # Canonical workspace inventory (CORTEX_INVENTORY=1, dark, 2026-09-29): the full role-labelled inventory (checkers + contracts, every dir,
 # files with a content peek, which copy of the code imports, missing deps, task env, services, data outside the workdir) replaces the
 # workspace map and the v2 verification section; the tooling / git / baseline / setup lines below still print. Unset = unchanged output.
@@ -249,6 +307,10 @@ machine_block() {
   echo
   echo "## Structure (top level)"
   ls -1A "$W" 2>/dev/null | head -25 | sed 's/^/- /'
+  # The same fact as the `-- library:` / `-- data:` lines above (no tool clause: that depends on the session's switches, and this block must
+  # regenerate identically). Nothing when no library / data source covers the folder = the block is what it was before.
+  if [ -n "$OL_MDLIB" ]; then echo; echo "## Library"; printf '%s\n' "$OL_MDLIB"; fi
+  if [ -n "$OL_MDDATA" ]; then echo; echo "## Data"; printf '%s\n' "$OL_MDDATA"; fi
   echo "$MB_END"
 }
 DOC=.cortex/CORTEX.md; CD=.cortex

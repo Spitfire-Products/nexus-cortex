@@ -13,7 +13,11 @@ export async function updateCli(opts: { browser?: boolean; desktop?: boolean } =
   // 2026-11-13: `cortex update` keeps every installed optional package current; --browser / --desktop add them.
   const installed = installedOptionalPackages();
   const requested = OPTIONAL_KINDS.filter((k) => (k === 'browser' && opts.browser) || (k === 'desktop' && opts.desktop));
-  const kinds = [...new Set([...installed, ...requested])];
+  // The library / data packages may be installed from a private build before they exist on npm: a package npm does not know is left alone
+  // (asking npm for it would fail the WHOLE update).
+  const unpublished = installed.filter((k) => (k === 'librarian' || k === 'ontology') && !latestPublished(OPTIONAL_PACKAGES[k]));
+  for (const k of unpublished) console.log(theme.colors.muted(`Keeping ${OPTIONAL_PACKAGES[k]}: it is not on npm yet, so there is nothing to update.`));
+  const kinds = [...new Set([...installed, ...requested])].filter((k) => !unpublished.includes(k));
   // A package installed from a privately released build can be NEWER than npm's latest: never roll it back (4.141.3).
   const { update, keep } = splitOptionalUpdates(kinds, installedOptionalVersions(), latestPublished);
   const names = update.map((k) => OPTIONAL_PACKAGES[k]);
@@ -32,6 +36,7 @@ export async function updateCli(opts: { browser?: boolean; desktop?: boolean } =
   const interactive = !!process.stdin.isTTY && !!process.stdout.isTTY;
   for (const k of kinds) {
     if (k === 'desktop' && !requested.includes('desktop')) continue;
+    if (k === 'librarian' || k === 'ontology') continue;   // refreshed by the update above; nothing to set up, never switched on behind the user's back
     const args = setupArgs(k, interactive);
     if (!args) { console.log(theme.colors.muted(`\n${OPTIONAL_PACKAGES[k]} installed. Turn it on in a terminal: cortex desktop enable --real`)); continue; }
     console.log(theme.colors.highlight(`\nSetting up ${OPTIONAL_PACKAGES[k]}: cortex ${args.join(' ')}`));

@@ -18,6 +18,7 @@
 import { clipIn, FULL_CAPS, HINTS } from './steerInputs.js';
 import { resolveWorkspaceClean } from '../utils/stateDir.js';
 import { resolveTaskRules, taskRulesPlanBlock } from './taskRules.js'; // R211–R214
+import { buildPlannerToolSection, LIFT_TOOL_SURFACE_CLAUSE, type LiftToolSurface } from './liftToolSurface.js'; // CORTEX_LIFT_TOOL_SURFACE (dark)
 
 /** R188 (2026-09-23): the task text is the spec — 25 of 64 TB4.0 tasks exceed 2000 chars and 14 exceed 2500; every steerer sees the whole text up to this cap. */
 export const TASK_TEXT_CAP = 8000;
@@ -229,11 +230,12 @@ export const SCOPE_DOCTRINE_TASK =
 /** Select the planner persona by CORTEX_LIFT_PLAN_DOCTRINE ('v2' → bullets on; anything else → v1 baseline); CORTEX_LIFT_PLAN_SCOPE and the
  *  R211–R214 CORTEX_RULE_* bullets (taskRules.ts) go just before the output instruction, scope first; R171 `investigate`
  *  = 'offer' while rounds remain, 'withdraw' on the last round of a multi-round plan, undefined for the single-shot default. */
-export function plannerSystem(env: NodeJS.ProcessEnv = process.env, investigate?: 'offer' | 'withdraw'): string {
+export function plannerSystem(env: NodeJS.ProcessEnv = process.env, investigate?: 'offer' | 'withdraw', opts?: { toolSurface?: boolean }): string {
   const doctrine = (env.CORTEX_LIFT_PLAN_DOCTRINE || '').trim().toLowerCase() === 'v2' ? PLANNER_SYSTEM : PLANNER_SYSTEM_V1;
   const scopeMode = (env.CORTEX_LIFT_PLAN_SCOPE || '').trim().toLowerCase();
   const bullet = scopeMode === 'true' ? (resolveWorkspaceClean(env) ? SCOPE_DOCTRINE_CLEAN : SCOPE_DOCTRINE) : scopeMode === 'adaptive' ? SCOPE_DOCTRINE_ADAPTIVE : scopeMode === 'task' ? SCOPE_DOCTRINE_TASK : '';
-  const block = bullet + taskRulesPlanBlock(resolveTaskRules(env)); // R211–R214: '' when every CORTEX_RULE_* is off → byte-identical
+  // CORTEX_LIFT_TOOL_SURFACE: the tool-surface clause rides only when the planner prompt carries the tool section (opts.toolSurface); absent → byte-identical
+  const block = bullet + taskRulesPlanBlock(resolveTaskRules(env)) + (opts?.toolSurface ? LIFT_TOOL_SURFACE_CLAUSE : ''); // R211–R214: '' when every CORTEX_RULE_* is off → byte-identical
   const base = block ? doctrine.replace('Output ONLY the plan', block + 'Output ONLY the plan') : doctrine;
   return investigate === 'offer' ? base + PLANNER_INVESTIGATE_CLAUSE : investigate === 'withdraw' ? base + PLANNER_DECIDE_NOW_CLAUSE : base;
 }
@@ -274,6 +276,8 @@ export interface LiftPlanContext {
   envReport?: string;
   /** R171: EVIDENCE blocks from earlier investigation rounds of THIS planning call (oldest first). */
   evidenceRounds?: string[];
+  /** CORTEX_LIFT_TOOL_SURFACE (dark): the direct tools of pinned MCP servers in the post-lift tool set. Absent / empty → no section. */
+  toolSurface?: LiftToolSurface;
 }
 
 /**
@@ -286,6 +290,8 @@ export function buildPlannerUserPrompt(ctx: LiftPlanContext, investigate?: 'offe
   if (env) {
     parts.push(`ENVIRONMENT REPORT (what is actually on this box — tooling, installed packages, resources, tests):\n${clipIn(env, 3000, FULL_CAPS.env, 'the environment report', HINTS.env)}`);
   }
+  const toolSection = buildPlannerToolSection(ctx.toolSurface); // CORTEX_LIFT_TOOL_SURFACE: null (no section) unless the lever handed a non-empty surface
+  if (toolSection) parts.push(toolSection.text);
   const obs = (ctx.observations || '').trim();
   if (obs) {
     parts.push(`WHAT THE AGENT HAS OBSERVED SO FAR (its first action + output):\n${clipIn(obs, 2000, FULL_CAPS.observations, "the agent's first observation", HINTS.observations)}`);

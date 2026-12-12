@@ -759,6 +759,14 @@ export class OrchestratorClient {
   }
 
   /**
+   * Where one-line notices for the person at the terminal go (the automatic project library, NEXUS_LIBRARIAN=auto, says once when it built a library for the folder).
+   * Direct mode only — the notice comes from the orchestrator in this process; a server-mode client has none. A notice that arrived before this call is delivered now.
+   */
+  setNoticeCallback(callback: (text: string) => void): void {
+    if (this.mode === 'direct' && this.orchestrator) this.orchestrator.setNoticeCallback(callback);
+  }
+
+  /**
    * Get all registered permission policies
    */
   async getPolicies(): Promise<any[]> {

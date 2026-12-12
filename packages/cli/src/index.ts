@@ -587,6 +587,29 @@ program
     process.exit(await runDesktop(action, options));
   });
 
+// Optional library / data surfaces for the AGENT (operator 2026-12-10), on the desktop pattern: OFF by default; enable = NEXUS_LIBRARIAN / NEXUS_ONTOLOGY=on.
+program
+  .command('librarian [action] [args...]')
+  .description('Give the agent the library tools (corpus_list, corpus_search, corpus_answer): status | install | enable [--auto] | disable | forget [dir]; set a library up from a folder: add <dir> [--dry-run] [--id x] [--title t] [--ext .md,.txt] [--exclude a,b] [--project] [--force] | remove <id> [--delete-index] | refresh [id] | scope — needs the optional @nexus-cortex/librarian package')
+  .option('--json', 'machine-readable output')
+  .option('--auto', 'enable: also build a library for a folder you work in, automatically and in the background (NEXUS_LIBRARIAN=auto; terminal sessions only)')
+  .allowUnknownOption()
+  .action(async (action: string | undefined, args: string[], options: { json?: boolean; auto?: boolean }, command: Command) => {
+    const { runSurface } = await import('./commands/surface/index.js');
+    // the program also declares --json, and commander gives a flag like that to the program, not to the sub-command: read it from the merged options
+    process.exit(await runSurface('librarian', action, { ...options, ...(command.optsWithGlobals().json ? { json: true } : {}) }, args));
+  });
+
+program
+  .command('ontology [action] [args...]')
+  .description('Give the agent the data tools (data_describe, data_query, data_sql, data_detect, data_connect, data_approve, data_remove): status | install | enable | disable; connect a database: detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources — needs the optional @nexus-cortex/ontology package')
+  .option('--json', 'machine-readable output')
+  .allowUnknownOption()
+  .action(async (action: string | undefined, args: string[], options: { json?: boolean }, command: Command) => {
+    const { runSurface } = await import('./commands/surface/index.js');
+    process.exit(await runSurface('ontology', action, { ...options, ...(command.optsWithGlobals().json ? { json: true } : {}) }, args));
+  });
+
 // Ask the library (operator 2026-12-06): cited answers over a corpus via the optional @nexus-cortex/librarian package (thin wrapper).
 program
   .command('ask <words...>')
@@ -594,10 +617,38 @@ program
   .option('--search', 'passages only (no answer)')
   .option('--corpus <id>', 'limit to one corpus')
   .option('-k <n>', 'how many passages', (v: string) => parseInt(v, 10))
+  .option('--library', 'documents only: skip the data source even when the optional ontology package is set up')
   .option('--json', 'machine-readable output')
-  .action(async (words: string[], options: { search?: boolean; corpus?: string; k?: number; json?: boolean }) => {
+  .addHelpText('after', `
+A library answers from inside its own folder; from elsewhere name it with --corpus <id>.
+When a data source is connected, a plain question is tried against the data first (--library skips that).
+
+Examples:
+  cortex ask "how many vacation days carry over?"
+  cortex ask --corpus handbook "who approves badge requests?"
+  cortex ask --search -k 5 "failover"
+  cortex librarian add ~/projects/handbook        set up a library first`)
+  .action(async (words: string[], options: { search?: boolean; corpus?: string; k?: number; json?: boolean; library?: boolean }) => {
     const { runAsk } = await import('./commands/ask/index.js');
-    process.exit(runAsk(words, options));
+    process.exit(await runAsk(words, options));
+  });
+
+// Ask your databases in plain language (operator 2026-12-10): via the optional @nexus-cortex/ontology package (thin wrapper; TUI `/data` is the same core function).
+program
+  .command('data <words...>')
+  .description('Ask your databases in plain language — needs the optional @nexus-cortex/ontology package and a connected database (cortex ontology connect …)')
+  .option('--source <name>', 'which configured data source to ask')
+  .option('--choose <key=value>', 'answer an earlier "ambiguous" result (repeatable)', (v: string, prev: string[] = []) => [...prev, v])
+  .option('--json', "print the ontology's raw JSON answer instead of the rendered text")
+  .addHelpText('after', `
+Examples:
+  cortex data "total amount of orders by region"
+  cortex data "how many orders for the west region last month"
+  cortex data --source shop "average order amount"
+  cortex ontology connect --sqlite ~/projects/shop/shop.db     connect a database first`)
+  .action(async (words: string[], options: { source?: string; choose?: string[]; json?: boolean }) => {
+    const { runData } = await import('./commands/data/index.js');
+    process.exit(await runData(words, options));
   });
 
 // Config commands

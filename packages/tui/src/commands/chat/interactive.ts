@@ -22,7 +22,7 @@ import { showModelPicker } from '../../ui/InkModelPicker.js';
 import type { ModelDisplayInfo } from '@nexus-cortex/core';
 import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
-import { isModelFacingTool, modelFacingToolLine } from '@nexus-cortex/core';
+import { isModelFacingTool, modelFacingToolLine, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { resolveSessionModel, type Platform } from '@nexus-cortex/cli/dist/themes/colors.js';
 import { showInteractiveMenu } from '../../ui/InkMenuPicker.js';
 import { showCommandPalette } from '../../ui/InkCommandPalette.js';
@@ -524,6 +524,9 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     const line = describeInitialApprovalMode(await client.getInitialApprovalMode(), PLATFORM);
     if (line) console.log(theme.dimmed(line));
   } catch { /* status line keeps its default */ }
+
+  // One-line notices from the library (the automatic project library, NEXUS_LIBRARIAN=auto, says once that it built a library for this folder).
+  try { client.setNoticeCallback((text: string) => { if (persistentInput.isCapturing()) persistentInput.printLine(theme.dimmed(text)); else console.log(theme.dimmed(text)); }); } catch { /* a notice is never worth a failed start */ }
 
   // Inject Ink-based approval handler (same React component as neoncortex)
   client.setApprovalHandler({
@@ -1201,6 +1204,35 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.ref(); process.stdin.resume(); }
         rl.resume();
         for (const n of notices) console.log(theme.dimmed(`🔑 ${n}`));
+        prompt();
+        return;
+      }
+
+      case 'ask': {
+        // /ask [--search] [--corpus <id>] [-k <n>] <question> — one entry point for documents and data: core `askAnything` routes a plain question to the
+        // optional @nexus-cortex/ontology package first (only when its binary AND a config file exist; 20 s), else / on "unanswerable" to the optional
+        // @nexus-cortex/librarian package. Same core function as `cortex ask`: async, argv-array spawn, output CAPTURED and printed here (the child never
+        // writes to the terminal), 60 s / 200 KB limits. Handled here, so the question is not a model turn and never enters the conversation history.
+        const askText = parsed.rawInput.trim().replace(/^\/\S+\s*/, '');
+        if (askText) console.log(theme.dimmed(`... Asking...`));
+        const asked = await askAnything(askText);
+        console.log();
+        console.log(asked.ok || asked.source === 'data' ? (asked.text || theme.dimmed('No output.')) : theme.errorMessage(asked.text));
+        console.log();
+        prompt();
+        return;
+      }
+
+      case 'data': {
+        // /data [--source <name>] [--choose key=value] <question> — ask your databases in plain language through the optional
+        // @nexus-cortex/ontology package (core `askDataFromText`, same function as `cortex data`). ONLY the ontology: no fallback to the library.
+        // An ambiguous / unanswerable / refused answer is an answer (printed plainly), not an error. Not a model turn; never enters the history.
+        const dataText = parsed.rawInput.trim().replace(/^\/\S+\s*/, '');
+        if (dataText) console.log(theme.dimmed(`... Asking your data...`));
+        const answered = await askDataFromText(dataText);
+        console.log();
+        console.log(answered.ok || answered.status ? (answered.text || theme.dimmed('No output.')) : theme.errorMessage(answered.text));
+        console.log();
         prompt();
         return;
       }

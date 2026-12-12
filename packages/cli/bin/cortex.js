@@ -131,8 +131,10 @@ const COMMANDER_SUBCOMMANDS = new Set([
   'browser-secrets',
   // lifecycle hooks trust (2026-11-17)
   'hooks',
-  // ask the library (2026-12-06)
-  'ask',
+  // ask the library (2026-12-06), ask your data (2026-12-10)
+  'ask', 'data',
+  // optional library / data surfaces for the agent (2026-12-10)
+  'librarian', 'ontology',
 ]);
 const __firstPositional = args.find((a) => !a.startsWith('-'));
 // 2026-11-12 sub-agent NESTING GUARD: an agent's tool (Bash …) marks its children with CORTEX_TOOL_PARENT_DEPTH (core toolChildEnv). From

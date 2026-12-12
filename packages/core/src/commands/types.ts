@@ -79,6 +79,9 @@ export interface CommandDefinition {
   completion?: (context: CommandContext) => Promise<CompletionSuggestion[]>;
   /** Handler function (for commands without subcommands) */
   handler?: (context: CommandContext) => Promise<CommandResult> | CommandResult;
+  /** Listed for the USER (palette, autocomplete, help) but left out of the first-turn slash-command announcement sent to the model, so adding
+   *  the command does not change any provider request (2026-12-10, `/ask`). */
+  hiddenFromModel?: boolean;
 }
 
 /**

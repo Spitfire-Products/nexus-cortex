@@ -1368,6 +1368,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_LIFT_TOOL_SURFACE": {
+      "defaultValue": "off",
+      "rules": [],
+      "meta": {
+        "what": "DARK: at the turn-1 lift, the lift planner is told which tools of pinned MCP servers the action model can now call directly (one prompt section + one persona clause) and the lift note gains one sentence naming them (on | off; inert when no pinned server has direct tools)",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
     "CORTEX_LOOKUP_PRIOR_DECISIONS": {
       "defaultValue": true,
       "rules": [],
@@ -1620,6 +1629,15 @@
         "kind": "flag-true"
       }
     },
+    "CORTEX_ORIENT_LIBRARY": {
+      "defaultValue": "on when present",
+      "rules": [],
+      "meta": {
+        "what": "orient prints a `-- library:` / `-- data:` line (the FIRST lines of its output, before the workspace map) when a registered document library or a connected data source covers the workspace, and the same fact in the rendered CORTEX.md machine block; absent binaries / nothing in scope = byte-identical output. 0, false, off or no = never (DARK frame change, unmeasured)",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
     "CORTEX_ORIENT_V2": {
       "defaultValue": false,
       "rules": [],
@@ -1814,6 +1832,15 @@
       "rules": [],
       "meta": {
         "what": "commit corpus: at most this many commits per git log",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
+    "CORTEX_RECALL_LIBRARY_TIMEOUT_MS": {
+      "defaultValue": 800,
+      "rules": [],
+      "meta": {
+        "what": "2026-12-10 (dark, NEXUS_LIBRARIAN=auto only) hard time box (ms) for the per-prompt recall library slot (corpus_search on the in-process librarian server); on timeout nothing is added and a skip is banked",
         "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
         "kind": "value"
       }
@@ -2642,6 +2669,24 @@
       "rules": [],
       "meta": {
         "what": "2026-11-12 desktop surface: virtual (private X display) | real (the user's own screen; enabled only interactively by `cortex desktop enable`) — serves the `desktop` tool as nexus-desktop in-process; unset = off",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
+    "NEXUS_LIBRARIAN": {
+      "defaultValue": "(off)",
+      "rules": [],
+      "meta": {
+        "what": "2026-12-10 (dark) librarian surface: on = the optional @nexus-cortex/librarian package is served IN-PROCESS as nexus-librarian (corpus_list / corpus_search / corpus_answer + the setup tools), connected at boot and pinned like the desktop tool; auto = on PLUS the automatic project library (a main interactive TUI session builds a document library for the working directory in the background, refreshes it, tells the user once, adds one `## Library` pointer section to the generated CORTEX.md and, while CORTEX_RECALL is on, at most one cited `library` line per prompt to the recall block; never in sub-agents or headless runs); set by `cortex librarian enable [--auto]`; unset or any other value = off",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
+    "NEXUS_ONTOLOGY": {
+      "defaultValue": "(off)",
+      "rules": [],
+      "meta": {
+        "what": "2026-12-10 (dark) ontology surface: on = the optional @nexus-cortex/ontology package is served IN-PROCESS as nexus-ontology (data_describe / data_query / data_sql + the setup tools data_detect / data_connect / data_approve / data_remove) — registered even with no config file so the agent can offer to connect a database, but with ONTOLOGY_NO_DEMO=1 (always set for it) it never answers from the built-in demo; sub-agents get it with ONTOLOGY_READONLY=1; set by `cortex ontology enable`; unset or any other value = off",
         "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
         "kind": "value"
       }

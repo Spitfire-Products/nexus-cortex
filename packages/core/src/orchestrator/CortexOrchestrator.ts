@@ -10,10 +10,12 @@
 
 import { resolveInitialApprovalMode, describeInitialApprovalMode, type InitialApprovalMode } from '../config/approvalSettings.js';
 import { resolveDesktop } from '../config/localDesktop.js';
+import { activeOptionalSurfaceServers } from '../config/optionalSurfaces.js';
 import { liftPlanAllowedInSession } from '../config/interactiveProfile.js';
 import { featureAppliedKeys } from '../config/featurePayload.js';
 import { maskToolResults, maskSecretText } from '../config/secretsVault.js';
 import { gateMcpLoadSession } from '../config/sessionTicket.js';
+import { mcpWriteToolName } from '../middleware/permissions/mcpWriteTools.js';
 import { resolveBrowserBackend } from '../config/localBrowser.js';
 import { normalizeMcpSchema } from '../mcp/mcpSchemaCompat.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -36,6 +38,7 @@ import { join as pathJoin } from 'path';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { execSync } from 'node:child_process';
 import { ENV_RECON_COMMAND, resolveLiftPlanConfig, parsePlannerResponse, bankPlanText } from '../training/liftPlanner.js';
+import { resolveLiftToolSurface, collectLiftToolSurface, buildPlannerToolSection, buildLiftToolNote, planNamesAnyTool, type LiftToolSurface } from '../training/liftToolSurface.js'; // CORTEX_LIFT_TOOL_SURFACE (dark)
 import { clipIn, FULL_CAPS, HINTS, resolveInventory, resolveInventoryPath } from '../training/steerInputs.js';
 import { resolveEndTurnResolverConfig, parseResolverVerdict, effectiveMaxRejects, budgetFloorActive, applyBudgetFloor, flooredEvidenceCap, budgetedVetoEscalation, decideVetoAction, type VetoAction, shouldFinishConfirm, webTurnEvidenced, webFinishStands, resolverWebRuleEnabled, buildFinishConfirmMessage, buildMeetsConfirmMessage, gapHoldable, parseSpecChecks, groundSpecCheck, specFailFraction, applyVetoFloor, holdProgressed, planSimilarity, specCheckEvidence, specBlockForJudge, dropSpecEchoes, specBlockForWriter, vetoMessageLead, RESOLVER_SCALE_CLAUSE } from '../training/endTurnResolver.js';
 import { jevAvailable, jevNoul, buildGapHoldState, GAP_HOLD_QUESTIONS } from '../training/jevGate.js'; // R173b
@@ -123,6 +126,9 @@ import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } fro
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
 import { applyWorkRecall, noteToolCall as noteWorkRecallToolCall, setWorkRecallPrompt, WorkRecallState, workRecallEnabled, workRecallStepText } from '../recall/workRecall.js';
 import { recallForPrompt, recallInjectedDetail, recallSkippedDetail, RecallSession, recallMaxInjections, recallMinScore, warmRecall } from '../recall/promptRecall.js';
+import { projectLibraryAutoGate, runProjectLibraryAuto, mcpLibraryCaller, librarySlotSearch, librarySlotTimeoutMs, libraryDirHash, projectLibrarySection, dataSourceNames, LIBRARIAN_SERVER, LibrarySlotGuard, type LibraryCaller } from '../config/projectLibrary.js';
+import { librarianMode } from '../config/localLibrarian.js';
+import { resolveOntology } from '../config/localOntology.js';
 import {
   resolveConsultRung,
   resolveMentorConfig,
@@ -992,6 +998,13 @@ export class CortexOrchestrator {
     } catch { return null; }
   }
 
+  /** CORTEX_LIFT_TOOL_SURFACE (dark): the direct tools of pinned MCP servers in this turn's canonical tool list (the list the request path
+   *  sends — tiers were assigned by getMcpToolsAsCanonical). Callers gate on resolveLiftToolSurface first; pure read, no state change. */
+  private collectLiftSurface(allTools: CanonicalTool[]): LiftToolSurface {
+    const pinned = new Set([...(process.env.CORTEX_MCP_AUTOCONNECT ?? '').split(',').map((x) => x.trim()).filter(Boolean), ...this.directPinnedServers]);
+    return collectLiftToolSurface(allTools, { pinned, deferredLoading: this.effectiveDeferredLoading });
+  }
+
   /** A′ proposal-1: at the anchor-lift boundary, when deferred loading is on and
    *  CORTEX_LIFT_NUDGE is truthy, append a MINIMAL system-reminder pointing the model
    *  at SearchTools (to reach the tools the deferred filter hides — names come from
@@ -1020,6 +1033,9 @@ export class CortexOrchestrator {
       if (this.config.reactiveMentorship?.enabled) {
         parts.push(`If you are stuck or repeating a failing approach, call AskForAdvice to consult a stronger model.`);
       }
+      // CORTEX_LIFT_TOOL_SURFACE (dark): ONE tail sentence naming the tools of pinned MCP servers that just entered the tools array.
+      const toolNote = resolveLiftToolSurface(process.env) ? buildLiftToolNote(this.collectLiftSurface(allTools)) : null;
+      if (toolNote) parts.push(toolNote.text);
       const lastMsg = this.messageHistory[this.messageHistory.length - 1] as any;
       if (lastMsg?.message?.content?.[0]?.type === 'tool_result') {
         lastMsg.message.content.push({
@@ -1028,6 +1044,10 @@ export class CortexOrchestrator {
         });
         this.liftNudgeDelivered = true; // one-shot: consumed only on ACTUAL delivery
         this.invalidateTailUnitConversions(); // R221 safety net
+        if (toolNote) {
+          const noteStore = this.getDecisionStore();
+          if (noteStore) void noteStore.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'lift_tool_note', detail: { servers: toolNote.servers, tools: toolNote.tools, directTotal: toolNote.directTotal, chars: toolNote.text.length } }).catch(() => {});
+        }
         if (this.config.debug) {
           console.log(`[Anchor] lift nudge delivered (${parts.join(' ').length} chars, ${hidden.length} hidden tools)`);
         }
@@ -1048,7 +1068,7 @@ export class CortexOrchestrator {
    * orchestrator; bounded by a timeout + the helper's output budget (NOT a token cap, which would
    * truncate DeepSeek mid-thought). Fail-open: on timeout/error the model just proceeds. Mirrors
    * deliverDeferredCorpusAtLift + ensureDoctrineFresh. No-op unless CORTEX_LIFT_PLAN truthy. */
-  private async deliverLiftPlanAtLift(model: ModelConfig): Promise<void> {
+  private async deliverLiftPlanAtLift(model: ModelConfig, allTools?: CanonicalTool[]): Promise<void> {
     if (this.liftPlanDelivered) return;
     if (!resolveLiftPlan(process.env, (model as { liftPlan?: boolean }).liftPlan)) return;
     // 🔴 INTERACTIVE GATE (operator caveat 2026-09-04): the planner adds a ~30-60s silent pause at
@@ -1065,6 +1085,11 @@ export class CortexOrchestrator {
     if (!this.helperMiddleware?.generateTaskPlan) return;
     const store = this.getDecisionStore();
     const sessionId = this.currentSessionId ?? 'unknown';
+    // CORTEX_LIFT_TOOL_SURFACE (dark): the planner is told which tools of pinned MCP servers the action model can call directly. Off → nothing computed.
+    const surfaceOn = resolveLiftToolSurface(process.env);
+    const toolSurface = surfaceOn && allTools ? this.collectLiftSurface(allTools) : undefined;
+    const surfaceSection = toolSurface ? buildPlannerToolSection(toolSurface) : null;
+    const surfaceDetail = surfaceOn ? { toolSurface: { servers: surfaceSection?.servers ?? [], tools: surfaceSection?.tools ?? 0, chars: surfaceSection?.chars ?? 0 } } : {};
     try {
       const lastMsg = this.messageHistory[this.messageHistory.length - 1] as any;
       // Same shape guard as the corpus/nudge deliveries: only when the last message is the first
@@ -1106,6 +1131,7 @@ export class CortexOrchestrator {
             evidenceRounds: evidenceRounds.length ? evidenceRounds.slice() : undefined,
             investigate: mode,
             helperModelId: this.config.reactiveMentorship?.helperModelId,
+            ...(surfaceSection ? { toolSurface } : {}), // CORTEX_LIFT_TOOL_SURFACE: key absent when off / no pinned tools
           }),
           timeoutMs,
         );
@@ -1126,7 +1152,7 @@ export class CortexOrchestrator {
       const r171 = { toolRounds: lpCfg.toolRounds, roundsUsed, investigateChecks, investigateReads, investigateRefused, investigateAfterWithdraw, roundLatencyMs, evidenceChars: evidenceRounds.join('').length };
       if (!plan || !plan.trim()) {
         if (store) void store.recordEvent({
-          sessionId, kind: 'lift_plan', detail: { fired: true, planChars: 0, empty: true, ...r171, mentor: this.mentorWire('lift-plan', resolveLiftPlanConfig().effort, resolveLiftPlanConfig().outputBudgetTokens) },
+          sessionId, kind: 'lift_plan', detail: { fired: true, planChars: 0, empty: true, ...r171, ...(surfaceOn ? { ...surfaceDetail, planNamesTool: false } : {}), mentor: this.mentorWire('lift-plan', resolveLiftPlanConfig().effort, resolveLiftPlanConfig().outputBudgetTokens) },
         }).catch(() => {});
         await this.deliverRequirementLedgerToWriter(lastMsg); // R187: the ledger rides even when the plan is empty
         return; // fail-open: proceed without a plan
@@ -1147,7 +1173,7 @@ export class CortexOrchestrator {
         kind: 'lift_plan',
         // OBSERVABILITY (resolver-AB follow-up): bank the plan TEXT + latency, not just counts —
         // so a k=5 run can score plan QUALITY (and read the reasoning behind a RETIRE).
-        detail: { fired: true, planChars: plan.length, retire, criteriaStated, latencyMs, ...r171, mentor: this.mentorWire('lift-plan', resolveLiftPlanConfig().effort, resolveLiftPlanConfig().outputBudgetTokens), ...bankPlanText(plan) },
+        detail: { fired: true, planChars: plan.length, retire, criteriaStated, latencyMs, ...r171, ...(surfaceOn ? { ...surfaceDetail, planNamesTool: planNamesAnyTool(plan, surfaceSection?.names ?? []) } : {}), mentor: this.mentorWire('lift-plan', resolveLiftPlanConfig().effort, resolveLiftPlanConfig().outputBudgetTokens), ...bankPlanText(plan) },
       }).catch(() => {});
       // R211–R214 HB-TASK-RULES (CORTEX_RULE_*, dark): the planner persona carried the active rule bullets — once per session.
       const planRules = resolveTaskRules();
@@ -1161,7 +1187,7 @@ export class CortexOrchestrator {
       await this.deliverRequirementLedgerToWriter(lastMsg); // R187
     } catch (e: any) {
       if (store) void store.recordEvent({
-        sessionId, kind: 'lift_plan', detail: { fired: true, error: String(e?.message ?? e).slice(0, 120), mentor: this.mentorWire('lift-plan') },
+        sessionId, kind: 'lift_plan', detail: { fired: true, error: String(e?.message ?? e).slice(0, 120), ...(surfaceOn ? surfaceDetail : {}), mentor: this.mentorWire('lift-plan') },
       }).catch(() => {});
       if (this.config.debug) console.warn(`[LiftPlan] delivery failed (continuing without): ${e?.message ?? e}`);
     }
@@ -1578,6 +1604,7 @@ export class CortexOrchestrator {
       const timeoutMs = mentorSurfaceTimeoutMs('endturn-resolver', parseInt(process.env.CORTEX_ENDTURN_RESOLVER_TIMEOUT_MS ?? '90000', 10)); // thinking-aware
       const t0 = Date.now();
       const evidenceRounds: string[] = []; // R170
+      const lateCheckRuns: string[] = []; // 2026-12-10: checks run AFTER combinedCheck was built (investigate rounds, this verdict's named checks) — kept for the row
       let judgeEnvReport = ''; // the ENVIRONMENT REPORT the judge last saw (banked on the event — it is not in the session record)
       // Web-only turns (web results, no file writes) can be judged at lower effort: a review took 67–133 s at max (CORTEX_RESOLVER_WEB_EFFORT).
       const webJudgeEffort = webTurnEvidenced(ev) ? String(process.env.CORTEX_RESOLVER_WEB_EFFORT ?? '').trim() : '';
@@ -1624,8 +1651,8 @@ export class CortexOrchestrator {
         const checkResults: string[] = []; const readResults: string[] = [];
         if (autoLoop) { autoLooped += 1; checkResults.push(`Your provisional verdict was \`${(text ?? '').split('\n', 1)[0]?.trim().slice(0, 80)}\`. The harness ran the CHECK lines you named before accepting it — decide again on these results:`); }
         for (const c of dropSpecEchoes(verdict.checks, this.specChecks, cfg.specText).slice(0, 3)) { // R174e: never a spec check
-          if (!isInvestigateCommandAllowed(c)) { investigateRefused += 1; checkResults.push(`CHECK RUN: \`${c}\` → REFUSED (investigation checks must be read-only)`); continue; }
-          const r = runCheck(judgeCwd, c, jcfg); ranCache.set(c, r);
+          if (!isInvestigateCommandAllowed(c)) { investigateRefused += 1; checkResults.push(`CHECK RUN: \`${c}\` → REFUSED (investigation checks must be read-only)`); lateCheckRuns.push(checkResults[checkResults.length - 1] ?? ''); continue; }
+          const r = runCheck(judgeCwd, c, jcfg); ranCache.set(c, r); lateCheckRuns.push(r);
           investigateChecks += 1; namedRan += 1; { const k = classifyCheckRun(r); if (k === 'passed') namedPassed += 1; else if (k === 'failed') namedFailed += 1; else namedInconclusive += 1; }
           checkResults.push(r);
         }
@@ -1641,7 +1668,7 @@ export class CortexOrchestrator {
         for (const c of dropSpecEchoes(verdict.checks, this.specChecks, cfg.specText).slice(0, 3)) { // R174e: a spec echo is not a named check
           const cached = ranCache.get(c); // R170b: already run (and counted) inside the loop this adjudication
           const r = cached ?? runCheck(judgeCwd, c, jcfg);
-          if (!cached) { namedRanNow += 1; namedRan += 1; { const k = classifyCheckRun(r); if (k === 'passed') namedPassed += 1; else if (k === 'failed') namedFailed += 1; else namedInconclusive += 1; } } // R166b
+          if (!cached) { lateCheckRuns.push(r); namedRanNow += 1; namedRan += 1; { const k = classifyCheckRun(r); if (k === 'passed') namedPassed += 1; else if (k === 'failed') namedFailed += 1; else namedInconclusive += 1; } } // R166b
           namedResultsNow += (namedResultsNow ? '\n\n' : '') + r;
         }
       }
@@ -1785,6 +1812,8 @@ export class CortexOrchestrator {
           envChars: judgeEnvReport.length, envSample: judgeEnvReport.trim().slice(0, 2500),
           deltaSample: workspaceDelta.trim().slice(0, 6000), deltaTruncated: workspaceDelta.trim().length > 6000,
           checkSample: combinedCheck.trim().slice(0, 3000),
+          // 2026-12-10 (field report: 33 of 36 rows had counters but no check text): the head + first lines of every check run after the prompt was built.
+          lateCheckSample: lateCheckRuns.map((r) => r.slice(0, 600)).join('\n').slice(0, 3000),
           liftPlanChars: this.liftPlanText.length,
           mentor: this.mentorWire('endturn-resolver', cfg.effort, cfg.outputBudgetTokens),
           ...bankPlanText(verdict.plan),
@@ -1983,9 +2012,19 @@ export class CortexOrchestrator {
     if (!anchorAppliesToProcess(process.env)) return tools; // R266: delegates never get the narrow frame
     const anchor = resolveToolAnchor(process.env, this.cardAnchorProfile);
     if (!anchor) return tools;
+    // The door stays NARROW whatever is switched on (2026-12-10, operator: the bash+edit entry frame is the design — the tool lift and the plan
+    // lift after the first action are where more arrives). An earlier same-day change kept the optional-surface MCP tools inside the door; it was
+    // reverted: the fix for "the user named a surface tool on turn 1" belongs in the lift, not here.
     return applyToolProfile(tools, anchor);
   }
 
+
+  /** CORTEX_DEBUG_TOOLS: the tool names the FIRST request of a turn actually carries — after the deferred filter, the anchor and the appended tools. (The
+   *  `request tools=` line above is printed before the anchor narrows the list, so on an anchored first request it over-reports what is sent.) stderr only. */
+  private debugSentTools(tools: Array<{ name: string }> | undefined): void {
+    if (!process.env.CORTEX_DEBUG_TOOLS) return;
+    console.error(`[debug-tools] first request SENT tools=${tools?.length ?? 0} names=${(tools ?? []).map((t) => t.name).join(',') || '(none)'} anchorLifted=${this.anchorLifted}`);
+  }
 
   /** Refusal text for a tool the guard blocks. While the turn-1 anchor is armed and the tool WILL be available once it lifts, say so —
    *  2026-11-02: Sonnet's first call was Browse; "not available under the active tool profile (bash-edit). Use the tools offered" read as
@@ -2023,7 +2062,7 @@ export class CortexOrchestrator {
   private fileCheckpointManager?: FileCheckpointManager; // Created in createSession() with sessionId
   private mcpAutoInject: boolean = false;
   /** Browse mode:'direct' (2026-11-03): MCP servers connected mid-session for the MAIN model — pinned like CORTEX_MCP_AUTOCONNECT ones. */
-  private directPinnedServers = new Set<string>(resolveDesktop().using ? ['nexus-desktop'] : []);   // desktop surface on → its server is pinned from the start
+  private directPinnedServers = new Set<string>([...(resolveDesktop().using ? ['nexus-desktop'] : []), ...activeOptionalSurfaceServers()]);   // desktop / librarian / ontology surface on → its server is pinned from the start
   /** This turn's tool array, so tools connected mid-turn (Browse direct) are usable before the next user message. */
   private currentTurnTools: CanonicalTool[] | null = null;
 
@@ -2461,7 +2500,7 @@ export class CortexOrchestrator {
     if (mcpTools.length > 0 && this.turnNumber === 0) {
       const serverGroups = new Map<string, string[]>();
       for (const t of mcpTools) {
-        const server = (t as any).serverName || 'unknown';
+        const server = mcpServerOfTool(t);
         if (!serverGroups.has(server)) serverGroups.set(server, []);
         serverGroups.get(server)!.push(t.name);
       }
@@ -2479,7 +2518,7 @@ export class CortexOrchestrator {
     // suggest them to users when relevant. First turn only. Gated by CORTEX_SLASH_COMMAND_HINT
     // (default on; set false to drop it — e.g. headless/bench, where there is no user to suggest to).
     if (this.turnNumber === 0 && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
-      const commands = slashCommandRegistry.getAllCommands();
+      const commands = slashCommandRegistry.getAllCommands().filter((c) => !c.hiddenFromModel);
       if (commands.length > 0) {
         const categoryGroups = new Map<string, string[]>();
         for (const cmd of commands) {
@@ -2683,6 +2722,7 @@ export class CortexOrchestrator {
     // thrashing model can call it without a SearchTools round-trip. Session-stable (gated
     // on mentorship-active, off by default), so the tool-prefix cache is not toggled mid-run.
     toolsToUse = this.ensureAskForAdviceTool(toolsToUse);
+    this.debugSentTools(toolsToUse);
 
     // Reset sequential call counter at start of each user turn
     this.mentorshipMiddleware?.resetSequentialCalls(this.currentSessionId);
@@ -4370,7 +4410,7 @@ export class CortexOrchestrator {
         await this.deliverDeferredCorpusAtLift(effectiveModel);
         this.deliverLiftNudge(allTools, effectiveModel); // A′ proposal-1: SearchTools/AskForAdvice signpost at lift
         this.maybeAuthorRequirementLedgerAtLift(); // R187: the stated-requirement ledger, authored in the background at lift — BEFORE the plan call so it is ready to ride with the plan
-        await this.deliverLiftPlanAtLift(effectiveModel); // LIFT_MENTOR_PLANNER: bounded mentor-planner at lift (dark unless CORTEX_LIFT_PLAN)
+        await this.deliverLiftPlanAtLift(effectiveModel, allTools); // LIFT_MENTOR_PLANNER: bounded mentor-planner at lift (dark unless CORTEX_LIFT_PLAN)
         this.maybeAuthorSpecChecksAtLift(); // R174b: blind spec checks authored in the background at lift (CORTEX_JUDGE_SPEC_TESTS_AT=lift)
         if (this.config.debug) console.log('[Anchor] lifted at first tool_result boundary — session profile applies');
       }
@@ -5082,10 +5122,14 @@ export class CortexOrchestrator {
     const endTurnGateOn2 = (process.env.CORTEX_ENDTURN_GATE) === 'true';
     // Vision gate (item 7): streaming mirror of the sendMessage filter.
     const visionOn2 = (model as { vision?: boolean } | undefined)?.vision === true;
+    const frameCfg2 = resolveFrameConfig(process.env);
     const factoryTools = this.applyBaseToolAllowlist(
       toolFactory.getAllTools()
+        // 2026-12-10 parity with sendMessage: FrameAction belongs to the terminus frame only (streamed requests carried its 1.8 KB schema
+        // after the lift), and ReadImage is offered to a text-only card when a vision helper is configured.
+        .filter(t => frameCfg2.frame === 'terminus' ? (t.name === FRAME_TOOL_NAME || t.name === 'EndTurn') : t.name !== FRAME_TOOL_NAME)
         .filter(t => endTurnGateOn2 || t.name !== 'EndTurn')
-        .filter(t => visionOn2 || t.name !== 'ReadImage'),
+        .filter(t => visionOn2 || !!resolveVisionHelperModel(process.env) || t.name !== 'ReadImage'),
     );
     // Tool-profile: streaming mirror of the non-streaming suppression above.
     const bashOnlyProfile2 = isNarrowProfile();
@@ -5174,7 +5218,7 @@ export class CortexOrchestrator {
     if (mcpTools.length > 0 && this.turnNumber === 0) {
       const serverGroups = new Map<string, string[]>();
       for (const t of mcpTools) {
-        const server = (t as any).serverName || 'unknown';
+        const server = mcpServerOfTool(t);
         if (!serverGroups.has(server)) serverGroups.set(server, []);
         serverGroups.get(server)!.push(t.name);
       }
@@ -5190,7 +5234,7 @@ export class CortexOrchestrator {
 
     // R42: Slash command announcement (same as sendMessage path). Gated by CORTEX_SLASH_COMMAND_HINT.
     if (this.turnNumber === 0 && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
-      const commands = slashCommandRegistry.getAllCommands();
+      const commands = slashCommandRegistry.getAllCommands().filter((c) => !c.hiddenFromModel);
       if (commands.length > 0) {
         const categoryGroups = new Map<string, string[]>();
         for (const cmd of commands) {
@@ -5339,6 +5383,7 @@ export class CortexOrchestrator {
     // thrashing model can call it without a SearchTools round-trip. Session-stable (gated
     // on mentorship-active, off by default), so the tool-prefix cache is not toggled mid-run.
     toolsToUse = this.ensureAskForAdviceTool(toolsToUse);
+    this.debugSentTools(toolsToUse);
 
     // Reset sequential call counter at start of each user turn
     this.mentorshipMiddleware?.resetSequentialCalls(this.currentSessionId);
@@ -6433,7 +6478,7 @@ export class CortexOrchestrator {
           await this.deliverDeferredCorpusAtLift(effectiveModel);
           this.deliverLiftNudge(allTools, effectiveModel); // A′ proposal-1: SearchTools/AskForAdvice signpost at lift
         this.maybeAuthorRequirementLedgerAtLift(); // R187: the stated-requirement ledger, authored in the background at lift — BEFORE the plan call so it is ready to ride with the plan
-        await this.deliverLiftPlanAtLift(effectiveModel); // LIFT_MENTOR_PLANNER: bounded mentor-planner at lift (dark unless CORTEX_LIFT_PLAN)
+        await this.deliverLiftPlanAtLift(effectiveModel, allTools); // LIFT_MENTOR_PLANNER: bounded mentor-planner at lift (dark unless CORTEX_LIFT_PLAN)
         this.maybeAuthorSpecChecksAtLift(); // R174b: blind spec checks authored in the background at lift (CORTEX_JUDGE_SPEC_TESTS_AT=lift)
           if (this.config.debug) console.log('[Anchor] lifted at first tool_result boundary — session profile applies');
         }
@@ -7421,6 +7466,7 @@ export class CortexOrchestrator {
     if (this.mcpManager) {
       await this.initializeMcpFromConfig();
     }
+    this.startProjectLibrary(projectPath, opts.source ?? 'new');   // NEXUS_LIBRARIAN=auto only (background)
 
     // Note: JSONLHistoryStore will create the session file on first appendMessage call
 
@@ -7559,6 +7605,10 @@ export class CortexOrchestrator {
     this.currentConversationId = conversationId;
     this.currentModelId = modelId;
     this.bankFeatureExposureOnce(sessionId);
+    // The narrow door is a FIRST-ACTION device (2026-12-10, functional pass I-7): a resumed session that already holds a tool result has been
+    // through the door and had its lift plan, so it resumes on the lifted tool set. Re-arming it sent one door-sized request and a second lift
+    // plan into a conversation whose prefix is no longer tiny. A resumed session with no tool result yet (it never acted) keeps the door.
+    if (resumedHistoryHasToolResult(messages)) { this.anchorLifted = true; this.liftPlanDelivered = true; }
     // Persisted compaction (2026-12-08): the model resumes with the history it last saw — the messages after the LAST compact_boundary plus the
     // kept ones and the resume reminder — not the whole append-only file. `messages` (the full transcript) still drives the turn count, the
     // timeline replay and the returned messageCount; the TUI keeps showing the full transcript through getMessageHistory (resumeDisplayBase).
@@ -7636,6 +7686,7 @@ export class CortexOrchestrator {
     if (this.mcpManager) {
       await this.initializeMcpFromConfig();
     }
+    this.startProjectLibrary(projectPath, 'resume');   // NEXUS_LIBRARIAN=auto only (background)
 
     // Replay messages into timeline to rebuild state
     for (const message of messages) {
@@ -8713,6 +8764,7 @@ export class CortexOrchestrator {
       // pinned by NAME whenever the surface is on — not gated on the 'connected' status at this instant (macbook T1 re-test: the pin never
       // happened there; the in-process server reported connected seconds later). getInjectedMcpTools only returns tools the manager has.
       if (resolveDesktop().using) this.directPinnedServers.add('nexus-desktop');
+      for (const n of activeOptionalSurfaceServers()) this.directPinnedServers.add(n);   // librarian / ontology surfaces: same pin as desktop
       if (process.env.CORTEX_DEBUG_TOOLS) console.error(`[debug-tools] MCP discovery: desktop=${resolveDesktop().mode}/${resolveDesktop().using} servers=${serverInfo.map((x) => `${x.name}:${x.status}:${x.toolCount}`).join(',') || '(none)'} pinned=${[...this.directPinnedServers].join(',') || '(none)'} autoInject=${this.mcpAutoInject}`);
       if (this.mcpAutoInject) {
         if (this.config.debug) {
@@ -8747,6 +8799,7 @@ export class CortexOrchestrator {
     // 2026-11-12: an ACTIVE desktop surface (NEXUS_DESKTOP + the package) is connected at boot like an autoconnect server.
     const names = (process.env.CORTEX_MCP_AUTOCONNECT ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     if (resolveDesktop().using && !names.includes('nexus-desktop')) names.push('nexus-desktop');
+    for (const n of activeOptionalSurfaceServers()) if (!names.includes(n)) names.push(n);   // librarian / ontology surfaces (NEXUS_LIBRARIAN / NEXUS_ONTOLOGY): connected at boot like desktop
     const raw = names.join(',');
     if (!raw) return [];
     const registry = this.getMcpServerRegistry();
@@ -8804,6 +8857,7 @@ export class CortexOrchestrator {
     if (def.connectTimeoutMs) config.timeout = def.connectTimeoutMs;
     if (def.inProcessModule) config.inProcessModule = def.inProcessModule;
     if (def.inProcessFactory) config.inProcessFactory = def.inProcessFactory;
+    if (def.inProcessEnv) config.inProcessEnv = def.inProcessEnv;
     return config;
   }
 
@@ -9173,6 +9227,7 @@ export class CortexOrchestrator {
         // second release ticket). See the load_session block in the MCP branch below.
         let mcpForwardArgs: Record<string, unknown> | undefined;
         let mcpForwardMeta: Record<string, unknown> | undefined;
+        let mcpWriteGatePassed = false;   // the write-class MCP gate below: asked once per call, never again on a network retry
 
         for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
           try {
@@ -9205,7 +9260,8 @@ export class CortexOrchestrator {
                 case 'InitCortexContext':
                   contextManagementResult = await InitCortexContext.execute(
                     toolUse.input,
-                    this.config.projectPath || process.cwd()
+                    this.config.projectPath || process.cwd(),
+                    { dataSources: await this.dataSourcesForInit(this.config.projectPath || process.cwd(), toolUse.input) }
                   );
                   break;
 
@@ -9352,6 +9408,25 @@ export class CortexOrchestrator {
                 );
               }
 
+              // Write-class MCP tools (the librarian's setup tools, middleware/permissions/mcpWriteTools.ts): MCP calls skip the general permission
+              // check above, so these ask here — the same graylist tier as Write/Edit (asked unless auto-approve/YOLO), under their canonical name.
+              if (!mcpWriteGatePassed) {
+                const writeName = mcpWriteToolName(mcpServerName, rawToolName);
+                if (writeName && this.permissionsMiddleware) {
+                  const decision = await this.permissionsMiddleware.checkPermission(writeName, (toolUse.input ?? {}) as Record<string, unknown>, {
+                    sessionId: this.currentSessionId,
+                    config: this.config,
+                    modelId: this.currentModelId,
+                    conversationId: this.currentConversationId,
+                    turnNumber: this.turnNumber,
+                    approvalMode: this.approvalMode,
+                  } as any, signal);
+                  if (!decision.allowed) {
+                    throw new Error(`USER REJECTED THIS OPERATION: ${decision.reason || writeName}\n\nIMPORTANT: The user has rejected this operation. Do NOT retry it and do NOT reach the same result another way (another tool, a shell command, editing the file directly). You must STOP what you are doing and ask the user why they rejected it or ask for clarification on what they want you to do instead. Do not continue with your current plan. Do not attempt alternative approaches without asking first.`);
+                  }
+                }
+                mcpWriteGatePassed = true;
+              }
               if (mcpForwardArgs === undefined) {
                 mcpForwardArgs = (toolUse.input ?? {}) as Record<string, unknown>;
                 // Saved browser sign-ins (vault glue, 2026-11-15). MCP calls skip the general permission check above, so the
@@ -9431,8 +9506,8 @@ export class CortexOrchestrator {
                 if (!decision.allowed) {
                   // Permission denied - throw error with instruction to stop and ask user
                   const rejectionMessage = decision.reason
-                    ? `USER REJECTED THIS OPERATION: ${decision.reason}\n\nIMPORTANT: The user has rejected this operation. You must STOP what you are doing and ask the user why they rejected it or ask for clarification on what they want you to do instead. Do not continue with your current plan. Do not attempt alternative approaches without asking first.`
-                    : `USER REJECTED THIS OPERATION\n\nIMPORTANT: The user has rejected this operation. You must STOP what you are doing and ask the user why they rejected it or ask for clarification on what they want you to do instead. Do not continue with your current plan. Do not attempt alternative approaches without asking first.`;
+                    ? `USER REJECTED THIS OPERATION: ${decision.reason}\n\nIMPORTANT: The user has rejected this operation. Do NOT retry it and do NOT reach the same result another way (another tool, a shell command, editing the file directly). You must STOP what you are doing and ask the user why they rejected it or ask for clarification on what they want you to do instead. Do not continue with your current plan. Do not attempt alternative approaches without asking first.`
+                    : `USER REJECTED THIS OPERATION\n\nIMPORTANT: The user has rejected this operation. Do NOT retry it and do NOT reach the same result another way (another tool, a shell command, editing the file directly). You must STOP what you are doing and ask the user why they rejected it or ask for clarification on what they want you to do instead. Do not continue with your current plan. Do not attempt alternative approaches without asking first.`;
                   throw new Error(rejectionMessage);
                 }
 
@@ -11274,6 +11349,10 @@ export class CortexOrchestrator {
   private standingRuleState: StandingRuleState | undefined;
   /** Prompt-time RECALL (CORTEX_RECALL, dark): per-orchestrator session bookkeeping (cap + per-file cooldown). Lazy: a dark session pays nothing. */
   private recallSession: RecallSession | undefined;
+  /** The ONE-LINE notices for the person at the terminal (the automatic project library: created / over the cap). A TUI sets the callback; a notice that arrives before it does waits here. */
+  private noticeCallback?: (text: string) => void;
+  private librarySlotGuard?: LibrarySlotGuard;   // NEXUS_LIBRARIAN=auto: pauses the recall slot after a call slower than its time box (the package's search is synchronous)
+  private pendingNotices: string[] = [];
   /** Mid-loop WORK RECALL (CORTEX_WORK_RECALL + CORTEX_RECALL, dark): activity ring, throttle and shown entries. Lazy: a dark session pays nothing. */
   private workRecallState: WorkRecallState | undefined;
   /** Work recall (dark): the VISIBLE text of the assistant step that issued the tool calls now executing. Written only while the lever is on. */
@@ -12817,6 +12896,63 @@ export class CortexOrchestrator {
    *
    * @param callback - Function to receive sub-agent events
    */
+  /**
+   * Where one-line notices for the USER go (a TUI shows them above the prompt). The automatic project library (NEXUS_LIBRARIAN=auto) is the only source today;
+   * notices that arrived before a callback was set are delivered now. Never throws.
+   */
+  setNoticeCallback(callback: ((text: string) => void) | undefined): void {
+    this.noticeCallback = callback;
+    if (!callback) return;
+    const waiting = this.pendingNotices.splice(0);
+    for (const t of waiting) { try { callback(t); } catch { /* a display problem never breaks a session */ } }
+  }
+
+  private emitUserNotice(text: string): void {
+    if (!this.noticeCallback) { if (this.pendingNotices.length < 5) this.pendingNotices.push(text); return; }
+    try { this.noticeCallback(text); } catch { /* a display problem never breaks a session */ }
+  }
+
+  /** The in-process librarian server as a caller, or null (no MCP manager / the server is not connected). */
+  private libraryCaller(): LibraryCaller | null {
+    const m = this.mcpManager; if (!m) return null;
+    try { if (!m.isServerConnected(LIBRARIAN_SERVER)) return null; } catch { return null; }
+    return mcpLibraryCaller(m);
+  }
+
+  /**
+   * AUTOMATIC PROJECT LIBRARY (NEXUS_LIBRARIAN=auto; config/projectLibrary.ts). Called right after the MCP surface is connected (createSession / resumeSession): the
+   * in-process librarian server must exist for the call, and this is the moment the other surfaces connect. Fire-and-forget — the first prompt never waits for it.
+   * Gated to a MAIN, INTERACTIVE session (see projectLibraryAutoGate); any "no" is silent. The ONE place the harness itself calls corpus_add: with the working
+   * directory only (never a model-supplied path), never forced. Banks `library_auto {dir_hash, action, reason, files, ms}` (no path, no file name, no text).
+   */
+  private startProjectLibrary(projectPath: string, source: string | null | undefined): void {
+    try {
+      if (librarianMode(process.env.NEXUS_LIBRARIAN) !== 'auto') return;   // dark: two string compares
+      const gate = projectLibraryAutoGate({ surface: this.config.surface ?? process.env.CORTEX_SURFACE, source });
+      if (!gate.ok) return;
+      const call = this.libraryCaller(); if (!call) return;
+      const sessionId = this.currentSessionId ?? 'unknown';
+      void runProjectLibraryAuto({ cwd: projectPath, call }).then((o) => {
+        try {
+          const store = this.getDecisionStore();
+          if (store) void store.recordEvent({ sessionId, kind: 'library_auto' as any, detail: { dir_hash: libraryDirHash(projectPath), action: o.action, reason: o.reason, files: o.files, ms: o.ms } as any }).catch(() => {});
+          if (o.notice) this.emitUserNotice(o.notice);
+        } catch { /* observability never breaks a session */ }
+      }).catch(() => {});
+    } catch { /* the automatic library never breaks a session */ }
+  }
+
+  /** The names of data sources the ontology surface sees in this directory, for the CORTEX.md Library section — only when a library is in scope here and NEXUS_ONTOLOGY is on; never connects, never values. */
+  private async dataSourcesForInit(projectPath: string, input: { scope?: string } | undefined): Promise<string[]> {
+    try {
+      if (input?.scope === 'global' || !resolveOntology().using) return [];
+      const m = this.mcpManager; if (!m || !m.isServerConnected('nexus-ontology')) return [];
+      if (projectLibrarySection(projectPath) === null) return [];   // no library in scope: nothing is added, so nothing is asked
+      const r = await Promise.race([mcpLibraryCaller(m, 'nexus-ontology')('data_detect', { dir: projectPath }), new Promise<null>((res) => setTimeout(() => res(null), 3000).unref?.())]);
+      return r && !r.isError ? dataSourceNames(r.text) : [];
+    } catch { return []; }
+  }
+
   setSubAgentEventCallback(callback: SubAgentEventCallback): void {
     this.config.onSubAgentEvent = callback;
     // Callback is read dynamically when events are emitted,
@@ -12943,18 +13079,36 @@ export class CortexOrchestrator {
     } catch { /* observability never breaks recall */ }
   }
 
+  /** The recall library slot for this prompt (NEXUS_LIBRARIAN=auto + the librarian server connected), or undefined. */
+  private recallLibrarySlot(): ((query: string) => ReturnType<typeof librarySlotSearch>) | undefined {
+    if (librarianMode(process.env.NEXUS_LIBRARIAN) !== 'auto') return undefined;   // dark: one string compare
+    const call = this.libraryCaller(); if (!call) return undefined;
+    const cwd = this.config.projectPath || process.cwd();
+    const guard = (this.librarySlotGuard ??= new LibrarySlotGuard());
+    const timeoutMs = librarySlotTimeoutMs();
+    return async (query) => {
+      const why = guard.allow(); if (why) return { hits: [], ms: 0, asked: false, skipped: why };
+      const r = await librarySlotSearch({ query, cwd, call, timeoutMs });
+      guard.record(r.ms, timeoutMs);
+      return r;
+    };
+  }
+
   /** Prompt-time recall (docs/RECALL_STANDING_RULES_SPEC.md §3): queue the ranked memory hits as hook context for THIS turn. Fails open. */
   private async queueRecallContext(content: string | any[]): Promise<void> {
     try {
       this.recallSession ??= new RecallSession(recallMaxInjections(), recallMinScore());
+      const librarySlot = this.recallLibrarySlot();
       const text = await recallForPrompt(flattenPromptText(content), this.hooks.sessionSource, this.recallSession, {
         projectDir: this.config.projectPath,
         // Engagement evidence banked per session (bench doctrine: an arm that cannot show its treatment fired is a second control). NO content: names, scores, sizes.
-        onChosen: (hits, chars, mode, warm, ms) => {
+        onChosen: (hits, chars, mode, warm, ms, library) => {
           const store = this.getDecisionStore();
           if (!store) return;
-          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: recallInjectedDetail(hits, chars, mode, warm, ms) as any }).catch(() => {});
+          void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: recallInjectedDetail(hits, chars, mode, warm, ms, library) as any }).catch(() => {});
         },
+        // The library slot (NEXUS_LIBRARIAN=auto, the in-process server connected): one cited pointer into the project's own document library. Absent otherwise = no slot.
+        ...(librarySlot ? { library: librarySlot } : {}),
         // Why NOTHING was injected (operator 12-08: "no event" must not be ambiguous): cap | no-hits | below-floor | cooldown | ineligible | error. No content.
         onSkipped: (reason, detail) => {
           const store = this.getDecisionStore();
@@ -13164,4 +13318,20 @@ export class CortexOrchestrator {
 
     return `<harness-note source="automated-harness" from-user="false">\nThe following is automated context injected by the harness — NOT a message from the user. The tools below are available but their schemas are NOT loaded yet. To use any of them, call ${convert('SearchTools')} first to load the schema, then call the tool.\n${lines.join('\n')}\n</harness-note>`;
   }
+}
+
+/** True when a stored session already contains a tool result (any provider shape the history store keeps). Exported for tests. */
+export function resumedHistoryHasToolResult(messages: readonly unknown[]): boolean {
+  for (const raw of messages) {
+    const m = raw as { type?: string; role?: string; message?: { role?: string; content?: unknown } ; content?: unknown };
+    if (m?.type === 'tool' || m?.role === 'tool' || m?.message?.role === 'tool') return true;
+    const content = m?.message?.content ?? m?.content;
+    if (Array.isArray(content) && content.some((b) => (b as { type?: string })?.type === 'tool_result')) return true;
+  }
+  return false;
+}
+
+/** The server an MCP tool belongs to, for the turn-0 announcement: the tool's own field, its metadata, else the `server__tool` prefix. Exported for tests. */
+export function mcpServerOfTool(t: { name: string; serverName?: string; metadata?: { serverName?: string } }): string {
+  return t.serverName || t.metadata?.serverName || (t.name.includes('__') ? t.name.split('__')[0]! : 'unknown');
 }

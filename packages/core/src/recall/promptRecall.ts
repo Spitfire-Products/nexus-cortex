@@ -23,6 +23,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { defaultCanonStore } from 'nexus-canon';
 import { buildCommitDocs, commitDocsDirFor, commitsEnabled, findGitToplevel, type CommitsBuildResult, type RunGit } from './commitDocs.js';
+import type { LibrarySlotHit, LibrarySlotOutcome } from '../config/projectLibrary.js';
 
 export interface RecallHit { label: 'memory' | 'peer-memory' | 'skill' | 'knowledge' | 'history' | 'commits'; /** display label when it differs from `label` (a CORTEX_RECALL_EXTRA_DIRS entry) */ tag?: string; file: string; abs: string; start: number; end: number; score: number; text: string; name?: string }
 export interface Corpus { label: RecallHit['label']; /** display label (extra dirs) */ tag?: string; dir: string; weight: number; /** a staged checkpoint directory: searched only when the prompt asks for a resume */ checkpoint?: boolean }
@@ -792,6 +793,21 @@ export function formatRecallContext(hits: RecallHit[], query?: string): string |
   return `${RECALL_INTRO}\n${lines.join('\n')}`;
 }
 
+/**
+ * The `library` line (NEXUS_LIBRARIAN=auto): one cited pointer into the project's own document library — file › heading : lines plus a short quoted excerpt
+ * (same excerpt limits as the other labels). No score: the librarian's fused scores are not comparable with recall's absolute ones. It rides OUTSIDE the
+ * character budget of the memory lines (its own reserved slot), so it can never displace a memory hit.
+ */
+export function formatLibraryLine(h: LibrarySlotHit, query?: string): string {
+  const where = h.root ? path.join(h.root, h.file) : h.file;
+  const heading = norm(h.heading ?? '').slice(0, 120);
+  const head = `- [library ${h.corpus}] ${where}${heading ? ` › ${heading}` : ''}:${h.start}-${h.end}`;
+  const passage = passageOf(h.passage ?? '', '');
+  return passage ? `${head}\n  > "${focusPassage(passage, query, PASSAGE_CHARS - 2)}"` : head;
+}
+/** The `library` part of the per-prompt recall engagement events (numbers, booleans and a reason word only — never a path, a file name or document text). */
+export interface RecallLibraryDetail { asked: boolean; shown: boolean; ms: number; skipped?: string }
+
 /** Rolling window (in prompts) over which CORTEX_RECALL_MAX applies. Operator 12-08: a LIFETIME cap of 6 made recall go silent for the rest
  *  of a long-lived session (field: six injections, then nothing for hours) — the cost bound must be a RATE, not a one-off allowance. */
 export const RECALL_WINDOW_PROMPTS = 40;
@@ -847,6 +863,22 @@ export class RecallSession {
   /** Read-only: the absolute paths of every file this session's per-prompt recall has injected so far (the work-recall lens skips them). */
   injectedPaths(): string[] { return [...this.seen.keys()]; }
   private lastPointerAt = -99; private pointerPrompts = 0;
+  // The library slot (NEXUS_LIBRARIAN=auto): its own repeat suppression (a file is not shown again within COOLDOWN_PROMPTS prompts), kept apart from `seen`
+  // so the work-recall lens's injectedPaths() is unchanged.
+  private libSeen = new Map<string, number>();
+  /** Read-only: would the NEXT prompt's injection be refused by the rolling cap? (the library slot is part of recall: it never goes past it) */
+  atCap(): boolean { const next = this.prompts + 1; return this.injectedAt.filter((p) => next - p < RECALL_WINDOW_PROMPTS).length >= this.max; }
+  /** The first library hit not shown within the cooldown (marked shown), or null. Call after choose() of the same prompt. */
+  chooseLibrary(hits: LibrarySlotHit[]): LibrarySlotHit | null {
+    for (const h of hits) {
+      const key = `${h.corpus}\0${h.file}`;
+      if (this.prompts - (this.libSeen.get(key) ?? -99) <= COOLDOWN_PROMPTS) continue;
+      this.libSeen.set(key, this.prompts); return h;
+    }
+    return null;
+  }
+  /** A prompt whose block holds only the library line still counts as one injection against the cap. */
+  noteInjection(): void { if (this.injectedAt[this.injectedAt.length - 1] !== this.prompts) this.injectedAt.push(this.prompts); }
   /** True at most once per HISTORY_POINTER_COOLDOWN prompts (call once per prompt). */
   pointerDue(): boolean { this.pointerPrompts++; if (this.pointerPrompts - this.lastPointerAt <= HISTORY_POINTER_COOLDOWN) return false; this.lastPointerAt = this.pointerPrompts; return true; }
   constructor(private readonly max: number = 6, private readonly minScore: number = DEFAULT_MIN_SCORE) {}
@@ -883,12 +915,12 @@ export class RecallSession {
 export type RecallModeLabel = 'sgrep' | 'lexical-fallback' | 'warm';
 export function recallModeLabel(mode: RecallMode, waitedMs = 0): RecallModeLabel { return waitedMs > 0 ? 'warm' : mode === 'lexical-fallback' ? 'lexical-fallback' : 'sgrep'; }
 
-export interface RecallSkipDetail { mode?: RecallMode; top?: number; topFile?: string; warm?: boolean; waitedMs?: number; /** wall time of this prompt's search, ms */ ms?: number }
+export interface RecallSkipDetail { mode?: RecallMode; top?: number; topFile?: string; warm?: boolean; waitedMs?: number; /** wall time of this prompt's search, ms */ ms?: number; /** the library slot (NEXUS_LIBRARIAN=auto only; absent otherwise) */ library?: RecallLibraryDetail }
 
 /** The `steering_injected {kind:'recall'}` detail: numbers and file names only. `source` keeps the raw search mode; `mode` is the three-valued label; `ms` is the search wall time. */
-export function recallInjectedDetail(hits: RecallHit[], chars: number, mode: RecallMode, warm: { warm: boolean; waitedMs: number } | undefined, ms: number | undefined): Record<string, unknown> {
+export function recallInjectedDetail(hits: RecallHit[], chars: number, mode: RecallMode, warm: { warm: boolean; waitedMs: number } | undefined, ms: number | undefined, library?: RecallLibraryDetail): Record<string, unknown> {
   const mix: Record<string, number> = {}; for (const h of hits) mix[h.label] = (mix[h.label] ?? 0) + 1;
-  return { kind: 'recall', source: mode, mode: recallModeLabel(mode, warm?.waitedMs ?? 0), ms: ms ?? 0, warm: warm?.warm ?? false, waitedMs: warm?.waitedMs ?? 0, n: hits.length, chars, mix, files: hits.map((h) => path.basename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6) };
+  return { kind: 'recall', source: mode, mode: recallModeLabel(mode, warm?.waitedMs ?? 0), ms: ms ?? 0, warm: warm?.warm ?? false, waitedMs: warm?.waitedMs ?? 0, n: hits.length, chars, mix, files: hits.map((h) => path.basename(h.abs)).slice(0, 6), scores: hits.map((h) => h.score).slice(0, 6), ...(library ? { library } : {}) };
 }
 /** The `recall_skipped` detail: why nothing was injected, plus `ms` and `mode` wherever the search ran (`source` keeps the raw search mode). */
 export function recallSkippedDetail(reason: string, detail: RecallSkipDetail): Record<string, unknown> {
@@ -896,7 +928,7 @@ export function recallSkippedDetail(reason: string, detail: RecallSkipDetail): R
   return mode ? { reason, ...rest, source: mode, mode: recallModeLabel(mode, detail.waitedMs ?? 0) } : { reason, ...rest };
 }
 
-export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }, ms?: number) => void; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail) => void; onPointer?: (chars: number, terms: number) => void; /** injectable git for the commit-docs build (tests) */ runGit?: RunGit; onCommitsBuild?: (r: CommitsBuildResult) => void } = {}): Promise<string | null> {
+export async function recallForPrompt(prompt: string, source: string | null | undefined, session: RecallSession, opts: { env?: NodeJS.ProcessEnv; projectDir?: string; onChosen?: (hits: RecallHit[], chars: number, mode: RecallMode, warm?: { warm: boolean; waitedMs: number }, ms?: number, library?: RecallLibraryDetail) => void; /** NEXUS_LIBRARIAN=auto only: ask the project library (a hard time box lives inside it); absent = the slot does not exist */ library?: (query: string) => Promise<LibrarySlotOutcome>; onSkipped?: (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail) => void; onPointer?: (chars: number, terms: number) => void; /** injectable git for the commit-docs build (tests) */ runGit?: RunGit; onCommitsBuild?: (r: CommitsBuildResult) => void } = {}): Promise<string | null> {
   const env = opts.env ?? process.env;
   if (!recallEnabled(env)) return null;
   const skipped = (reason: RecallSkipReason | 'ineligible' | 'error', detail: RecallSkipDetail = {}): null => { try { opts.onSkipped?.(reason, detail); } catch { /* observability never breaks recall */ } return null; };
@@ -906,13 +938,24 @@ export async function recallForPrompt(prompt: string, source: string | null | un
     const q = stripMachineText(prompt);
     let pointer: string | null = null;
     if (historyPointerEnabled(env)) { const p = historyPointer(q, !!canonStoreDir(env)); if (p && session.pointerDue()) { pointer = p; try { opts.onPointer?.(p.length, historyTerms(q).length); } catch { /* observability never breaks recall */ } } }
+    // The library slot starts NOW so it runs beside the sgrep search (its own hard time box); never past the rolling cap, never when the lever is absent.
+    const libP = opts.library && !session.atCap() ? opts.library(q).catch((): LibrarySlotOutcome => ({ hits: [], ms: 0, asked: false, skipped: 'error' })) : null;
     const t0 = Date.now();
     const r = await recallQueryDetailed(q, { env, projectDir: opts.projectDir });
     const ms = Date.now() - t0;   // wall time of THIS prompt's search (incl. any wait on a session-start warm)
     const chosen = session.choose(r.hits);
-    const text = formatRecallContext(chosen, q);
-    if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode, { warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }, ms); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
-    if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score, topFile: r.hits[0] ? path.basename(r.hits[0].abs) : undefined, warm: !!r.warm, waitedMs: r.waitedMs ?? 0, ms }) ?? pointer;
+    let libHit: LibrarySlotHit | null = null; let lib: RecallLibraryDetail | undefined;
+    if (opts.library) {
+      if (!libP) lib = { asked: false, shown: false, ms: 0, skipped: 'cap' };
+      else {
+        const lo = await libP; libHit = session.chooseLibrary(lo.hits);
+        lib = { asked: lo.asked, shown: !!libHit, ms: lo.ms, ...(libHit ? {} : { skipped: lo.skipped ?? (lo.hits.length ? 'repeat' : 'no-hits') }) };
+      }
+    }
+    let text = formatRecallContext(chosen, q);
+    if (libHit) { const line = formatLibraryLine(libHit, q); text = text ? `${text}\n${line}` : `${RECALL_INTRO}\n${line}`; if (!chosen.length) session.noteInjection(); }
+    if (text && opts.onChosen) { try { opts.onChosen(chosen, text.length, r.mode, { warm: !!r.warm, waitedMs: r.waitedMs ?? 0 }, ms, lib); } catch { /* observability never breaks recall */ } }   // engagement evidence (no content)
+    if (!text) return skipped(session.lastSkip ?? 'no-hits', { mode: r.mode, top: r.hits[0]?.score, topFile: r.hits[0] ? path.basename(r.hits[0].abs) : undefined, warm: !!r.warm, waitedMs: r.waitedMs ?? 0, ms, ...(lib ? { library: lib } : {}) }) ?? pointer;
     return pointer ? `${text}\n${pointer}` : text;
   } catch { return skipped('error'); }
 }

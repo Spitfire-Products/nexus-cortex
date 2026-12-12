@@ -104,3 +104,44 @@ export function analyzeBashCommand(command: string): BashCommandView {
 
   return { view, hadHeredoc, hasFileWriteRedirect, interpreterFed };
 }
+
+export interface ShellSegments {
+  /** The simple commands of the line, split at `&&`, `||`, `|`, `;`, a lone `&` and newlines that sit OUTSIDE quotes. */
+  segments: string[];
+  /** Command or process substitution (`$(…)`, backticks, `<(…)`, `>(…)`) outside single quotes: text that runs but is not a segment. */
+  hasSubstitution: boolean;
+}
+
+/**
+ * Quote-aware split of a (heredoc-body-free) command line into its simple commands (2026-12-10).
+ * WHY: the whitelist used to accept a whole line that merely STARTED with a safe command (`cd x && <anything>`), so anything chained
+ * behind `cd` / `echo` / `cat` ran without the approval prompt. A line is only as safe as each command in it.
+ * `&` next to `>` (`2>&1`, `&>`) is a redirect, not a separator. An unterminated quote keeps the rest in one segment.
+ */
+export function splitShellSegments(view: string): ShellSegments {
+  const segments: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let hasSubstitution = false;
+  const push = () => { const t = cur.trim(); if (t) segments.push(t); cur = ''; };
+  for (let i = 0; i < view.length; i++) {
+    const c = view[i]!;
+    const next = view[i + 1];
+    if (quote === "'") { cur += c; if (c === "'") quote = null; continue; }
+    if (c === '\\' && next !== undefined) { cur += c + next; i++; continue; }
+    if (c === '`' || (c === '$' && next === '(') || ((c === '<' || c === '>') && next === '(')) hasSubstitution = true;
+    if (quote === '"') { cur += c; if (c === '"') quote = null; continue; }
+    if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+    if (c === '\n' || c === ';') { push(); continue; }
+    if (c === '|') { push(); if (next === '|' || next === '&') i++; continue; }
+    if (c === '&') {
+      if (next === '&') { push(); i++; continue; }
+      const prev = view[i - 1];
+      if (prev === '>' || prev === '<' || next === '>') { cur += c; continue; }
+      push(); continue;
+    }
+    cur += c;
+  }
+  push();
+  return { segments, hasSubstitution };
+}

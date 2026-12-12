@@ -515,6 +515,26 @@ export class SlashCommandRegistry {
       usage: '/signins',
     });
 
+    // 2026-12-10 Ask the library: cited answers from the user's document corpora through the optional @nexus-cortex/librarian package
+    // (dispatched by the TUIs to core `askLibraryFromText`; headless = `cortex ask …`). hiddenFromModel: no provider request changes.
+    this.register({
+      name: 'ask',
+      category: 'tools',
+      description: 'Ask the library: a cited answer from your documents, or from your data when /data is set up (optional packages)',
+      usage: '/ask [--search] [--corpus <id>] [-k <n>] <question>',
+      hiddenFromModel: true,
+    });
+
+    // 2026-12-10 Ask your databases in plain language through the optional @nexus-cortex/ontology package (TUIs call core `askDataFromText`;
+    // headless = `cortex data …`). `/ask` also routes to it when the package and a config are present. hiddenFromModel: no provider request changes.
+    this.register({
+      name: 'data',
+      category: 'tools',
+      description: 'Ask your databases in plain language (needs the optional ontology package and ~/.cortex/ontology.json)',
+      usage: '/data [--source <name>] [--choose key=value] <question>',
+      hiddenFromModel: true,
+    });
+
     // Config commands
     this.register({
       name: 'config',
