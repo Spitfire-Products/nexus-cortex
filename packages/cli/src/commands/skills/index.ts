@@ -6,7 +6,7 @@
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 
 export type SkillTier = 'project' | 'central' | 'personal' | 'builtin';
 export interface SkillRow { name: string; tier: SkillTier; file: string; description: string }
@@ -14,11 +14,14 @@ export interface SkillDir { path: string; tier: SkillTier }
 
 /** The folders the Skill tool searches, in priority order. `builtinRoot` = the install root that holds the shipped `.cortex` scaffold (CORTEX_ROOT). */
 export function skillDirs(cwd: string, home: string = homedir(), builtinRoot: string | undefined = process.env.CORTEX_ROOT): SkillDir[] {
-  return [
+  const all: SkillDir[] = [
     { path: join(cwd, '.agents', 'skills'), tier: 'project' }, { path: join(cwd, '.cortex', 'skills'), tier: 'project' },
     { path: join(home, '.agents', 'skills'), tier: 'central' }, { path: join(home, '.cortex', 'skills'), tier: 'personal' },
     ...(builtinRoot ? [{ path: join(builtinRoot, '.cortex', 'skills'), tier: 'builtin' as const }] : []),
   ];
+  // run from the home directory the project and personal folders are the same two paths: list each folder once (field report 2026-12-12)
+  const seen = new Set<string>();
+  return all.filter((d) => { const k = resolve(d.path); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
 const describe = (file: string): string => {

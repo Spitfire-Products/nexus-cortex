@@ -12,6 +12,31 @@ export interface ModelsProvidersOptions {
   json?: boolean;
 }
 
+export interface ProviderSummary {
+  name: string;
+  modelCount: number;
+}
+
+/**
+ * Group the GET /models response (`{ data: [{ id, owned_by, ... }] }`) by provider.
+ * The server has no providers endpoint; this works against every released server.
+ * Counts are unique model ids (the registry also lists back-compat aliases under repeated ids).
+ * Providers are sorted by name.
+ */
+export function groupModelsByProvider(response: any): ProviderSummary[] {
+  const data: any[] = Array.isArray(response?.data) ? response.data : [];
+  const byProvider = new Map<string, Set<string>>();
+  for (const m of data) {
+    if (!m || typeof m.id !== 'string') continue;
+    const name = typeof m.owned_by === 'string' && m.owned_by ? m.owned_by : 'unknown';
+    if (!byProvider.has(name)) byProvider.set(name, new Set());
+    byProvider.get(name)!.add(m.id);
+  }
+  return [...byProvider.entries()]
+    .map(([name, ids]) => ({ name, modelCount: ids.size }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /**
  * List all providers
  */
@@ -24,28 +49,22 @@ export async function modelsProviders(
   const client = new CortexClient(serverUrl);
 
   try {
-    // Get providers
-    const response = await client.get('/models/providers');
+    // Providers are derived from GET /models (there is no /models/providers route)
+    const providers = groupModelsByProvider(await client.get('/models'));
 
     // JSON output
     if (options.json) {
-      console.log(JSON.stringify(response, null, 2));
+      console.log(JSON.stringify({ providers, total: providers.length }, null, 2));
       return;
     }
 
     // Formatted output
     console.log(theme.colors.primary('\n Model Providers\n'));
 
-    if (response.providers && response.providers.length > 0) {
-      response.providers.forEach((provider: any) => {
-        console.log(theme.colors.secondary(`${provider.name}:`));
-        console.log(` Models: ${theme.colors.highlight(provider.modelCount.toString())}`);
-        console.log(` Status: ${provider.available ? theme.colors.success('Available') : theme.colors.error('Unavailable')}`);
-        if (provider.description) {
-          console.log(` ${theme.colors.muted(provider.description)}`);
-        }
-        console.log();
-      });
+    for (const provider of providers) {
+      console.log(theme.colors.secondary(`${provider.name}:`));
+      console.log(` Models: ${theme.colors.highlight(provider.modelCount.toString())}`);
+      console.log();
     }
 
     console.log(theme.colors.muted('List models by provider: cortex models list --provider <name>'));

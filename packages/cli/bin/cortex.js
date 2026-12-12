@@ -30,6 +30,7 @@ import { homedir } from 'os';
 import { createRequire } from 'module';
 import { Agent as UndiciAgent } from 'undici';
 import { isStaleServer, staleServerPolicy, wrongProject } from './stale-server.js';
+import { positionalArgs } from './first-positional.js';
 
 // 🔴 ENV BOOTSTRAP FIRST (operator directive: seed+load .env "no matter how
 // invoked"). This bin historically NEVER ran bootstrapEnv — it read only the raw
@@ -137,7 +138,9 @@ const COMMANDER_SUBCOMMANDS = new Set([
   // optional library / data surfaces for the agent (2026-12-10)
   'librarian', 'ontology',
 ]);
-const __firstPositional = args.find((a) => !a.startsWith('-'));
+// Skips the VALUE of the global `--server <url>` option (it used to be taken for the subcommand) — see bin/first-positional.js.
+const __positionals = positionalArgs(args);
+const __firstPositional = __positionals[0];
 // 2026-11-12 sub-agent NESTING GUARD: an agent's tool (Bash …) marks its children with CORTEX_TOOL_PARENT_DEPTH (core toolChildEnv). From
 // there, anything that would start ANOTHER agent conversation is refused: a prompt / `agent` / `run` / the TUI, and the agent-launching
 // subcommands (autoresearch, message, tmux). Info commands (--version, --help, --sessions, --stats, config, secrets, canon, update …) still
@@ -158,7 +161,7 @@ if (__firstPositional && COMMANDER_SUBCOMMANDS.has(__firstPositional)) {
   // CortexClient to localhost:PORT). Auto-start the server first so e.g.
   // `cortex mcp enable <name>` works without a running server instead of failing with a
   // bare "fetch failed". File-only subcommands (mcp init/edit/list/validate) don't need it.
-  const __sub = args.find((a) => !a.startsWith('-') && a !== __firstPositional);
+  const __sub = __positionals.find((a) => a !== __firstPositional);
   const __needsServer =
     __firstPositional === 'mcp' && ['enable', 'disable', 'tools', 'status', 'server'].includes(__sub);
   if (__needsServer) {
