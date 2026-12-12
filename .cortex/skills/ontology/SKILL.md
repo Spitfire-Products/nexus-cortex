@@ -1,6 +1,6 @@
 ---
 name: ontology
-description: How to drive the optional ontology package — plain-language questions over the user's databases (SQLite files and SpacetimeDB), answered read-only through reviewed definitions. Install, switch it on for the agent, the connect → review → approve flow, every command and agent tool with its output shape, statuses (ok, partial, ambiguous, unanswerable, refused), configuring it end to end (config files and precedence, sources, default, reviewed drafts, credentials by reference only, planner, audit), a team recipe, troubleshooting and what not to do. Load before connecting a database, before answering a question with figures from the user's data, and when an answer is "unreviewed" or "partial".
+description: How to drive the optional ontology package — plain-language questions over the user's databases (SQLite files and SpacetimeDB), answered read-only through reviewed definitions. Install, switch it on for the agent, the connect → review → approve flow, every command and agent tool with its output shape, statuses (ok, ambiguous, unanswerable, refused) and the partial / unreviewed labels, configuring it end to end (config files and precedence, sources, default, reviewed drafts, credentials by reference only, planner, audit), a team recipe, troubleshooting and what not to do. Load before connecting a database, before answering a question with figures from the user's data, and when an answer is "unreviewed" or "partial".
 triggers:
   - ontology
   - database
@@ -31,7 +31,8 @@ Separate, optional package (AGPL-3.0-only or commercial licence). Only **SQLite 
 | agent tools | `cortex ontology enable` → `NEXUS_ONTOLOGY=on` in `~/.cortex/.env` |
 | off | `cortex ontology disable` |
 
-**A session that is already running does not get the tools: restart `cortex` (or start a new session) after `enable`.** A new or resumed session is told at its start that the tools exist and when to use each.
+**A session that is already running does not get the tools: restart `cortex` (or start a new session) after `enable`.** A new or resumed session is told at its start that the tools exist and when to use each —
+that note goes into the AGENT's context, it is not printed on the terminal, so a restarted screen showing nothing does not mean it failed. A person checks with `cortex ontology status`.
 Without a connected source the agent tools answer `unanswerable` (`no_data_source`) and offer to connect one; the built-in synthetic demo is never used through the harness.
 
 ## 2. Connect → review → approve (the flow, with real output)
@@ -54,13 +55,37 @@ Preview (nothing written): "orders" would connect sqlite …/orders.db
 $ cortex ontology connect --sqlite ~/projects/shop/orders.db               # draft written, source registered as the default
   Next: 1. look at the draft (~/.cortex/ontology/orders.draft.json)  2. nexus-ontology approve orders  3. ask: nexus-ontology ask "<question>"   (from the harness: cortex data "<question>")
 
-$ cortex ontology sources
-  * orders  sqlite  …/orders.db  [default · UNREVIEWED draft · read-only · in scope here]
-Next: look at the draft (…), then: nexus-ontology approve orders   (answers from "orders" say UNREVIEWED until then)
+$ cortex ontology sources                           # run from inside the database's folder
+From ~/projects/shop, a question uses "orders" (its folder contains this directory).
+  * orders  sqlite  ~/projects/shop/orders.db  [default · UNREVIEWED draft · read-only · in scope here]
+  config: ~/.cortex/ontology.json
+Next: look at the draft (~/.cortex/ontology/orders.draft.json), then: nexus-ontology approve orders   (answers from "orders" say UNREVIEWED until then)
+```
 
+`in scope here` is printed only when you run it from inside the database's folder; from any other folder the first line says `a question uses the default source "orders"` and the flag is absent. `*` marks the default. The draft path printed by `connect` and `sources` is the one to open:
+it is `<config dir>/ontology/<name>.draft.json`, and the config dir follows `CORTEX_HOME`, else `HOME` — on a machine where HOME differs (a container, another user) it is NOT `~/.cortex`, so use the path the command printed, not the one in this guide.
+
+```
 $ cortex ontology approve orders                    # after the user has looked at (and maybe edited) the draft
 Approved "orders": 1 entities, 5 dimensions, 5 metrics, 0 joins from …. Answers from it are no longer marked unreviewed.
 ```
+
+**Fixing a draft (worked, tested).** Two tables, `orders(id, cust, amount)` and `customers(id, name, region)`: the draft cannot guess that `orders.cust` points at `customers.id`, and it has no metric called "average order value". Open the draft file `connect` printed and add, inside `"metrics"` and at the top level:
+
+```json
+"metrics": {
+  "order_value_avg": { "label": "average order value", "base": "order", "agg": "avg", "expr": "order.amount", "synonyms": ["average order value", "aov"] }
+},
+"joins": {
+  "order_to_customer": { "from": "order", "to": "customer", "on": [ { "left": "cust", "right": "id" } ], "cardinality": "many_to_one" }
+}
+```
+
+(ids are the draft's own: entity `order` is table `orders`, `customer` is `customers`; keep the existing keys and add yours beside them.) Then `cortex ontology approve shop` — it validates the file again and lists any problem — and `cortex data "average order value by region"` answers `east 30 / west 15`. A metric needs `base`, `agg` (`sum avg min max count count_distinct`), `expr` (`entity.column`, or `{ "mul": [ … ] }` etc.; none for `count`) and at least one synonym; a join needs `from`, `to` and `on` pairs. A draft made by 0.1.1 or later already has an average, a minimum and a maximum for every numeric column that is not a rate.
+
+**Joins the draft proposes (0.1.2).** When two tables share a column ending in `_id` (say `job_id`) and nothing declares a relationship, the draft proposes a join in both directions, each marked `"unreviewed": true`, and a review note says so. An answer that uses one carries `unreviewedJoins` and an `UNREVIEWED JOIN` warning (the status stays `ok`) because a repeated key in the joined table can count rows more than once. Check that the column means the same thing in both tables, then delete the `"unreviewed": true` line from the join; `approve` lists the proposals still marked.
+
+**After upgrading the package.** The draft file records the package version that wrote it (`draftedBy`). On the next question, an UNREVIEWED draft written by an older version (or one that records none — every 0.1.0 and 0.1.1 draft) is re-drafted automatically from the live database; one line says so, and the previous file is kept beside it as `<draft>.<version|unversioned>.bak`, so a hand edit is never lost. An APPROVED draft is never overwritten: each answer carries a warning `The definitions for "<name>" were drafted by <version>; this is <current>. To pick up the new defaults: nexus-ontology remove <name> --delete-draft, re-run nexus-ontology connect …, review and approve it again`, and `sources` / `status` print the same note. The answer's status does not change.
 
 For SpacetimeDB: `cortex ontology connect --stdb <database> [--host https://…] [--tables a,b]` (default host `https://maincloud.spacetimedb.com`; access = the user's `spacetime login`, read each time a question runs).
 Options: `--name x`, `--tables a,b` (a source of more than 200 tables must name the tables), `--project` (register in `<folder>/.cortex/ontology.json` instead of the global file), `--dry-run`, `--json`.
@@ -68,7 +93,7 @@ Options: `--name x`, `--tables a,b` (a source of more than 200 tables must name 
 
 **What the draft contains.** A count per entity; a sum for quantity-like numeric columns; an average, a minimum and a maximum for every other numeric column ("average springback", "maximum wall"); text columns with 40 or fewer
 distinct values (a code such as `M-TB1` or `J103` too) are value-linked, and a value word that is part of a stored value ("304 tube" for `304 tube 2.0x0.083`) selects every value containing those words. Secret-looking
-columns (`token`, `secret`, `password`, `api_key`, `salt`, `hash`, `credential`, `private_key` …) are left out and never selected. If two tables share an `x_id` column that no entity is named after, a review note says no join was drafted.
+columns (`token`, `secret`, `password`, `api_key`, `salt`, `hash`, `credential`, `private_key` …) are left out and never selected. If two tables share an `x_id` column that no entity is named after, the draft proposes an unreviewed join on it (below).
 **Review the draft before approving**: open `~/.cortex/ontology/<name>.draft.json`; fix `synonyms` on metrics and dimensions (that is how "revenue" can mean `order_amount_total`), add a `values.canonical` map for spellings, add a `joins` entry when tables are related. `approve` re-validates the file and refuses an invalid one with the problems listed.
 
 ## 3. Asking, and reading the answer
@@ -89,13 +114,14 @@ definitions used:
 | Status | Meaning | What to do |
 |---|---|---|
 | `ok` | a figure with its queries and definitions | quote the figure WITH the query line |
-| `ok, partial` | some words of the question were used by no definition (`ignored`, named in a `PARTIAL` warning): the figure answers the question WITHOUT them | say so; rephrase, or add the missing synonym/value to the draft |
+| `ok` with a `partial` label | `partial` is a LABEL on an `ok` answer, not a status: the CLI prints `[ok, partial — not used: stamped]` and the JSON has `partial: true` plus `ignored: ["stamped"]` and a `PARTIAL` warning. Some words of the question were used by no definition: the figure answers the question WITHOUT them. Plain filler (`done`, `made`, `did`, `have`, `there`, `any`, `all`, `please`, `show`, `give`, `list`, `tell` …) is never counted | say so; rephrase, or add the missing synonym/value to the draft |
 | `ambiguous` | a word fits two or more definitions; nothing is guessed | ask the user which, then re-ask with `--choose "<mention>=<id>"` (tool: `choices`) |
 | `unanswerable` | names what is missing (a metric, a time column, a table) | `describe` to see what exists; extend the draft |
 | `refused` | a write request, an excluded term, too many rows (over 100,000), a query over 30 s, or a source that cannot be read | explain; never work around a refusal |
 
 Time phrases are resolved by code: "Q1 2026", "January 2026", "last quarter", "in 2026", "between 2026-02-01 and 2026-03-31". `over` / `under` are strict, `at least` / `up to` / `between` inclusive; units convert.
-One metric per question. `unreviewed: true` on any answer means: tell the user the figures are provisional.
+One metric per question. **Statuses vs labels:** the four statuses are `ok`, `ambiguous`, `unanswerable`, `refused`; `partial` (label) and `unreviewed` (a boolean field: the draft was never approved, the figures are provisional) ride on an answer without changing its status. A headline number keeps three significant digits (`0.097 in`, `2.54`, `1,234.5`); the `rows` carry the full value.
+**"How much" and "how many".** `how many orders` counts rows. `how much <thing> is in stock` sums the ONE quantity-like numeric column of that entity (`qty`, `quantity`, `on_hand`, `amount`, `stock`, `balance`), and `… and where` groups by the ONE location-like column (`location`, `bin`, `warehouse`, `site`, `rack`, `shelf`, `area`). With zero or several candidates the answer is `ambiguous` and lists them (answer with `--choose "how much=<metric id>"`, or `--choose "where=<dimension id>"`).
 
 ## 4. Agent tools (server `nexus-ontology`)
 
@@ -123,14 +149,34 @@ One metric per question. `unreviewed: true` on any answer means: tell the user t
 
 | Field | Effect |
 |---|---|
-| `sources.<name>.source` | `{type:"sqlite", path}` or `{type:"stdb", database, host?, tables?}` (also `fixture` = the built-in synthetic demo, `multi` = several parts in one question) |
+| `sources.<name>.source` | `{type:"sqlite", path}` or `{type:"stdb", database, host?, tables?}`. Two more types exist but are not for ordinary use: `fixture` (below) and `multi` (below) |
 | `sources.<name>.ontology` | path of the definitions file (relative paths are relative to the config file) |
 | `sources.<name>.reviewed` | `false` = unapproved draft (every answer says so); `true` after `approve`; absent = hand-written, no review state |
 | `sources.<name>.root` | a SQLite file's folder: a question asked from inside it prefers this source |
 | `sources.<name>.now` | pin "today" for time phrases (tests) |
 | `default` | the source used when none is named and none covers the folder (the first connected one) |
-| `planner` | `{type:"rules"}` (default, deterministic) or `{type:"model", baseUrl, model, apiKeyEnv}`: an OpenAI-compatible planner that sees only the resolved definitions, never rows; the key is read from the NAMED environment variable |
+| `planner` | `{type:"rules"}` (default, deterministic) or `{type:"model", baseUrl, model, apiKeyEnv}`: see the worked example below |
 | `auditFile` | optional file; every question and the statements it ran are appended |
+
+**Planner, worked.** A top-level key of `ontology.json` (not inside a source). The planner may only add grouping, ordering and a limit to a question the rules already resolved (it may never invent filters, dimensions or values); it sees the resolved definitions, never rows, and may not change the metric, the filters or the time range (if it tries, or fails, or takes over 30 s, the rules' plan is used and the answer is still given):
+
+```json
+{
+  "planner": { "type": "model", "baseUrl": "http://localhost:11434/v1", "model": "llama3.1:8b", "apiKeyEnv": "MY_PLANNER_KEY" },
+  "sources": { "orders": { "source": { "type": "sqlite", "path": "/data/orders.db" }, "ontology": "ontology/orders.draft.json", "reviewed": true } },
+  "default": "orders"
+}
+```
+
+`baseUrl` is the part before `/chat/completions` (so `/v1` is included for servers that serve `/v1/chat/completions`); `apiKeyEnv` is the NAME of an environment variable, read when a question runs and sent as a Bearer token; leave it out (or leave the variable unset) for a server without a key.
+
+**`fixture` is test-only.** It is the built-in synthetic plant data the package's own tests use. Never use it for real work and never offer it: the harness always sets `ONTOLOGY_NO_DEMO=1`, which only removes the IMPLICIT demo (no config file at all = zero sources); an explicit `{ "type": "fixture" }` entry in a config would still open it.
+
+**`multi` is advanced (hand-written config, no `connect` for it).** `{ "type": "multi", "parts": [ {sqlite…}, {stdb…} ] }` presents several databases as one: each table belongs to exactly one part (the same table name in two parts is an error), and joins between parts happen in code like any other join. It has no drafted ontology: write `"ontology"` yourself, or generate a first draft with `nexus-ontology introspect --source <name> --out <file>` and review it. `sources` shows it as `N parts`. See the package README, section "Multi source (several databases in one question)", for more.
+
+**Which source answers (a question never spans sources).** A question is answered against ONE source: the one named (`--source`, tool argument `source`), else the source whose `root` folder contains the current directory (nearest first), else the config's `default`, else — when no default is set (a hand-written config; `connect` always sets one) — the FIRST source in the file, and `sources` says `(the first source; no default is set)`. To combine databases in one question use `multi`; otherwise ask each source separately with `--source`.
+
+**Config precedence differs between the two optional packages.** The ontology uses the FIRST file that exists (`ONTOLOGY_CONFIG`, the folder's `.cortex/ontology.json`, the home one) and does not merge: a folder-level file hides every source in the home file while you work there. The librarian does the opposite: it MERGES `corpora.json` files by `id` (home, then the folder's, then `LIBRARIAN_CONFIG`; a later entry with the same id replaces the earlier one, different ids all stay). `sources` names the file the ontology read.
 
 **Credentials: by reference only.** SpacetimeDB access is the user's `spacetime login`; a planner key is an environment-variable NAME; the config holds no secret. `--password`, `--token`, `--url`, a connection string given as a path are all refused.
 **Read-only, enforced in the package's own code:** SQLite opened `SQLITE_OPEN_READONLY` + `PRAGMA query_only` (a WAL database without creating `-wal`/`-shm` files); `connect` compares the file and its neighbours before and after reading; SpacetimeDB gets single parameterised `SELECT`s only. For a guarantee from outside, connect a copy or an account that cannot write.
@@ -166,6 +212,7 @@ One metric per question. `unreviewed: true` on any answer means: tell the user t
 - Do not ask the user to paste a password, token or connection string anywhere; none is accepted or stored.
 - Do not connect without the user's yes, and never without `dry_run: true` first; do not approve a draft the user has not looked at.
 - Do not present a figure without its query/explain lines, and never present an `unreviewed` or `partial` figure as final.
+- Do not hand-edit an approved draft's `draftedBy`; do not delete the `.bak` file a re-draft kept until you have compared it with the new draft.
 - Do not guess a metric when the result is `ambiguous`, and do not work around `refused` (a write request is refused by design).
 - Do not edit the database or its folder; do not point `--project` at a folder the user did not name.
 - Do not answer a question about the user's figures from memory or from the demo data when `data_query` is available.

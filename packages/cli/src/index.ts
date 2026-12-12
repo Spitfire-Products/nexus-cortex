@@ -6,6 +6,7 @@
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { Command, Option } from 'commander';
+import { mergeAskOptions } from './commands/ask/register.js';
 import { listModels } from './commands/models/list.js';
 import { modelInfo } from './commands/models/info.js';
 import { modelsSearch } from './commands/models/search.js';
@@ -611,15 +612,16 @@ program
   });
 
 // Ask the library (operator 2026-12-06): cited answers over a corpus via the optional @nexus-cortex/librarian package (thin wrapper).
+// `--json` is ALSO a global option of this program: commander gives it to the PROGRAM wherever it appears, so the action reads the merged options (mergeAskOptions; 2026-12-12 field report: `cortex ask --json --search …` printed plain text).
 program
   .command('ask <words...>')
   .description('Cited answer from your document corpora (the nexus-cortex docs, a SOP folder, …) — needs the optional @nexus-cortex/librarian package')
   .option('--search', 'passages only (no answer)')
   .option('--corpus <id>', 'limit to one corpus')
-  .option('--all', 'search every registered library, whatever directory you are in (the default is the libraries that cover this directory)')
+  .option('--all', 'search every registered library, built-in docs included, whatever directory you are in (the default is the libraries that cover this directory)')
   .option('-k <n>', 'how many passages', (v: string) => parseInt(v, 10))
   .option('--library', 'documents only: skip the data source even when the optional ontology package is set up')
-  .option('--json', 'machine-readable output')
+  .option('--json', 'machine-readable output: one JSON object (answer or passages, sources, searched, notSearched)')
   .addHelpText('after', `
 A library added with 'cortex librarian add <folder>' answers from inside its own folder (add --everywhere to answer from any directory); from elsewhere name it with --corpus <id> or search all of them with --all. The answer ends with which libraries were searched.
 When a data source is connected, a plain question is tried against the data first (--library skips that).
@@ -630,9 +632,9 @@ Examples:
   cortex ask --all "where is the lockout procedure?"
   cortex ask --search -k 5 "failover"
   cortex librarian add ~/projects/handbook        set up a library first`)
-  .action(async (words: string[], options: { search?: boolean; corpus?: string; all?: boolean; k?: number; json?: boolean; library?: boolean }) => {
+  .action(async (words: string[], options: { search?: boolean; corpus?: string; all?: boolean; k?: number; json?: boolean; library?: boolean }, command: Command) => {
     const { runAsk } = await import('./commands/ask/index.js');
-    process.exit(await runAsk(words, options));
+    process.exit(await runAsk(words, mergeAskOptions(options, command)));
   });
 
 // Ask your databases in plain language (operator 2026-12-10): via the optional @nexus-cortex/ontology package (thin wrapper; TUI `/data` is the same core function).
@@ -648,9 +650,10 @@ Examples:
   cortex data "how many orders for the west region last month"
   cortex data --source shop "average order amount"
   cortex ontology connect --sqlite ~/projects/shop/shop.db     connect a database first`)
-  .action(async (words: string[], options: { source?: string; choose?: string[]; json?: boolean }) => {
+  .action(async (words: string[], options: { source?: string; choose?: string[]; json?: boolean }, command: Command) => {
     const { runData } = await import('./commands/data/index.js');
-    process.exit(await runData(words, options));
+    // same program-level --json capture as `ask` (see mergeAskOptions)
+    process.exit(await runData(words, { ...options, ...((command.optsWithGlobals() as { json?: boolean }).json ? { json: true } : {}) }));
   });
 
 // Config commands

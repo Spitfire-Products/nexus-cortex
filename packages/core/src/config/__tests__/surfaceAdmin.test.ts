@@ -65,6 +65,13 @@ describe('surfaceStatusLines', () => {
     expect(text).toMatch(/sources: 2 connected/); expect(text).toMatch(/\* orders  sqlite  \/d\/orders\.db  \[default · UNREVIEWED draft · read-only · in scope here\]/); expect(text).toMatch(/shop  sqlite  \/d\/shop\.db  \[reviewed · read-only\]/);
     expect(text).toMatch(/next: look at the draft of "orders", then cortex ontology approve orders/); expect(text).toMatch(/when the AGENT calls them you are asked first/); expect(text).toMatch(/the commands you type yourself/);
   });
+  it('ontology (0.1.2 binary): a source whose draft predates the package version gets one note line; nothing extra when the field is absent (0.1.1 binary)', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-'));
+    const j = JSON.stringify({ sources: [{ name: 'shop', kind: 'sqlite', where: '/d/shop.db', reviewed: true, default: true, inScope: false, definitionsNote: 'The definitions for "shop" were drafted by version 0.1.0; this is 0.1.2.' }, { name: 'orders', kind: 'sqlite', where: '/d/orders.db', reviewed: true, default: false, inScope: false }], message: 'm' });
+    bin('nexus-ontology', `echo '${j}'`);
+    const lines = await surfaceStatusLines('ontology', { env: { PATH: dir }, cwd: dir, home: dir }); const notes = lines.filter((l) => /^ {4}note: /.test(l));
+    expect(notes).toEqual(['    note: The definitions for "shop" were drafted by version 0.1.0; this is 0.1.2.']);
+  });
   it('ontology: reports the config file it finds (existence only) or says to create one', async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-'));
     const cfg = path.join(dir, 'o.json'); fs.writeFileSync(cfg, '{}');

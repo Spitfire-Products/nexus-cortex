@@ -77,7 +77,7 @@ async function librarianLibraryLines(env: NodeJS.ProcessEnv, run?: AskRunOptions
   } catch { return null; }
 }
 
-interface SourcesJson { configFile?: string | null; demo?: boolean; sources?: Array<{ name?: string; kind?: string; where?: string; reviewed?: boolean | null; default?: boolean; inScope?: boolean }>; message?: string }
+interface SourcesJson { configFile?: string | null; demo?: boolean; sources?: Array<{ name?: string; kind?: string; where?: string; reviewed?: boolean | null; default?: boolean; inScope?: boolean; definitionsNote?: string }>; message?: string }
 /** Every connected data source with default / reviewed / read-only / in scope, from `nexus-ontology sources --json`; null when the binary is not there or older. The demo is never listed. */
 async function ontologySourceLines(env: NodeJS.ProcessEnv, run?: AskRunOptions): Promise<string[] | null> {
   try {
@@ -87,6 +87,7 @@ async function ontologySourceLines(env: NodeJS.ProcessEnv, run?: AskRunOptions):
     if (!j.sources.length) return ['  sources: none connected — cortex ontology detect [dir], then cortex ontology connect --sqlite <file> | --stdb <database>'];
     const lines = [`  sources: ${j.sources.length} connected${j.message ? ` — ${j.message}` : ''}`];
     for (const s of j.sources) lines.push(`    ${s.default ? '*' : ' '} ${String(s.name)}  ${String(s.kind)}  ${String(s.where)}  [${[s.default ? 'default' : '', s.reviewed === false ? 'UNREVIEWED draft' : s.reviewed === true ? 'reviewed' : 'hand-written', 'read-only', s.inScope ? 'in scope here' : ''].filter(Boolean).join(' · ')}]`);
+    for (const s of j.sources.filter((x) => typeof x.definitionsNote === 'string' && x.definitionsNote)) lines.push(`    note: ${String(s.definitionsNote)}`);   // 0.1.2: a draft written by an older package version (nexus-ontology sources --json)
     for (const s of j.sources.filter((x) => x.reviewed === false)) lines.push(`    next: look at the draft of "${String(s.name)}", then cortex ontology approve ${String(s.name)} (answers say UNREVIEWED until then)`);
     return lines;
   } catch { return null; }

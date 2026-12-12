@@ -64,6 +64,8 @@ interface SkillDefinition {
 export class SkillToolExecutor extends BaseTool<SkillParams, ToolResult> {
   private skillsCache: Map<string, SkillDefinition> | null = null;
   private skillsDirs: { path: string; location: 'project' | 'central' | 'personal' | 'builtin' }[];
+  /** the built-in (shipped) skills directory this tool really searches, or null when CORTEX_ROOT is not set */
+  private readonly builtinDir: string | null;
   /** Environment consulted by the `requires-env` frontmatter gate (injectable for tests). */
   private readonly env: NodeJS.ProcessEnv;
 
@@ -80,6 +82,7 @@ export class SkillToolExecutor extends BaseTool<SkillParams, ToolResult> {
     });
 
     this.env = config.env ?? process.env;
+    this.builtinDir = process.env.CORTEX_ROOT ? join(process.env.CORTEX_ROOT, '.cortex', 'skills') : null;
     this.skillsDirs = [
       // cwd-specific overlay (searched first → overrides/extends the central list)
       { path: join(config.workingDirectory, '.agents', 'skills'), location: 'project' },
@@ -91,9 +94,19 @@ export class SkillToolExecutor extends BaseTool<SkillParams, ToolResult> {
       // skills packed with the install (git clone root, or the npm package's vendored
       // scaffold). Mirrors AgentStore's builtin agent tier. Absent when CORTEX_ROOT
       // is unset; a missing dir is skipped harmlessly at load time.
-      ...(process.env.CORTEX_ROOT
-        ? [{ path: join(process.env.CORTEX_ROOT, '.cortex', 'skills'), location: 'builtin' as const }]
-        : []),
+      ...(this.builtinDir ? [{ path: this.builtinDir, location: 'builtin' as const }] : []),
+    ];
+  }
+
+  /**
+   * The directories a lookup reads, in order, for the "not found" / "no skills" messages. The four user and project directories are named as before; the built-in
+   * (shipped) tier is named with its REAL resolved directory, or says it could not be located (CORTEX_ROOT unset) — a skill that ships with the package (the
+   * `librarian` and `ontology` driver skills) lives there, and an error that omitted it made "not found" look like "does not exist".
+   */
+  searchedLocations(): string[] {
+    return [
+      '.agents/skills/', '.cortex/skills/', '~/.agents/skills/', '~/.cortex/skills/',
+      this.builtinDir ? `${this.builtinDir}/ (built-in skills shipped with nexus-cortex)` : 'built-in skills shipped with nexus-cortex (not located: CORTEX_ROOT is not set)',
     ];
   }
 
@@ -159,7 +172,7 @@ export class SkillToolExecutor extends BaseTool<SkillParams, ToolResult> {
         return {
           ...this.createErrorResult(
             `Skill '${skillName}' not found.\n` +
-              `Searched: .agents/skills/, .cortex/skills/, ~/.agents/skills/, ~/.cortex/skills/\n\n` +
+              `Searched: ${this.searchedLocations().join(', ')}\n\n` +
               `Available skills: ${await this.getAvailableSkills()}`,
           ),
           metadata: {
@@ -421,7 +434,7 @@ export class SkillToolExecutor extends BaseTool<SkillParams, ToolResult> {
    */
   private formatSkillListing(): string {
     if (!this.skillsCache || this.skillsCache.size === 0) {
-      return 'No skills found.\n\nSkill directories searched:\n- .agents/skills/\n- .cortex/skills/\n- ~/.agents/skills/\n- ~/.cortex/skills/';
+      return `No skills found.\n\nSkill directories searched:\n${this.searchedLocations().map((l) => `- ${l}`).join('\n')}`;
     }
 
     const parts: string[] = [];

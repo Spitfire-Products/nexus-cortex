@@ -128,7 +128,7 @@ export function renderDataAnswer(a: DataAnswer, opts: { maxRows?: number } = {})
     }
     L.push('', 'Ask again with the choice added, e.g. --choose "<mention>=<id>" before the question.');
   } else {
-    L.push(`[${a.status}${a.partial ? ', partial' : ''}] ${a.summary ?? ''}`.trimEnd());
+    L.push(`[${a.status}${a.partial ? `, partial${a.ignored?.length ? ` — not used: ${a.ignored.join(', ')}` : ''}` : ''}] ${a.summary ?? ''}`.trimEnd());
     if ((a.status === 'unanswerable' || a.status === 'refused') && a.reason && !(a.summary ?? '').includes(a.reason)) L.push(`reason: ${a.reason}`);
     const table = renderTable(a, maxRows);
     if (table.length) L.push('', ...table);

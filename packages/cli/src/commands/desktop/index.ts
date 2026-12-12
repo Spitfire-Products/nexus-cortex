@@ -34,6 +34,9 @@ function macPermissionRows(): Array<{ item: string; ok: boolean; fix?: string; o
   return [row('Accessibility for this terminal app', ax), row('Screen Recording for this terminal app', sr)];
 }
 
+/** `enable` without --real asks for a private X display, which only Linux has. Exported for tests. */
+export function virtualUnavailable(mode: 'virtual' | 'real', platform: string = process.platform): boolean { return mode === 'virtual' && platform === 'darwin'; }
+
 /** The OS tools each backend needs (from the package's backends: macOS screencapture/sips/osascript + cliclick; X11 xdotool + ImageMagick import). */
 function checks(mode: 'virtual' | 'real'): Array<{ item: string; ok: boolean; fix?: string; optional?: boolean }> {
   if (process.platform === 'darwin') {
@@ -65,6 +68,8 @@ export async function runDesktop(action: string | undefined, opts: { virtual?: b
     case 'enable': {
       const mode: 'virtual' | 'real' = opts.real ? 'real' : 'virtual';
       if (opts.real && opts.virtual) { console.error('choose one: --virtual or --real'); return 2; }
+      // macOS has no virtual X display: saving NEXUS_DESKTOP=virtual there turned a working real-mode install into a dead one at the next start (field report 2026-12-12). Refuse and save nothing.
+      if (virtualUnavailable(mode)) { console.error('Refused: macOS has no virtual display, so `cortex desktop enable` without --real cannot work here. Nothing was changed. Use `cortex desktop enable --real` in a terminal (your own screen, typed confirmation), or `cortex desktop status` to see the current mode.'); return 2; }
       if (mode === 'real') {
         if (opts.yes || !tty()) { console.error('Refused: desktop --real lets an agent move YOUR mouse and type on YOUR screen. It is only enabled interactively — run `cortex desktop enable --real` in a terminal and confirm.'); return 1; }
         const { confirm } = await inquirer.prompt([{ type: 'input', name: 'confirm',

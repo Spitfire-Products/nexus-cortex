@@ -56,6 +56,10 @@ const refusedAnswer: DataAnswer = {
 };
 
 describe('renderDataAnswer', () => {
+  it('partial: the label names the ignored words right after it (0.1.2); no words, no dash; plain ok unchanged', () => {
+    expect(renderDataAnswer({ ...okAnswer, partial: true, ignored: ['stamped', 'lot'] }).split('\n')[0]).toBe('[ok, partial — not used: stamped, lot] waste_cost = 18423.5 USD');
+    expect(renderDataAnswer({ ...okAnswer, partial: true }).split('\n')[0]).toBe('[ok, partial] waste_cost = 18423.5 USD'); expect(renderDataAnswer(okAnswer).split('\n')[0]).toBe('[ok] waste_cost = 18423.5 USD');
+  });
   it('ok: summary, table with units, time resolution, interpretation, computation, definitions, query', () => {
     const t = renderDataAnswer(okAnswer);
     expect(t.split('\n')[0]).toBe('[ok] waste_cost = 18423.5 USD');
