@@ -53,6 +53,7 @@ import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@n
 import { isModelFacingTool, modelFacingToolLine } from '@nexus-cortex/core';
 import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
+import { decideMidTurn } from '@nexus-cortex/core';
 import { ModelPickerDialog } from './components/ModelPickerDialog.js';
 import { SigninsDialog } from './components/SigninsDialog.js';
 import { SecretsDialog } from './components/SecretsDialog.js';
@@ -1617,6 +1618,10 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   // Queued/staged message - submitted while streaming, will auto-send when ready
   const [queuedMessage, setQueuedMessage] = useState<{ text: string; prefillProvenance: 'none' | 'shown' | 'inserted' } | null>(null);
 
+  // Slash commands typed while a turn runs: never chat. They wait here and run through the idle command path when the turn ends
+  // (policy: core commands/midTurnInput.ts).
+  const [queuedCommands, setQueuedCommands] = useState<string[]>([]);
+
   // History management - read directly from orchestrator (single source of truth)
   const [orchestratorHistory, setOrchestratorHistory] = useState<any[]>([]);
 
@@ -2883,11 +2888,25 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     supportsReasoningRef.current = supportsReasoning;
   }, [streamingState, reasoningEffort, supportsReasoning]);
 
+  const handleSlashCommandRef = useRef(handleSlashCommand);
+  useEffect(() => { handleSlashCommandRef.current = handleSlashCommand; }, [handleSlashCommand]);
+
   // Handle message submission - stable callback for EnhancedInput memo
   const handleSubmit = useCallback(async (text: string, prefillProvenance: 'none' | 'shown' | 'inserted' = 'none') => {
     // If currently streaming, queue the message for later (provenance rides
     // the queue — though ghosts only render at Idle, so it's near-always 'none')
     if (streamingStateRef.current === StreamingState.Streaming) {
+      // A slash command is never steering text: run it now (display-only commands), queue it for the end of the turn, or refuse it.
+      const decision = decideMidTurn(text, { supportsRunNow: true });
+      if (decision.action !== 'chat') {
+        if (decision.action === 'run-now') {
+          await handleSlashCommandRef.current(text.trim());
+        } else {
+          addItem({ type: MessageType.Info, infoContent: ` ${decision.notice}` }, Date.now());
+          if (decision.action === 'queue') setQueuedCommands(prev => [...prev, text]);
+        }
+        return;
+      }
       setQueuedMessage({ text, prefillProvenance });
       addItem({
         type: MessageType.Info,
@@ -2912,9 +2931,18 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     }
   }, [initialPrompt, initialized, handleSubmit]);
 
+  // Run queued slash commands (in typed order) when the turn ends, before any queued chat message
+  useEffect(() => {
+    if (streamingState === StreamingState.Idle && queuedCommands.length > 0) {
+      const [next, ...rest] = queuedCommands;
+      setQueuedCommands(rest);
+      submitQuery(next!, { prefillProvenance: 'none' });
+    }
+  }, [streamingState, queuedCommands, submitQuery]);
+
   // Process queued message when streaming completes
   useEffect(() => {
-    if (streamingState === StreamingState.Idle && queuedMessage) {
+    if (streamingState === StreamingState.Idle && queuedMessage && queuedCommands.length === 0) {
       const message = queuedMessage;
       setQueuedMessage(null);
 
@@ -2929,16 +2957,16 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         prefillProvenance: message.prefillProvenance,
       });
     }
-  }, [streamingState, queuedMessage, submitQuery, supportsReasoning, reasoningEffort, addItem]);
+  }, [streamingState, queuedMessage, queuedCommands, submitQuery, supportsReasoning, reasoningEffort, addItem]);
 
   // In-session scheduler (2026-11-14, operator: a first-class team member works through its TUI): while this window is open it OWNS
   // ~/.cortex/schedules.json — due jobs (mail poll, loops) run as turns in THIS session when idle, and the OS ticker stands down.
   // Core: @nexus-cortex/core config/schedule.ts. Off with CORTEX_TUI_SCHEDULER=off.
   const schedIdleRef = useRef(false);
   useEffect(() => {
-    schedIdleRef.current = streamingState === StreamingState.Idle && !pendingApproval && !queuedMessage
+    schedIdleRef.current = streamingState === StreamingState.Idle && !pendingApproval && !queuedMessage && queuedCommands.length === 0
       && !showThemePicker && !showModelPicker && !showSecrets && !showSignins && !showSessionPicker && !showSystemMessageManager;
-  }, [streamingState, pendingApproval, queuedMessage, showThemePicker, showModelPicker, showSecrets, showSignins, showSessionPicker, showSystemMessageManager]);
+  }, [streamingState, pendingApproval, queuedMessage, queuedCommands, showThemePicker, showModelPicker, showSecrets, showSignins, showSessionPicker, showSystemMessageManager]);
   const submitQueryRef = useRef(submitQuery);
   useEffect(() => { submitQueryRef.current = submitQuery; }, [submitQuery]);
   const clientRef = useRef(client);

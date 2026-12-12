@@ -127,6 +127,7 @@ const COMMANDER_SUBCOMMANDS = new Set([
   // 2026-11-02: these five were registered in src/index.ts but missing here, so `cortex secrets set X` (etc.) was sent to the
   // MODEL as a chat prompt on an auto-started server. tests/binSubcommands.test.ts now fails when the two lists drift.
   'secrets', 'canon', 'features', 'sessions', 'server', 'browser', 'desktop', 'schedule',
+  'skills', 'skill',   // 2026-12-12: read-only list / lookup (was sent to the model as a prompt)
   // vault T3/T4 (2026-11-14): missing here sent `cortex browser-secrets list` to the MODEL as a prompt (found by home's real-bin test).
   'browser-secrets',
   // lifecycle hooks trust (2026-11-17)

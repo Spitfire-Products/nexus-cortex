@@ -24,6 +24,19 @@ export type {
 // Registry
 export { SlashCommandRegistry, slashCommandRegistry } from './SlashCommandRegistry.js';
 
+// Mid-turn input policy: a slash command typed while a turn runs is never chat (run now / queue until idle / refuse) — shared by every TUI
+export {
+  classifySubmittedLine,
+  decideMidTurn,
+  drainQueuedInput,
+  MID_TURN_POLICY,
+  type MidTurnPolicy,
+  type MidTurnDecision,
+  type MidTurnOptions,
+  type SubmittedLine,
+  type DrainHandlers,
+} from './midTurnInput.js';
+
 // Parser
 export { SlashCommandParser, parseSlashCommand } from './SlashCommandParser.js';
 

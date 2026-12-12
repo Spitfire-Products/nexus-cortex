@@ -63,7 +63,7 @@ describe('renderDataAnswer', () => {
   it('ok: summary, table with units, time resolution, interpretation, computation, definitions, query', () => {
     const t = renderDataAnswer(okAnswer);
     expect(t.split('\n')[0]).toBe('[ok] waste_cost = 18423.5 USD');
-    expect(t).toMatch(/waste_cost \(USD\)\n-+\n18423\.5/);
+    expect(t).toMatch(/waste_cost \(USD\)\n-+\n18,423\.5/);
     expect(t).toContain('time: last quarter (Q3 2026) -> 2026-07-01..2026-09-30');
     expect(t).toContain('interpretation:\n  - "4130" read as material AISI 4130');
     expect(t).toContain('how it was computed:\n  fetch sf_scrap_events');

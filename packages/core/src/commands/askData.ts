@@ -81,8 +81,10 @@ export interface DataResult {
 
 // ───────────── rendering ─────────────
 
+/** A non-integer figure in the table keeps three significant digits, at least two decimals (the same rule as the headline: 1482.972222 → 1,482.97; 0.097 stays 0.097). */
+export const figure = (v: number): string => { const a = Math.abs(v); const d = !a || !Number.isFinite(a) ? 2 : Math.min(6, Math.max(2, 2 - Math.floor(Math.log10(a)))); return v.toLocaleString('en-US', { maximumFractionDigits: d }); };
 const cell = (v: unknown): string => {
-  const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : typeof v === 'number' && !Number.isInteger(v) ? figure(v) : String(v);
   const one = s.replace(/\s+/g, ' ');
   return one.length > 40 ? one.slice(0, 39) + '…' : one;
 };

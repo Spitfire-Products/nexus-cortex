@@ -17,6 +17,7 @@ import { createAgentCommand, listAgents, showAgentInfo } from '../agent/index.js
 import { renderSplashScreen, renderCompactHeader, type StatusLineState } from '../../ui/SplashScreen.js';
 import { rawQuestion, activeRawQuestion } from '../../ui/RawInput.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
+import { drainAfterTurn } from '../../ui/turnQueue.js';
 import { runThemePicker } from '../../ui/ChalkThemePicker.js';
 import { showModelPicker } from '../../ui/InkModelPicker.js';
 import type { ModelDisplayInfo } from '@nexus-cortex/core';
@@ -1895,12 +1896,12 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     if (scheduledTurnDone) { const done = scheduledTurnDone; scheduledTurnDone = null; done(); }
 
     // Check for queued messages and process them
-    while (persistentInput.hasQueuedMessages()) {
-      const queued = persistentInput.getQueuedMessages();
-      for (const queuedMessage of queued) {
-        await processMessage(queuedMessage);
-      }
-    }
+    // A slash command typed during the turn runs here, through the same handler as at an idle prompt — never as chat.
+    // handleSlashCommand re-enters prompt() when it finishes; the drain owns the next prompt, so it gets a no-op.
+    await drainAfterTurn(persistentInput, {
+      processMessage,
+      runCommand: (line) => handleSlashCommand(parseSlashCommand(line), theme, rl, async () => {}),
+    });
 
     prompt();
   };

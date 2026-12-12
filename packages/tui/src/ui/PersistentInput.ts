@@ -5,6 +5,8 @@
  * No scroll regions, no fancy input frame - just reliable output
  */
 
+import { decideMidTurn } from '@nexus-cortex/core';
+
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 function formatElapsed(ms: number): string {
@@ -22,6 +24,8 @@ export interface PersistentInputOptions {
   onToggleAutoApprove?: () => void;
   onToggleDocuments?: () => void;
   onEscape?: () => void;
+  /** Where the one-line mid-turn notice goes (default: printLine, dimmed). */
+  notify?: (line: string) => void;
 }
 
 export class PersistentInput {
@@ -139,8 +143,16 @@ export class PersistentInput {
     // Enter - queue the current input if any
     if (str === '\r' || str === '\n') {
       if (this.currentInput.trim()) {
-        this.queuedMessages.push(this.currentInput);
+        const line = this.currentInput;
         this.currentInput = '';
+        // A slash command typed mid-turn is never chat: it waits for the turn to end (or is refused) and says so in one line.
+        // `run-now` is not offered here — this REPL's command handlers re-open the prompt, which must not happen while a turn streams.
+        const decision = decideMidTurn(line, { supportsRunNow: false });
+        if (decision.action !== 'chat') {
+          this.notifyLine(decision.notice);
+          if (decision.action === 'refuse') return;
+        }
+        this.queuedMessages.push(line);
       }
       return;
     }
@@ -157,6 +169,12 @@ export class PersistentInput {
         this.currentInput += char;
       }
     }
+  }
+
+  private notifyLine(text: string): void {
+    if (this.options.notify) { this.options.notify(text); return; }
+    const dim = this.options.theme && typeof this.options.theme.dimmed === 'function' ? this.options.theme.dimmed(text) : text;
+    this.printLine(dim);
   }
 
   /**

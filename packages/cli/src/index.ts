@@ -575,6 +575,17 @@ program
     process.exit(await runBrowser(action, args ?? [], options));
   });
 
+// Read-only skills view (2026-12-12): what an agent's Skill tool can load, without starting an agent.
+program
+  .command('skills [name]')
+  .alias('skill')
+  .description('List the skills an agent can load (project, personal and built-in), or show where one lives — read-only, starts no agent')
+  .option('--json', 'machine-readable output')
+  .action(async (name: string | undefined, options: { json?: boolean }, command: Command) => {
+    const { runSkills } = await import('./commands/skills/index.js');
+    process.exit(runSkills(name, { json: options.json || (command.optsWithGlobals() as { json?: boolean }).json }));
+  });
+
 // Desktop surface (operator 2026-11-12): OFF by default; --virtual = a private X display; --real = the user's own screen, interactive confirm only.
 program
   .command('desktop [action]')
