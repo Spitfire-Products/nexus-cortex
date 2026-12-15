@@ -30,8 +30,8 @@ describe('R265 stream viewport', () => {
     expect(r.hiddenLines).toBe(50 + 3 + 3);
   });
   it('render levers: defaults and overrides', () => {
-    expect(tuiRenderOptions({})).toEqual({ incrementalRendering: true, maxFps: 20 });
-    expect(tuiRenderOptions({ CORTEX_TUI_INCREMENTAL_RENDER: 'false', CORTEX_TUI_MAX_FPS: '0' })).toEqual({ incrementalRendering: false, maxFps: 0 });
+    expect(tuiRenderOptions({})).toEqual({ exitOnCtrlC: false, incrementalRendering: true, maxFps: 20 });
+    expect(tuiRenderOptions({ CORTEX_TUI_INCREMENTAL_RENDER: 'false', CORTEX_TUI_MAX_FPS: '0' })).toEqual({ exitOnCtrlC: false, incrementalRendering: false, maxFps: 0 });
     expect(streamViewportBudget(30, {})).toBe(18);
     expect(streamViewportBudget(undefined, {})).toBe(12);
     expect(streamViewportBudget(30, {}, 18)).toBe(4);           // approval dialog open: the turn yields the rows
