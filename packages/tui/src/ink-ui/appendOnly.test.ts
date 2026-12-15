@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeAppendOnly } from './appendOnly.js';
+import { mergeAppendOnly, printedPrefixLength } from './appendOnly.js';
 
 const it_ = (id: string, v = '') => ({ id, v });
 
@@ -20,5 +20,21 @@ describe('mergeAppendOnly', () => {
   });
   it('an empty previous list is the next list', () => {
     expect(mergeAppendOnly([], [it_('x'), it_('y')]).map((i) => i.id)).toEqual(['x', 'y']);
+  });
+});
+
+describe('printedPrefixLength', () => {
+  const ids = (...x: string[]) => x.map((id) => ({ id }));
+  it('counts the leading items already printed under the same key', () => {
+    const ledger = { key: 'k', ids: new Set(['a', 'b']) };
+    expect(printedPrefixLength(ids('a', 'b', 'c'), ledger, 'k')).toBe(2);
+    expect(printedPrefixLength(ids('a', 'b'), ledger, 'k')).toBe(2);
+  });
+  it('prints everything again under a different key (a document was expanded) or with no ledger', () => {
+    expect(printedPrefixLength(ids('a', 'b'), { key: 'k1', ids: new Set(['a', 'b']) }, 'k2')).toBe(0);
+    expect(printedPrefixLength(ids('a', 'b'), null, 'k')).toBe(0);
+  });
+  it('stops at the first item that was not printed', () => {
+    expect(printedPrefixLength(ids('a', 'x', 'b'), { key: 'k', ids: new Set(['a', 'b']) }, 'k')).toBe(1);
   });
 });

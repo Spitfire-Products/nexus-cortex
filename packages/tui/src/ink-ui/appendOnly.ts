@@ -16,3 +16,19 @@ export function mergeAppendOnly<T extends { id: string }>(previous: readonly T[]
   for (const item of next) if (!seen.has(item.id)) kept.push(item);
   return kept;
 }
+
+/** Ids of the items a <Static> has already put on the terminal, and the <Static> key they were printed under. */
+export interface PrintedLedger { key: string; ids: ReadonlySet<string> }
+
+/**
+ * How many leading items are already on the terminal. A <Static> that is mounted again prints every item it is given: it is unmounted
+ * whenever the app swaps the main screen for a full-screen view (/help, /config) and mounted again when that view closes, which printed
+ * the whole transcript a second time. The new mount is given only the items after this prefix. A different key means the transcript is
+ * meant to be printed again (a document was expanded), so nothing counts as printed.
+ */
+export function printedPrefixLength<T extends { id: string }>(items: readonly T[], ledger: PrintedLedger | null, key: string): number {
+  if (!ledger || ledger.key !== key) return 0;
+  let n = 0;
+  while (n < items.length && ledger.ids.has(items[n]!.id)) n++;
+  return n;
+}

@@ -23,7 +23,6 @@ import { fileURLToPath } from 'url';
 import {
   Box,
   Text,
-  Static,
   useApp,
   useInput,
   useStdout,
@@ -55,7 +54,8 @@ import { isModelFacingTool, modelFacingToolLine } from '@nexus-cortex/core';
 import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
 import { decideMidTurn, midTurnHint, decideIdleCtrlC } from '@nexus-cortex/core';
-import { mergeAppendOnly } from './appendOnly.js';
+import { mergeAppendOnly, type PrintedLedger } from './appendOnly.js';
+import { HistoryStatic } from './HistoryStatic.js';
 import { takeEarlyInput } from './earlyInput.js';
 import { clipCells } from '../ui/cellWidth.js';
 import { ModelPickerDialog } from './components/ModelPickerDialog.js';
@@ -1728,6 +1728,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     staticOrderRef.current = mergeAppendOnly(staticOrderRef.current, history);
     return staticOrderRef.current;
   }, [history]);
+  const printedLedgerRef = useRef<PrintedLedger | null>(null);
 
   // Extract user messages from history for input history navigation
   const userMessages = useMemo(() => {
@@ -3189,7 +3190,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
           1. Document expansion toggles (expandedDocuments changes)
           2. Document content finishes loading (documentContents changes)
           This causes a full re-render of history, but these events are infrequent. */}
-      <Static key={`history-exp-${expandedDocuments.size}-content-${documentContents.size}`} items={staticItems}>
+      <HistoryStatic key={`history-exp-${expandedDocuments.size}-content-${documentContents.size}`} ledgerKey={`history-exp-${expandedDocuments.size}-content-${documentContents.size}`} ledgerRef={printedLedgerRef} items={staticItems}>
         {(item) => (
           <MessageDisplay
             key={item.id}
@@ -3200,7 +3201,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
             documentContents={documentContents}
           />
         )}
-      </Static>
+      </HistoryStatic>
 
       {/* Dynamic content area */}
       <Box flexDirection="column">
