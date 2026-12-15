@@ -2,7 +2,7 @@
  * A slash command typed while a turn is running is never delivered to the model as chat.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { classifySubmittedLine, decideMidTurn, drainQueuedInput, midTurnHint, MID_TURN_POLICY } from '../midTurnInput.js';
+import { classifySubmittedLine, decideMidTurn, decideIdleCtrlC, drainQueuedInput, midTurnHint, MID_TURN_POLICY } from '../midTurnInput.js';
 import { slashCommandRegistry } from '../SlashCommandRegistry.js';
 
 describe('classifySubmittedLine', () => {
@@ -124,5 +124,18 @@ describe('midTurnHint (the composer hint comes from the policy table)', () => {
   it('follows a changed table, so it cannot drift', () => {
     expect(midTurnHint({ foo: 'run-now', bar: 'queue' })).toContain('/foo run now');
     expect(midTurnHint({ bar: 'queue' })).not.toContain('run now');
+  });
+});
+
+describe('decideIdleCtrlC', () => {
+  it('clears a line that holds text on the first press', () => {
+    expect(decideIdleCtrlC(true, 0, 5000)).toBe('clear');
+  });
+  it('exits at an empty line', () => {
+    expect(decideIdleCtrlC(false, 0, 5000)).toBe('exit');
+  });
+  it('exits on a second press within one second, clears again after it', () => {
+    expect(decideIdleCtrlC(true, 4500, 5000)).toBe('exit');
+    expect(decideIdleCtrlC(true, 3000, 5000)).toBe('clear');
   });
 });

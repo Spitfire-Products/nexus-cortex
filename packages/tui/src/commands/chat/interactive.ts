@@ -14,9 +14,10 @@ import { commandPalette } from '@nexus-cortex/cli/dist/commands/slash/CommandPal
 import { slashCommandRegistry } from '@nexus-cortex/cli/dist/commands/slash/SlashCommandRegistry.js';
 import { createSystemMessageCommand } from '../system-message/index.js';
 import { createAgentCommand, listAgents, showAgentInfo } from '../agent/index.js';
-import { renderSplashScreen, renderCompactHeader, type StatusLineState } from '../../ui/SplashScreen.js';
+import { renderCompactHeader, type StatusLineState } from '../../ui/SplashScreen.js';
 import { versionLabel } from '@nexus-cortex/cli/dist/lifecycle/version.js';
 import { rawQuestion, activeRawQuestion } from '../../ui/RawInput.js';
+import { aboutLines } from '../../ui/aboutLines.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
 import { drainAfterTurn } from '../../ui/turnQueue.js';
 import { runThemePicker } from '../../ui/ChalkThemePicker.js';
@@ -236,6 +237,13 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     input: process.stdin,
     output: process.stdout,
   });
+  // readline sees the same Ctrl+C byte as the prompt. With no 'SIGINT' listener it CLOSES itself, which paused stdin and ended the whole REPL
+  // on the first press even at a prompt that holds text (the prompt's own rule: clear the line first). While the raw prompt or the turn
+  // composer is up they decide; a sub-prompt that only readline owns (session pick) keeps the old behaviour: Ctrl+C exits.
+  rl.on('SIGINT', () => {
+    if (activeRawQuestion() || persistentInput.isCapturing()) return;
+    process.kill(process.pid, 'SIGINT');
+  });
 
   // Abort controller for cancelling streaming/tool execution (ESC key)
   let currentAbortController: AbortController | null = null;
@@ -295,7 +303,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
   };
 
   // Ctrl+C mid-turn: the first press aborts only the running turn (the ESC path: AbortController -> core abort) and prints one "Interrupted"
-  // line; a second press within ~1 s exits as before. At an idle prompt readline/SIGINT still exits.
+  // line; a second press within ~1 s exits as before. At an idle prompt the raw prompt decides (core decideIdleCtrlC).
   let lastCtrlCMs = 0;
   let interruptedByCtrlC = false;
   const onInterrupt = (): boolean => {
@@ -513,6 +521,38 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         }
         console.log();
       }
+    }
+  };
+
+  // The in-session scheduler (created at the end of this function) is told when the session choice is settled: a /resume or /continue pick
+  // completed, or the user sent a prompt. Until then it starts no job (core start-up grace).
+  let settleSession: (how: 'resumed' | 'prompt') => void = () => {};
+
+  /**
+   * Show a stored session and make it the live one: the SAME steps for `/continue` + pick and for `/resume <id>` — load the messages,
+   * print the transcript, then resume it in the orchestrator and confirm with the "Session resumed" line.
+   */
+  const showAndResumeSession = async (historyStore: any, sessionId: string): Promise<void> => {
+    console.log();
+    console.log(theme.dimmed(`Resuming session ${sessionId.slice(0, 8)}...`));
+    console.log();
+    try {
+      const messages = await historyStore.loadSession(sessionId);
+      console.log(theme.dimmed(`Loaded ${messages.length} messages`));
+      console.log();
+      loadedSessionMessages = messages;
+      renderSessionHistory(messages);
+      console.log(theme.dimmed('─'.repeat(process.stdout.columns || 80)));
+      console.log();
+      console.log(theme.dimmed('Initializing session state...'));
+      await client.resumeSession(sessionId);
+      console.log(theme.successMessage(`Session resumed (${sessionId.slice(0, 8)}) - Continue your conversation below`));
+      console.log();
+      settleSession('resumed');
+    } catch (error: any) {
+      console.log();
+      console.log(theme.errorMessage(`Failed to resume session ${sessionId.slice(0, 8)}: ${error.message}`));
+      console.log();
     }
   };
 
@@ -743,7 +783,9 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         return;
 
       case 'about':
-        console.log(renderSplashScreen(undefined, 'fuzzy', versionLabel()));
+        console.log();
+        for (const l of aboutLines({ version: versionLabel(), model: client.getCurrentModel()?.id, sessionId: client.getSessionId?.() ?? undefined, cwd: process.cwd() })) console.log(theme.dimmed(l));
+        console.log();
         prompt();
         return;
 
@@ -881,6 +923,9 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             console.log(theme.errorMessage(`Error loading sessions: ${error.message}`));
             console.log();
           }
+        } else if (parsed.subcommand === 'resume' && parsed.args[0]) {
+          // a stored session by id: the same path and display as /resume <id> and /continue
+          return handleSlashCommand(parseSlashCommand(`/resume ${parsed.args[0]}`), theme, rl, prompt);
         } else {
           console.log();
           console.log(theme.warningMessage(`Unknown subcommand: /session ${parsed.subcommand || ''}`));
@@ -1631,51 +1676,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
             const selectedSessionId = selectedSession.sessionId;
 
-            // Resume selected session
-            console.log();
-            console.log(theme.dimmed(`Resuming session ${selectedSessionId.slice(0, 8)}...`));
-            console.log();
-
-            // Load messages from the session
-            try {
-              const messages = await historyStore.loadSession(selectedSessionId);
-
-              if (process.env.DEBUG === 'true') {
-                console.log(theme.dimmed(`DEBUG: Loaded ${messages.length} messages from session`));
-                if (messages.length > 0) {
-                  console.log(theme.dimmed(`DEBUG: First message role: ${(messages[0] as any).role}`));
-                  console.log(theme.dimmed(`DEBUG: Last message role: ${(messages[messages.length - 1] as any).role}`));
-                }
-              }
-
-              console.log(theme.dimmed(`Loaded ${messages.length} messages`));
-              console.log();
-
-              // Store messages for re-rendering on Ctrl+E toggle
-              loadedSessionMessages = messages;
-
-              // Display all messages using the shared render function
-              renderSessionHistory(messages);
-
-              console.log(theme.dimmed('─'.repeat(process.stdout.columns || 80)));
-              console.log();
-
-              // NOW resume the session in the orchestrator (after displaying messages)
-              console.log(theme.dimmed('Initializing session state...'));
-              await client.resumeSession(selectedSessionId);
-
-              console.log(theme.successMessage(`Session resumed (${selectedSessionId.slice(0, 8)}) - Continue your conversation below`));
-              console.log();
-
-            } catch (error: any) {
-              console.log();
-              console.log(theme.errorMessage(`Failed to browse sessions: ${error.message}`));
-              if (process.env.DEBUG === 'true') {
-                console.log(theme.dimmed('Stack trace:'));
-                console.log(theme.dimmed(error.stack));
-              }
-              console.log();
-            }
+            await showAndResumeSession(historyStore, selectedSessionId);
 
             prompt();
           });
@@ -1698,17 +1699,21 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
           return;
         }
         try {
-          console.log();
-          console.log(theme.dimmed(`Resuming session ${selector.slice(0, 8)}...`));
-          await client.resumeSession(selector);
-          const { JSONLHistoryStore, resolveContext } = await import('@nexus-cortex/core');
+          const { JSONLHistoryStore, resolveContext, resolveSessionSelector } = await import('@nexus-cortex/core');
           const context = resolveContext({ cwd: process.cwd() });
           const historyStore = new JSONLHistoryStore({ baseDir: context.sessionsDir });
-          const messages = await historyStore.loadSession(selector);
-          loadedSessionMessages = messages;
-          renderSessionHistory(messages);
-          console.log(theme.successMessage(`Session resumed (${selector.slice(0, 8)}) - Continue your conversation below`));
-          console.log();
+          const stored = (await historyStore.listSessions()).sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
+          const picked = resolveSessionSelector(selector, stored.map((x) => x.sessionId));
+          if (picked.kind === 'ok') {
+            await showAndResumeSession(historyStore, picked.id);
+          } else {
+            const shown = picked.kind === 'ambiguous' ? picked.candidates : stored.slice(0, 5).map((x) => x.sessionId);
+            console.log();
+            console.log(theme.errorMessage(picked.kind === 'ambiguous'
+              ? `More than one session starts with "${selector}": ${shown.map((i) => i.slice(0, 12)).join(', ')}. Type more of the id.`
+              : `No session matches "${selector}".${shown.length ? ` Most recent: ${shown.map((i) => i.slice(0, 8)).join(', ')}.` : ''} /continue lists them.`));
+            console.log();
+          }
         } catch (error: any) {
           console.log();
           console.log(theme.errorMessage(`Failed to resume session: ${error.message}`));
@@ -1917,6 +1922,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     }
 
     // Process the message with persistent input box
+    if (!userInput.startsWith('[scheduled ')) settleSession('prompt');
     await processMessage(userInput);
     if (scheduledTurnDone) { const done = scheduledTurnDone; scheduledTurnDone = null; done(); }
 
@@ -2423,6 +2429,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
       q.inject(text);
     }),
   }, { ui: 'fuzzycortex' });
+  settleSession = (how) => scheduler.settleSession(how);
   scheduler.start();
   process.on('exit', () => scheduler.stop());
 

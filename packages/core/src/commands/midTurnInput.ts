@@ -81,6 +81,22 @@ export function midTurnHint(policy: Readonly<Record<string, MidTurnPolicy>> = MI
   return `Type next message (queues) \u00b7 ${nowText}`;
 }
 
+/** Window in which a second Ctrl+C exits (both TUIs). */
+export const CTRL_C_EXIT_WINDOW_MS = 1000;
+
+/**
+ * What Ctrl+C does at an IDLE prompt (no turn running). One rule for every TUI:
+ * - the line holds text, first press -> `clear` (the text goes, the TUI stays);
+ * - the line is empty -> `exit`;
+ * - a second press within CTRL_C_EXIT_WINDOW_MS of a press that cleared text -> `exit`.
+ * Mid-turn Ctrl+C is a different path (it interrupts only the turn).
+ */
+export function decideIdleCtrlC(hasText: boolean, lastCtrlCMs: number, nowMs: number): 'clear' | 'exit' {
+  if (!hasText) return 'exit';
+  if (lastCtrlCMs > 0 && nowMs - lastCtrlCMs < CTRL_C_EXIT_WINDOW_MS) return 'exit';
+  return 'clear';
+}
+
 export interface MidTurnOptions {
   /** True when the TUI can run a display command while a turn streams. When false, `run-now` degrades to `queue`. */
   supportsRunNow?: boolean;
@@ -114,8 +130,9 @@ export function decideMidTurn(line: string, options: MidTurnOptions = {}): MidTu
   if (policy === 'run-now') {
     return { action: 'run-now', command: classified, notice: `running now: ${shown}` };
   }
+  const switchesSession = classified.canonical === 'resume' || classified.canonical === 'continue';
   const notice = classified.known
-    ? `queued: ${shown} — runs when this turn ends (Ctrl+C interrupts now)`
+    ? `queued: ${shown} — runs when this turn ends${switchesSession ? '; this window stays in the CURRENT session until then' : ''} (Ctrl+C interrupts now)`
     : `queued: ${shown} — not a known command, reported when this turn ends (Ctrl+C interrupts now)`;
   return { action: 'queue', command: classified, notice };
 }

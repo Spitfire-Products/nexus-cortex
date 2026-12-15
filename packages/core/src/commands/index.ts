@@ -29,6 +29,8 @@ export {
   classifySubmittedLine,
   decideMidTurn,
   midTurnHint,
+  decideIdleCtrlC,
+  CTRL_C_EXIT_WINDOW_MS,
   drainQueuedInput,
   MID_TURN_POLICY,
   type MidTurnPolicy,
@@ -37,6 +39,8 @@ export {
   type SubmittedLine,
   type DrainHandlers,
 } from './midTurnInput.js';
+
+export { resolveSessionSelector, type SessionSelection } from './resolveSessionSelector.js';
 
 // Parser
 export { SlashCommandParser, parseSlashCommand } from './SlashCommandParser.js';

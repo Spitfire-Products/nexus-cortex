@@ -49,3 +49,17 @@ export function truncateCells(text: string, max: number): string {
   }
   return cut ? out + '\x1b[0m' : out;
 }
+
+/** Cut plain text (no escape sequences) to at most `max` cells, ending in an ellipsis when something was removed. */
+export function clipCells(text: string, max: number): string {
+  if (max <= 0) return '';
+  if (stringCells(text) <= max) return text;
+  let out = '';
+  let cells = 0;
+  for (const ch of text) {
+    const cw = cellWidth(ch);
+    if (cells + cw > max - 1) break;
+    out += ch; cells += cw;
+  }
+  return out + '…';
+}

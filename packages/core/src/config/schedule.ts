@@ -209,6 +209,7 @@ export interface InSessionSchedulerOptions {
   ui: string;                 // 'fuzzycortex' | 'neoncortex'
   tickMs?: number;            // default 30 s
   idleGraceMs?: number;       // the user must have been quiet this long (default 60 s)
+  startupGraceMs?: number;    // no job starts this long after launch unless the session choice settled first (default 90 s; 0 = off)
   file?: string; ownerFile?: string;
   /** Runs one gate command; default whenGateAsync (exit 0 AND prints something). */
   when?: (cmd: string, timeoutMs: number) => Promise<boolean>;
@@ -216,17 +217,53 @@ export interface InSessionSchedulerOptions {
   now?: () => number;
 }
 
-/** Marker every scheduled turn starts with, so the transcript (and the agent) can tell a scheduled turn from a typed one. */
-export const scheduledTurnPrompt = (j: ScheduleJob): string => `[scheduled ${j.tag}] ${j.prompt}`;
+/** Facts about the session a scheduled turn runs in, stated in the prompt so nobody (agent or reader) can claim a resume that did not happen. */
+export interface ScheduledSessionFacts {
+  sessionId?: string;
+  /** true: the window's session was chosen with /resume or /continue; false: it is the session this window created itself. */
+  resumed: boolean;
+  /** ms epoch the window (and so a fresh session) started. */
+  startedAtMs?: number;
+}
+
+/** "this is session ab12cd34, started fresh at 14:03 (nothing was resumed in this window)" / "... resumed". Local time, 24 h. */
+export function sessionFactLine(f: ScheduledSessionFacts): string {
+  const id = f.sessionId ? f.sessionId.slice(0, 8) : 'unknown';
+  if (f.resumed) return `this is session ${id}, a resumed session`;
+  const t = f.startedAtMs ? new Date(f.startedAtMs) : null;
+  const at = t ? `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : 'launch';
+  return `this is session ${id}, started fresh at ${at} (nothing was resumed in this window)`;
+}
+
+/**
+ * Marker every scheduled turn starts with, so the transcript (and the agent) can tell a scheduled turn from a typed one. With `facts` it
+ * also states the session id the turn runs in.
+ */
+export const scheduledTurnPrompt = (j: ScheduleJob, facts?: ScheduledSessionFacts): string =>
+  `[scheduled ${j.tag}]${facts ? ` (${sessionFactLine(facts)})` : ''} ${j.prompt}`;
+
+/** Start-up grace: a window that has only just launched has not settled which session it works in (a /resume or /continue may be coming). */
+export const STARTUP_GRACE_MS = 90_000;
+
+/**
+ * Pure decision: may the in-window runner start a job now? Not while the window is within `graceMs` of launch UNLESS the session choice is
+ * already settled (the first prompt, a /resume or a /continue pick has completed). Without a recorded start there is nothing to wait for.
+ */
+export function startupGraceHolds(nowMs: number, startedAtMs: number | undefined, settled: boolean, graceMs: number = STARTUP_GRACE_MS): boolean {
+  if (settled || startedAtMs === undefined || graceMs <= 0) return false;
+  return nowMs - startedAtMs < graceMs;
+}
 
 export class InSessionScheduler {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private owning = false;
   private startedAtMs: number | undefined;   // runAtStart jobs are due once after this
+  private settled = false;                   // the session choice is made: a prompt, /resume or /continue completed
+  private resumed = false;
   private readonly o: Required<Omit<InSessionSchedulerOptions, 'file' | 'ownerFile'>> & { file: string; ownerFile: string };
   constructor(private readonly h: InSessionSchedulerHooks, opts: InSessionSchedulerOptions) {
-    this.o = { tickMs: 30_000, idleGraceMs: 60_000, when: whenGateAsync, env: process.env, now: Date.now, file: schedulesFile(), ownerFile: scheduleOwnerFile(), ...opts } as any;
+    this.o = { tickMs: 30_000, idleGraceMs: 60_000, startupGraceMs: STARTUP_GRACE_MS, when: whenGateAsync, env: process.env, now: Date.now, file: schedulesFile(), ownerFile: scheduleOwnerFile(), ...opts } as any;
   }
   /** Starts ticking. Off with CORTEX_TUI_SCHEDULER=off (the OS ticker keeps running the jobs headlessly then). */
   start(): void {
@@ -236,6 +273,9 @@ export class InSessionScheduler {
     this.timer = setInterval(() => void this.tick(), this.o.tickMs);
     (this.timer as any).unref?.();
   }
+  /** The session this window works in is decided (a prompt was sent, or /resume or /continue completed): the start-up grace ends. */
+  settleSession(how: 'resumed' | 'prompt'): void { this.settled = true; if (how === 'resumed') this.resumed = true; }
+  get isSettled(): boolean { return this.settled; }
   stop(): void { if (this.timer) clearInterval(this.timer); this.timer = null; if (this.owning) releaseScheduleOwner(this.o.ownerFile); this.owning = false; }
   get owns(): boolean { return this.owning; }
 
@@ -247,6 +287,7 @@ export class InSessionScheduler {
     this.owning = owned;
     if (!owned) return 'not-owner';
     if (this.running || !this.h.isIdle() || now - this.h.lastUserActivityMs() < this.o.idleGraceMs) return 'busy';
+    if (startupGraceHolds(now, this.startedAtMs, this.settled, this.o.startupGraceMs)) return 'busy';
     const due = dueJobs(loadJobs(this.o.file), now, { startedAtMs: this.startedAtMs });
     for (const j of due) {
       if (!(await scheduleGateAsync(j, this.o.when, this.o.env))) continue;
@@ -256,7 +297,7 @@ export class InSessionScheduler {
       stampJob(this.o.file, j.tag, { lastRunMs: this.o.now(), lastRunner: `tui:${process.pid}` });   // stamp BEFORE: a crash never re-fires in a loop
       this.h.notify?.(`schedule: running ${j.tag}`);
       let rc = 0;
-      try { await this.h.runTurn(scheduledTurnPrompt(j), j); } catch { rc = 1; }
+      try { await this.h.runTurn(scheduledTurnPrompt(j, { sessionId: this.h.sessionId?.(), resumed: this.resumed, startedAtMs: this.startedAtMs }), j); } catch { rc = 1; }
       finally { this.running = false; }
       stampJob(this.o.file, j.tag, { lastRc: rc });
       return j.tag;

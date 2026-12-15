@@ -9,6 +9,8 @@ import { renderStatusLine, type StatusLineState } from './SplashScreen.js';
 import { slashCommandAutocomplete } from './SlashCommandAutocomplete.js';
 import { stringCells, truncateCells } from './cellWidth.js';
 import { syncFrame } from './syncOutput.js';
+import { liftForResize, type DrawnFrame } from './frameLayout.js';
+import { decideIdleCtrlC } from '@nexus-cortex/core';
 
 // ANSI escape codes
 const ESC = '\x1b';
@@ -207,6 +209,10 @@ export interface RawInputOptions {
 // Track frame state for redraws
 let lastFrameTotalLines = 0;
 let lastCursorRowInFrame = 0; // Which row (0-indexed from top of frame) cursor is on
+// The rows of the last draw as DRAWN (cells per logical row + where the cursor was parked): a resize re-wraps them, so the lift counts
+// ceil(cells / newWidth) per row from this record (frameLayout.ts), not the physical row count remembered from the old width.
+let lastDrawn: DrawnFrame | null = null;
+const plainCells = (line: string): number => stringCells(line.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, ''));
 
 // Module-level history that persists across rawQuestion calls
 const inputHistory: string[] = [];
@@ -229,12 +235,14 @@ export const activeRawQuestion = (): ActiveRawQuestion | null => activeQuestion;
 function drawInputFrame(
   inputLine: string,
   cursorPos: number,
-  options: RawInputOptions
+  options: RawInputOptions,
+  lift: string = ''
 ): void {
   const theme = options.theme;
   // The whole frame is built first and written ONCE (inside synchronized-output markers where the terminal knows them).
   const parts: string[] = [];
   const w = (text: string) => { parts.push(text); };
+  if (lift) w(lift); // a resize lift rides in the SAME synchronized write as the redraw
   const termWidth = process.stdout.columns || 80;
   const borderWidth = Math.min(70, termWidth);
   // Rows wider than the pane wrap, and the frame arithmetic counts one terminal row per frame row: cut them to the width.
@@ -266,6 +274,21 @@ function drawInputFrame(
   // Frame = autocomplete popup + top border (1) + input lines + bottom border (1) + shortcuts (1) + status (1)
   const totalFrameLines = autocompleteLineCount + 1 + inputLinesCount + 1 + 1 + 1;
   lastFrameTotalLines = totalFrameLines;
+
+  // Record the rows as drawn (cells per logical row) for the next resize
+  const drawnRows: number[] = autocompleteLines.map(plainCells);
+  drawnRows.push(borderWidth);
+  const inputRowStart = drawnRows.length;
+  const logicalInput = inputLine.split('\n');
+  logicalInput.forEach((l, i) => drawnRows.push((i === 0 ? prefixWidth : 0) + stringCells(l)));
+  drawnRows.push(borderWidth, stringCells(shortcuts), plainCells(statusLine));
+  let cursorLogical = 0; let cursorLeft = 0; { let seen = 0;
+    for (let i = 0; i < logicalInput.length; i++) {
+      const len = logicalInput[i]!.length;
+      if (cursorPos <= seen + len || i === logicalInput.length - 1) { cursorLogical = i; cursorLeft = (i === 0 ? prefixWidth : 0) + stringCells(logicalInput[i]!.slice(0, Math.max(0, cursorPos - seen))); break; }
+      seen += len + 1;
+    } }
+  lastDrawn = { rowCells: drawnRows, cursorRow: inputRowStart + cursorLogical, cursorCells: cursorLeft };
 
   // Draw autocomplete popup (if visible) - above the input box
   for (const line of autocompleteLines) {
@@ -339,6 +362,7 @@ function drawInputFrame(
 function resetFramePosition(): void {
   lastFrameTotalLines = 0;
   lastCursorRowInFrame = 0;
+  lastDrawn = null;
 }
 
 /**
@@ -369,6 +393,7 @@ function clearInputFrame(input: string, theme: any): void {
   // Reset frame position tracking
   lastFrameTotalLines = 0;
   lastCursorRowInFrame = 0;
+  lastDrawn = null;
 
   // Echo just the user's input for history
   if (input.trim()) {
@@ -385,6 +410,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
     let cursorPos = input.length;
     let historyIndex = -1;  // -1 means not browsing history
     let drawTimeout: ReturnType<typeof setTimeout> | null = null;
+    let lastCtrlCMs = 0;
 
     // Reset frame position for new input session
     resetFramePosition();
@@ -415,15 +441,14 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       if (resizeTimeout) clearTimeout(resizeTimeout);
       resizeTimeout = setTimeout(() => {
         resizeTimeout = null;
-        if (lastCursorRowInFrame > 0) {
-          process.stdout.write('\r' + ANSI.cursorUp(lastCursorRowInFrame));
-        } else {
-          process.stdout.write('\r');
-        }
-        process.stdout.write(ANSI.clearScreenDown);
+        // The terminal already re-wrapped the rows we drew at the old width: lift by the rows they take NOW (cells as drawn / new width),
+        // erase down, and redraw at the new width — all in one synchronized write.
+        const width = process.stdout.columns || 80;
+        const lift = lastDrawn ? liftForResize(lastDrawn, width) : '\r' + ANSI.clearScreenDown;
         lastFrameTotalLines = 0;
         lastCursorRowInFrame = 0;
-        drawInputFrame(input, cursorPos, options);
+        lastDrawn = null;
+        drawInputFrame(input, cursorPos, options, lift);
       }, 50);
     };
     process.stdout.on('resize', handleResize);
@@ -543,6 +568,18 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       }
 
       if (str === '\x03') {
+        // Ctrl+C at the idle prompt (core decideIdleCtrlC, same rule as neoncortex): a line that holds text is cleared and the TUI stays;
+        // an empty line, or a second press within a second, exits.
+        const nowMs = Date.now();
+        if (decideIdleCtrlC(input.length > 0, lastCtrlCMs, nowMs) === 'clear') {
+          lastCtrlCMs = nowMs;
+          input = '';
+          cursorPos = 0;
+          historyIndex = -1;
+          slashCommandAutocomplete.hide();
+          drawInputFrame(input, cursorPos, options);
+          return;
+        }
         // Ctrl+C - clean exit via signal handler
         if (process.stdin.isTTY) {
           try {

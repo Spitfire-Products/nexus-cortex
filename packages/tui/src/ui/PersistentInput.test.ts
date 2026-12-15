@@ -251,3 +251,36 @@ describe('Ctrl+C while a turn streams', () => {
     expect((s.pi as any).isStreaming).toBe(false);
   });
 });
+
+describe('PersistentInput resize', () => {
+  // eslint-disable-next-line no-control-regex
+  const plainText = (t: string) => t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+  it('lifts by the rows the drawn rule takes at the new width, erases down, redraws once inside one synchronized write', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    // drawn at 80: status rule 72 cells, input row 4 cells, hint row
+    s.written.length = 0;
+    Object.defineProperty(process.stdout, 'columns', { value: 50, configurable: true });
+    process.stdout.emit('resize');
+    expect(s.written).toHaveLength(1);
+    const out = s.written[0]!;
+    expect(out.startsWith(`${ESC}[?2026h\r${ESC}[2A${ESC}[J`)).toBe(true); // 72 cells at 50 = 2 rows, cursor on the first input row
+    expect(out.endsWith(`${ESC}[?2026l`)).toBe(true);
+    for (const line of plainText(out.slice(`${ESC}[?2026h`.length, -`${ESC}[?2026l`.length)).split(/\r?\n/)) expect(stringCells(line)).toBeLessThanOrEqual(50);
+    // widened again: 49-cell rule drawn at 50 is one row at 99
+    s.written.length = 0;
+    Object.defineProperty(process.stdout, 'columns', { value: 99, configurable: true });
+    process.stdout.emit('resize');
+    expect(s.written[0]!.startsWith(`${ESC}[?2026h\r${ESC}[1A${ESC}[J`)).toBe(true);
+    s.pi.stopCapture();
+  });
+
+  it('a spinner tick at a new width re-lays-out the rows instead of patching one row', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.written.length = 0;
+    Object.defineProperty(process.stdout, 'columns', { value: 50, configurable: true });
+    (s.pi as any).refreshStatusRow(); // a tick before the resize event arrived
+    expect(s.written).toHaveLength(1);
+    expect(s.written[0]!.startsWith(`${ESC}[?2026h\r${ESC}[2A${ESC}[J`)).toBe(true);
+    s.pi.stopCapture();
+  });
+});

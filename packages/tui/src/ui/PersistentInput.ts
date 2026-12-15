@@ -49,6 +49,8 @@ export interface PersistentInputOptions {
 }
 
 import { cellWidth, stringCells } from './cellWidth.js';
+import { liftForResize, type DrawnFrame } from './frameLayout.js';
+import { syncFrame } from './syncOutput.js';
 export { cellWidth, stringCells };
 
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
@@ -74,6 +76,7 @@ export class PersistentInput {
   private softWrapped = false; // the cursor row was reached by a forced wrap: one leading newline of the next write is already done
   private lastStatusCells = 0;
   private lastInputCells = 0;
+  private drawnWidth = 0; // the width the rows were last laid out for (a refresh at another width must re-lay-out, not patch one row)
   private resizeHandler: (() => void) | null = null;
   private col = 0; // columns written on the cursor's row (tracked from what is written)
   private origWrite: typeof process.stdout.write | null = null;
@@ -228,6 +231,7 @@ export class PersistentInput {
     this.footerShown = true;
     this.drawnLead = lead;
     this.drawnCol = this.col;
+    this.drawnWidth = this.width();
     return pre + (lead ? '\r\n' : '') +
       `\x1b[2K${this.statusRow()}\r\n\x1b[2K${input.text}\r\n\x1b[2K${this.hintRow()}\x1b[1A\x1b[${input.col}G`;
   }
@@ -247,22 +251,27 @@ export class PersistentInput {
   private handleResize(): void {
     if (!this.composerLive() || !this.footerShown) return;
     const w = this.width();
-    const rowsOf = (cells: number) => Math.max(1, Math.ceil(cells / w));
-    const cursorRowInInput = Math.floor(this.lastInputCells / w);
-    const up = rowsOf(this.lastStatusCells) + cursorRowInInput;
+    // The rows as drawn (status, input, hint) against the NEW width: the terminal already re-wrapped them (frameLayout.ts).
+    const frame: DrawnFrame = {
+      rowCells: [this.lastStatusCells, this.lastInputCells, Math.min(COMPOSER_HINT.length, Math.max(0, this.drawnWidth - 1))],
+      cursorRow: 1,
+      cursorCells: this.lastInputCells,
+    };
     this.footerShown = false;
     this.col = 0;
-    this.raw(`\x1b[${up}A\r\x1b[J` + this.drawFooter());
+    this.raw(syncFrame(liftForResize(frame, w) + this.drawFooter()));
   }
 
   private refreshInputRow(): void {
     if (!this.composerLive() || !this.footerShown) return;
+    if (this.width() !== this.drawnWidth) { this.handleResize(); return; }
     const input = this.inputRow();
     this.raw(`\r\x1b[2K${input.text}\x1b[${input.col}G`);
   }
 
   private refreshStatusRow(): void {
     if (!this.composerLive() || !this.footerShown) return;
+    if (this.width() !== this.drawnWidth) { this.handleResize(); return; }
     const input = this.inputRow();
     this.raw(`\x1b[1A\r\x1b[2K${this.statusRow()}\x1b[1B\x1b[${input.col}G`);
   }

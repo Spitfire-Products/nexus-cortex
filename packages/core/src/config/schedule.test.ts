@@ -8,7 +8,7 @@ import os from 'os';
 import path from 'path';
 import {
   InSessionScheduler, saveJobs, loadJobs, claimScheduleOwner, liveScheduleOwner, releaseScheduleOwner, readScheduleOwner, OWNER_STALE_MS,
-  scheduledTurnPrompt, dueJobs, jobInvocation, systemBootMs, type ScheduleJob,
+  scheduledTurnPrompt, sessionFactLine, startupGraceHolds, STARTUP_GRACE_MS, dueJobs, jobInvocation, systemBootMs, type ScheduleJob,
 } from './schedule.js';
 
 let dir: string; let file: string; let ownerFile: string;
@@ -55,8 +55,8 @@ describe('InSessionScheduler.tick', () => {
     saveJobs(file, [job()]);
     const h = harness();
     expect(await h.s.tick()).toBe('[mail poll]');
-    expect(h.turns).toEqual([scheduledTurnPrompt(job())]);
-    expect(h.turns[0]).toMatch(/^\[scheduled \[mail poll\]\] read your mail$/);
+    expect(h.turns).toEqual([scheduledTurnPrompt(job(), { resumed: false })]);
+    expect(h.turns[0]).toMatch(/^\[scheduled \[mail poll\]\] \(this is session unknown, started fresh at launch \(nothing was resumed in this window\)\) read your mail$/);
     const j = loadJobs(file)[0]!;
     expect(j.lastRunner).toBe(`tui:${process.pid}`); expect(j.lastRc).toBe(0);
     expect(await h.s.tick()).toBe('none');
@@ -121,11 +121,11 @@ describe('runAtStart (2026-11-17): due once each time a runner starts', () => {
     saveJobs(file, [job({ tag: '[resume]', runAtStart: true, everyMin: 0, lastRunMs: 1 })]);
     let t = 10_000_000; const turns: string[] = [];
     const mk = () => new InSessionScheduler({ isIdle: () => true, lastUserActivityMs: () => 0, runTurn: async (p) => { turns.push(p); } },
-      { ui: 'neoncortex', file, ownerFile, now: () => t, tickMs: 3_600_000 });
+      { ui: 'neoncortex', file, ownerFile, now: () => t, tickMs: 3_600_000, startupGraceMs: 0 });
     const s = mk();
     expect(await s.tick()).toBe('none');           // not started yet → no start-run
     s.start(); await new Promise((r) => setTimeout(r, 50));
-    expect(turns).toEqual(['[scheduled [resume]] read your mail']);
+    expect(turns).toHaveLength(1); expect(turns[0]).toMatch(/^\[scheduled \[resume\]\] \(this is session unknown, started fresh at \d\d:\d\d .*\) read your mail$/);
     t += 1000; expect(await s.tick()).toBe('none'); // once per start
     s.stop();
     t += 1000; const s2 = mk(); s2.start(); await new Promise((r) => setTimeout(r, 50)); s2.stop();
@@ -143,5 +143,43 @@ describe('runAtStart (2026-11-17): due once each time a runner starts', () => {
       process.env.CORTEX_ANNOUNCE_STOP_GUARD = 'off';
       expect(jobInvocation(job(), '/x/cortex.js').env.CORTEX_ANNOUNCE_STOP_GUARD).toBe('off');
     } finally { if (prev === undefined) delete process.env.CORTEX_ANNOUNCE_STOP_GUARD; else process.env.CORTEX_ANNOUNCE_STOP_GUARD = prev; }
+  });
+});
+
+describe('start-up grace and the session fact', () => {
+  it('startupGraceHolds: held for 90 s after launch unless the session choice settled', () => {
+    expect(startupGraceHolds(1000 + 6000, 1000, false)).toBe(true);
+    expect(startupGraceHolds(1000 + STARTUP_GRACE_MS - 1, 1000, false)).toBe(true);
+    expect(startupGraceHolds(1000 + STARTUP_GRACE_MS, 1000, false)).toBe(false);
+    expect(startupGraceHolds(1000 + 6000, 1000, true)).toBe(false);          // settled early: no wait
+    expect(startupGraceHolds(1000 + 6000, undefined, false)).toBe(false);    // never started: nothing to wait for
+    expect(startupGraceHolds(1000 + 6000, 1000, false, 0)).toBe(false);      // grace off
+  });
+  it('a freshly started window runs no job in the first 90 s; settling (resume) releases it, and the prompt says the session', async () => {
+    saveJobs(file, [job()]);
+    let now = 10_000_000; const turns: string[] = [];
+    const s = new InSessionScheduler({ isIdle: () => true, lastUserActivityMs: () => 0, sessionId: () => '67dd864d-1111-2222-3333-444444444444', runTurn: async (p) => { turns.push(p); } },
+      { ui: 'fuzzycortex', file, ownerFile, now: () => now, env: {}, when: async () => true });
+    s.start(); // starts a tick of its own (async); the grace holds it
+    await s.tick();
+    expect(turns).toEqual([]);
+    now += 6_000; expect(await s.tick()).toBe('busy');
+    s.settleSession('resumed');
+    now += 1_000; expect(await s.tick()).toBe('[mail poll]');
+    expect(turns[0]).toContain('this is session 67dd864d, a resumed session');
+    s.stop();
+  });
+  it('a fresh session is named as such with its start time', async () => {
+    saveJobs(file, [job()]);
+    const t0 = new Date(2026, 11, 15, 14, 3).getTime();
+    let now = t0;
+    const turns: string[] = [];
+    const s = new InSessionScheduler({ isIdle: () => true, lastUserActivityMs: () => 0, sessionId: () => '1e827af5-aaaa', runTurn: async (p) => { turns.push(p); } },
+      { ui: 'fuzzycortex', file, ownerFile, now: () => now, env: {}, when: async () => true });
+    s.start(); now += STARTUP_GRACE_MS + 1;
+    expect(await s.tick()).toBe('[mail poll]');
+    expect(turns[0]).toContain('this is session 1e827af5, started fresh at 14:03 (nothing was resumed in this window)');
+    expect(sessionFactLine({ resumed: true, sessionId: 'abcdef123456' })).toBe('this is session abcdef12, a resumed session');
+    s.stop();
   });
 });

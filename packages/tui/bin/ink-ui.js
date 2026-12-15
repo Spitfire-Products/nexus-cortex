@@ -73,6 +73,8 @@ console.clear();
 let __versionLabel = '';
 try { __versionLabel = (await import('@nexus-cortex/cli/dist/lifecycle/version.js')).versionLabel(); } catch { /* unknown version: say nothing */ }
 process.stdout.write(`\x1b[2m CORTEX${__versionLabel ? ` · ${__versionLabel}` : ''} — starting…\x1b[0m\n`);
+// Keys typed from now until the input box exists are kept (raw mode: no echo into the start-up screen) and put into the box. Ctrl+C quits.
+try { (await import('../dist/ink-ui/earlyInput.js')).startEarlyInput(); } catch { /* an unbuilt tree: type after the box appears */ }
 
 // Load .env: cwd first (user's project), then package root (dev/monorepo).
 // dotenv's default is "first wins" — cwd values take priority.

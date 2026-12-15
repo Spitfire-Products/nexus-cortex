@@ -597,6 +597,7 @@ export const useCortexStream = (
         model: options.model,
         reasoningEffort: options.reasoningEffort,
         prefillProvenance: options.prefillProvenance,
+        abortSignal: abortControllerRef.current.signal, // Ctrl+C / Esc reach the orchestrator: a silent provider wait stops at once
       });
 
       // Process chunks through React state (pure Ink rendering, no stdout)
@@ -631,6 +632,8 @@ export const useCortexStream = (
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       onDebugMessage(`Stream error: ${errorMessage}`);
+      // The user interrupted this turn: the abort surfaces as an AbortError, which is not a failure to show.
+      if (abortControllerRef.current?.signal.aborted || turnCancelledRef.current) return;
 
       // Add error message to history
       addItem({

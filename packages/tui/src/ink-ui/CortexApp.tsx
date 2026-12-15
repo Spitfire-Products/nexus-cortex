@@ -54,7 +54,10 @@ import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@n
 import { isModelFacingTool, modelFacingToolLine } from '@nexus-cortex/core';
 import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
-import { decideMidTurn } from '@nexus-cortex/core';
+import { decideMidTurn, midTurnHint, decideIdleCtrlC } from '@nexus-cortex/core';
+import { mergeAppendOnly } from './appendOnly.js';
+import { takeEarlyInput } from './earlyInput.js';
+import { clipCells } from '../ui/cellWidth.js';
 import { ModelPickerDialog } from './components/ModelPickerDialog.js';
 import { SigninsDialog } from './components/SigninsDialog.js';
 import { SecretsDialog } from './components/SecretsDialog.js';
@@ -94,6 +97,11 @@ export interface CortexAppProps {
 
 /** True while the "/" command menu is open: Tab belongs to the menu (complete), never to the reasoning toggle. */
 const slashMenuOpen = { current: false };
+/** The input box tells the app whether it holds text (Ctrl+C at an idle prompt clears it first) and how to clear it. */
+const composerBridge: { hasText: boolean; clear: () => void } = { hasText: false, clear: () => {} };
+/** Ink paints at most every 50 ms (20 fps) and a throttled frame can still be queued: wait this long so a frame drawn after a state change has reached the terminal. */
+const FRAME_SETTLE_MS = 110;
+const settleFrame = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, FRAME_SETTLE_MS));
 
 /**
  * Compact header - CC-style 3-line display: name + model + cwd
@@ -578,7 +586,9 @@ const EnhancedInput: React.FC<{
   placeholder?: string;
   userMessages: readonly string[];
   prefillValue?: string | null;
-}> = React.memo(({ onSubmit, disabled, placeholder = 'Type your message...', userMessages, prefillValue }) => {
+  /** Text typed before the box existed (start-up): put into the box once, cursor at its end. */
+  initialText?: string;
+}> = React.memo(({ onSubmit, disabled, placeholder = 'Type your message...', userMessages, prefillValue, initialText }) => {
   const { width: terminalWidth } = useTerminalSize();
   const { stdin } = useStdin();
 
@@ -586,6 +596,7 @@ const EnhancedInput: React.FC<{
   const bufferRef = useRef<InputBuffer | null>(null);
   if (!bufferRef.current) {
     bufferRef.current = createInputBuffer();
+    if (initialText) bufferRef.current.setText(initialText);
   }
   const buffer = bufferRef.current;
 
@@ -629,6 +640,8 @@ const EnhancedInput: React.FC<{
   const isMultiLine = lineCount > 1;
   const [cursorRow, cursorCol] = buffer.cursor;
   const showSuggestions = suggestions.length > 0 && text.startsWith('/');
+  composerBridge.hasText = text.length > 0;
+  composerBridge.clear = () => { buffer.setText(''); setSuggestions([]); setSuggestionIndex(0); setHistoryIndex(-1); setOriginalValue(''); triggerUpdate(); };
   slashMenuOpen.current = showSuggestions; // the app-level Tab (extended reasoning) must not fire while Tab completes a command here
 
   // Update suggestions when text changes
@@ -998,7 +1011,8 @@ const EnhancedInput: React.FC<{
         );
       }
       // When showing placeholder: show cursor position with first char highlighted
-      const displayPlaceholder = placeholder || 'Type your message...';
+      // one row: a longer hint would wrap and change the height of the box under a narrow window
+      const displayPlaceholder = clipCells(placeholder || 'Type your message...', Math.max(8, terminalWidth - 6));
       return (
         <Text>
           {!disabled && <Text inverse>{displayPlaceholder.charAt(0) || ' '}</Text>}
@@ -1512,6 +1526,18 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   // Application state
   const [client, setClient] = useState<OrchestratorClient | null>(null);
   const [initialized, setInitialized] = useState(false);
+  // Text typed before the input box existed (start-up): collected here, handed to the box once.
+  const startupTextRef = useRef<string>(takeEarlyInput());
+  useEffect(() => { if (initialized) startupTextRef.current = ''; }, [initialized]);
+  // Leaving: the app first draws an EMPTY frame (the menu / input box must not stay on screen above the shell prompt), waits for that
+  // frame to reach the terminal, then exits.
+  const [exiting, setExiting] = useState(false);
+  const requestExit = useCallback(() => setExiting(true), []);
+  useEffect(() => {
+    if (!exiting) return;
+    const t = setTimeout(() => exit(), FRAME_SETTLE_MS);
+    return () => clearTimeout(t);
+  }, [exiting, exit]);
   const [initError, setInitError] = useState<string | null>(null);
   const [showHelp, setShowHelp] = useState(false);
   const [showConfigMenu, setShowConfigMenu] = useState(false);
@@ -1656,6 +1682,26 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     return id;
   }, []);
 
+  // The in-window scheduler (created once initialized) starts no job until the session choice is settled: a /resume or /continue pick
+  // completed, or the user sent a prompt (core start-up grace).
+  const schedulerRef = useRef<InSessionScheduler | null>(null);
+  /** Resume a stored session — the one path for /resume <id|prefix|number> and the /continue picker. */
+  const resumeStoredSession = useCallback(async (sessionId: string): Promise<boolean> => {
+    if (!client) { addItem({ type: MessageType.Error, errorContent: 'Client not initialized' }, Date.now()); return false; }
+    try {
+      addItem({ type: MessageType.Info, infoContent: `Resuming session ${sessionId.slice(0, 8)}...` }, Date.now());
+      await client.resumeSession(sessionId);
+      // Refresh history to display the loaded session's messages
+      refreshOrchestratorHistory();
+      addItem({ type: MessageType.Info, infoContent: `✓ Session resumed (${sessionId.slice(0, 8)}) - Continue your conversation below` }, Date.now());
+      schedulerRef.current?.settleSession('resumed');
+      return true;
+    } catch (error: any) {
+      addItem({ type: MessageType.Error, errorContent: `Failed to resume session ${sessionId.slice(0, 8)}: ${error.message}` }, Date.now());
+      return false;
+    }
+  }, [client, addItem, refreshOrchestratorHistory]);
+
   // Document preview expansion state (for collapsible document previews)
   const [expandedDocuments, setExpandedDocuments] = useState<Set<string>>(new Set());
   const [documentContents, setDocumentContents] = useState<Map<string, string | null>>(new Map());
@@ -1675,6 +1721,13 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     }));
     return [...orchestratorItems, ...uiMessages].sort((a, b) => a.timestamp - b.timestamp);
   }, [orchestratorHistory, uiMessages]);
+
+  // What <Static> prints: the same items in an append-only order (a late item with an older timestamp must not shift the ones printed).
+  const staticOrderRef = useRef<typeof history>([]);
+  const staticItems = useMemo(() => {
+    staticOrderRef.current = mergeAppendOnly(staticOrderRef.current, history);
+    return staticOrderRef.current;
+  }, [history]);
 
   // Extract user messages from history for input history navigation
   const userMessages = useMemo(() => {
@@ -1800,7 +1853,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       case 'exit':
       case 'quit':
       case 'q':
-        exit();
+        requestExit();
         return { handled: true };
 
       case 'yolo': {
@@ -2334,22 +2387,30 @@ export const CortexApp: React.FC<CortexAppProps> = ({
           let sessionId: string;
           const cachedSessions = (client as any)._cachedSessions as any[] | undefined;
 
-          // Check if selector is a number (index) or session ID
-          const num = parseInt(selector, 10);
+          // A number picks from the last /continue list; anything else is a full id or a unique prefix, resolved against the stored sessions
+          const num = /^\d+$/.test(selector) ? parseInt(selector, 10) : NaN;
           if (!isNaN(num) && cachedSessions && num >= 1 && num <= cachedSessions.length) {
             sessionId = cachedSessions[num - 1].sessionId;
           } else {
-            // Treat as session ID (or prefix)
-            sessionId = selector;
+            const { resolveContext, JSONLHistoryStore, resolveSessionSelector } = await import('@nexus-cortex/core');
+            const context = resolveContext({ cwd: projectPath || process.cwd() });
+            const stored = (await new JSONLHistoryStore({ baseDir: context.sessionsDir }).listSessions()).sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
+            const picked = resolveSessionSelector(selector, stored.map((x) => x.sessionId));
+            if (picked.kind !== 'ok') {
+              addItem({
+                type: MessageType.Error,
+                errorContent: picked.kind === 'ambiguous'
+                  ? `More than one session starts with "${selector}": ${picked.candidates.map((i) => i.slice(0, 12)).join(', ')}. Type more of the id.`
+                  : `No session matches "${selector}".${stored.length ? ` Most recent: ${stored.slice(0, 5).map((x) => x.sessionId.slice(0, 8)).join(', ')}.` : ''} /continue lists them.`,
+              }, Date.now());
+              return { handled: true };
+            }
+            sessionId = picked.id;
           }
 
-          addItem({ type: MessageType.Info, infoContent: `Resuming session ${sessionId.slice(0, 8)}...` }, Date.now());
-          await client.resumeSession(sessionId);
-          // Refresh history to display the loaded session's messages
-          refreshOrchestratorHistory();
-          addItem({ type: MessageType.Info, infoContent: `✓ Session resumed. Continue your conversation.` }, Date.now());
+          await resumeStoredSession(sessionId);
         } catch (error: any) {
-          addItem({ type: MessageType.Error, errorContent: `Error: ${error.message}` }, Date.now());
+          addItem({ type: MessageType.Error, errorContent: `Failed to resume session: ${error.message}` }, Date.now());
         }
         return { handled: true };
       }
@@ -2669,8 +2730,8 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       }
 
       case 'about': {
-        const { renderSplashScreen: renderFullSplash } = await import('../ui/SplashScreen.js');
-        addItem({ type: MessageType.Info, infoContent: renderFullSplash(undefined, 'neon', versionLabel()) }, Date.now());
+        const { aboutLines } = await import('../ui/aboutLines.js');
+        addItem({ type: MessageType.Info, infoContent: aboutLines({ version: versionLabel(), model: currentModel, sessionId: client?.getSessionId?.() ?? undefined, cwd: projectPath || process.cwd() }).join('\n') }, Date.now());
         return { handled: true };
       }
 
@@ -2724,7 +2785,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         }, Date.now());
         return { handled: true };
     }
-  }, [parseSlashCommand, clearHistory, addItem, exit, autoApprove, showThinking, currentModel, debug, client, projectPath]);
+  }, [parseSlashCommand, clearHistory, addItem, requestExit, resumeStoredSession, autoApprove, showThinking, currentModel, debug, client, projectPath]);
 
   // Cancel handler
   const handleCancelSubmit = useCallback((_shouldRestorePrompt?: boolean) => {
@@ -2767,6 +2828,13 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   // Keyboard shortcuts
   useInput((input, key) => {
     lastKeystrokeRef.current = Date.now();   // the in-session scheduler never starts a job while someone is typing
+    // Start-up: no input box yet. Keep what is typed (the box shows it when it appears); Ctrl+C still quits.
+    if (!initialized) {
+      if (key.ctrl && input === 'c') { requestExit(); return; }
+      if (key.backspace || key.delete) startupTextRef.current = Array.from(startupTextRef.current).slice(0, -1).join('');
+      else if (input && !key.ctrl && !key.meta && !key.escape) startupTextRef.current += input.replace(/[\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '');
+      return;
+    }
     // Tab - toggle extended reasoning (only for toggleable models); with the "/" menu open Tab completes the command instead
     if (key.tab && !key.shift) {
       if (slashMenuOpen.current) return;
@@ -2831,7 +2899,14 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         addItem({ type: MessageType.Info, infoContent: 'Interrupted' }, Date.now());
         return;
       }
-      exit();
+      // Idle prompt (core rule, same as fuzzycortex): text in the box -> the first press clears it and stays; an empty box, or a second
+      // press within a second, exits.
+      if (streamingState !== StreamingState.Streaming && decideIdleCtrlC(composerBridge.hasText, lastCtrlCRef.current, now) === 'clear') {
+        lastCtrlCRef.current = now;
+        composerBridge.clear();
+        return;
+      }
+      requestExit();
       return;
     }
 
@@ -2931,6 +3006,12 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       return;
     }
 
+    // A slash command prints its own lines (or opens a dialog): first let the frame that closes the "/" menu and clears the box reach the
+    // terminal, so the command's output is not drawn over a menu frame Ink is about to erase.
+    if (text.trim().startsWith('/')) await settleFrame();
+
+    if (!text.trim().startsWith('/')) schedulerRef.current?.settleSession('prompt');
+
     // Pass reasoning effort for models that support it
     await submitQuery(text, {
       reasoningEffort: supportsReasoningRef.current ? reasoningEffortRef.current : undefined,
@@ -2996,17 +3077,21 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       notify: (line) => addItem({ type: MessageType.Info, infoContent: ` ${line}` }, Date.now()),
       runTurn: (prompt) => submitQueryRef.current(prompt, { reasoningEffort: supportsReasoningRef.current ? reasoningEffortRef.current : undefined }),
     }, { ui: 'neoncortex' });
+    schedulerRef.current = sched;
     sched.start();
-    return () => sched.stop();
+    return () => { sched.stop(); schedulerRef.current = null; };
   }, [initialized, addItem]);
 
-  // Loading state - show simple spinner while initializing
+  // Leaving: an empty frame (the menu and input box are removed from the screen), then the exit effect above runs.
+  if (exiting) return null;
+
+  // Loading state - one line, replaced in place; the keys typed meanwhile are kept (startupTextRef)
   if (!initialized) {
     return (
-      <Box flexDirection="column" padding={1}>
-        <Text color={Colors.AccentCyan}>CORTEX</Text>
-        <LoadingSpinner text="Initializing..." />
-        {initError && <Text color={Colors.AccentRed}>Error: {initError}</Text>}
+      <Box flexDirection="column">
+        {initError
+          ? <Text color={Colors.AccentRed}>Error: {initError}</Text>
+          : <LoadingSpinner text="Initializing..." />}
       </Box>
     );
   }
@@ -3104,7 +3189,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
           1. Document expansion toggles (expandedDocuments changes)
           2. Document content finishes loading (documentContents changes)
           This causes a full re-render of history, but these events are infrequent. */}
-      <Static key={`history-exp-${expandedDocuments.size}-content-${documentContents.size}`} items={history}>
+      <Static key={`history-exp-${expandedDocuments.size}-content-${documentContents.size}`} items={staticItems}>
         {(item) => (
           <MessageDisplay
             key={item.id}
@@ -3235,20 +3320,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
             sessions={availableSessions}
             loading={sessionsLoading}
             onSelect={async (sessionId) => {
-              if (client) {
-                try {
-                  addItem({ type: MessageType.Info, infoContent: `Resuming session ${sessionId.slice(0, 8)}...` }, Date.now());
-                  await client.resumeSession(sessionId);
-                  // Refresh history to display the loaded session's messages
-                  refreshOrchestratorHistory();
-                  addItem({ type: MessageType.Info, infoContent: `✓ Session resumed. Continue your conversation.` }, Date.now());
-                } catch (error: any) {
-                  addItem({
-                    type: MessageType.Error,
-                    errorContent: `Error resuming session: ${error.message}`,
-                  }, Date.now());
-                }
-              }
+              await resumeStoredSession(sessionId);
               setShowSessionPicker(false);
             }}
             onCancel={() => setShowSessionPicker(false)}
@@ -3387,7 +3459,8 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       <EnhancedInput
         onSubmit={handleSubmit}
         disabled={!!pendingApproval || showThemePicker || showModelPicker || showSecrets || showSignins || showSessionPicker || showSystemMessageManager}
-        placeholder={streamingState === StreamingState.Streaming ? "Type next message (will queue)..." : undefined}
+        placeholder={streamingState === StreamingState.Streaming ? midTurnHint() : undefined}
+        initialText={startupTextRef.current}
         userMessages={userMessages}
         prefillValue={streamingState === StreamingState.Idle ? nextActionPrediction : null}
       />
