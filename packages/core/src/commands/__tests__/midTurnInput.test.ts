@@ -2,7 +2,7 @@
  * A slash command typed while a turn is running is never delivered to the model as chat.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { classifySubmittedLine, decideMidTurn, drainQueuedInput, MID_TURN_POLICY } from '../midTurnInput.js';
+import { classifySubmittedLine, decideMidTurn, drainQueuedInput, midTurnHint, MID_TURN_POLICY } from '../midTurnInput.js';
 import { slashCommandRegistry } from '../SlashCommandRegistry.js';
 
 describe('classifySubmittedLine', () => {
@@ -109,5 +109,20 @@ describe('drainQueuedInput', () => {
     const runCommand = vi.fn(async (l: string) => { await Promise.resolve(); order.push(`r:${l}`); });
     await drainQueuedInput(['a', '/b', 'c'], { sendChat, runCommand });
     expect(order).toEqual(['c:a', 'r:/b', 'c:c']);
+  });
+});
+
+describe('midTurnHint (the composer hint comes from the policy table)', () => {
+  it('names exactly the run-now commands', () => {
+    const h = midTurnHint();
+    for (const [name, policy] of Object.entries(MID_TURN_POLICY)) {
+      if (policy === 'run-now' && name) expect(h).toContain(`/${name}`);
+    }
+    expect(h).toContain('other /commands wait');
+    expect(h).not.toContain('runs when the turn ends');
+  });
+  it('follows a changed table, so it cannot drift', () => {
+    expect(midTurnHint({ foo: 'run-now', bar: 'queue' })).toContain('/foo run now');
+    expect(midTurnHint({ bar: 'queue' })).not.toContain('run now');
   });
 });

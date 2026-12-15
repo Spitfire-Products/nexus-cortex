@@ -4,13 +4,13 @@
  * During a turn the output flows as plain scrollback text and a three-row composer is kept just below it for the WHOLE turn:
  *   row 1  status (the working spinner, or a thin rule when idle between phases)
  *   row 2  the line being typed
- *   row 3  a one-line hint ("Type next message (will queue) · /command runs when the turn ends")
+ *   row 3  a one-line hint (core midTurnHint(): "Type next message (queues) · /help /about /thinking run now, other /commands wait")
  * Every write (ours and any console.log from the rest of the REPL) goes through one place that lifts the composer, writes, and puts it back,
  * so streamed text is never overwritten by the input line. No scroll regions are used.
  * When stdout is not a terminal the composer is not drawn and the old behaviour (spinner on the cursor line, keystrokes captured silently) applies.
  */
 
-import { decideMidTurn } from '@nexus-cortex/core';
+import { decideMidTurn, midTurnHint } from '@nexus-cortex/core';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -29,6 +29,11 @@ export interface PersistentInputOptions {
   onToggleAutoApprove?: () => void;
   onToggleDocuments?: () => void;
   onEscape?: () => void;
+  /**
+   * Ctrl+C while the composer is live (a turn is streaming). Return true when the REPL handled it (it aborted the turn through the same core
+   * abort path as ESC and the prompt comes back); false or absent keeps the old behaviour: restore the terminal and raise SIGINT (exit).
+   */
+  onInterrupt?: () => boolean;
   /** Where the one-line mid-turn notice goes (default: printLine, dimmed). */
   notify?: (line: string) => void;
   /**
@@ -47,7 +52,7 @@ import { cellWidth, stringCells } from './cellWidth.js';
 export { cellWidth, stringCells };
 
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
-export const COMPOSER_HINT = 'Type next message (will queue) \u00b7 /command runs when the turn ends';
+export const COMPOSER_HINT = midTurnHint(); // from the core mid-turn policy table: names exactly the commands that run at once
 
 export class PersistentInput {
   private options: PersistentInputOptions;
@@ -299,6 +304,7 @@ export class PersistentInput {
 
     // Ctrl+C - clean exit (let the signal handler in interactive.ts handle cleanup)
     if (str === '\x03') {
+      if (this.options.onInterrupt?.()) return;
       this.stopCapture();
       // Emit SIGINT to trigger proper cleanup handlers
       process.kill(process.pid, 'SIGINT');

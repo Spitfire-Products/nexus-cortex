@@ -26,6 +26,13 @@ for the ticker, once after the machine boots. Without `--every` the job runs onl
   at `~/Library/LaunchAgents/com.nexus-cortex.schedule.plist` on macOS, a crontab line on Linux. It stands down while a window owns the
   schedule. Its log is `~/.cortex/schedule.log`.
 
+## A scheduled turn must not end on a promise
+Nobody continues a turn that has ended, so a scheduled turn that closes with "I will start X" does nothing until the next tick. The
+announce-then-stop guard (`CORTEX_ANNOUNCE_STOP_GUARD`, see [configuration.md](configuration.md)) bounces that closing once per turn with a short
+correction, unless the message names what it is waiting for (your answer, another agent, a time, a running job). The ticker turns it on for the
+runs it starts (set `CORTEX_ANNOUNCE_STOP_GUARD=off` to opt out); a window runs the job in its own session, so its profile decides (the `user-*`
+profiles have it on).
+
 ## Running only when there is work: `--when`
 `--when "<shell command>"` makes a job fire only when that command exits 0 **and** prints something. A command that fails, is missing or prints
 nothing means no turn and no spend. Use it for "new issues", "new files in an inbox folder", "a queue is non-empty", and so on.

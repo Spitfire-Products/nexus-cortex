@@ -21,6 +21,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync, cpSync, rmSync } fr
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { getGlobalConfigDir, getGlobalEnvPath } from '@nexus-cortex/core';
+import { getCurrentVersion } from './version.js';
 
 const PKG_NAME = 'nexus-cortex'; // the meta package users install
 const REGISTRY = `https://registry.npmjs.org/${PKG_NAME}/latest`;
@@ -29,14 +30,7 @@ const CACHE_PATH = join(getGlobalConfigDir(), '.update-check');
 
 export type UpdatePolicy = 'off' | 'warn' | 'error' | 'force';
 
-export function getCurrentVersion(): string | null {
-  try {
-    const pkgPath = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
-    return JSON.parse(readFileSync(pkgPath, 'utf8')).version || null;
-  } catch {
-    return null;
-  }
-}
+export { getCurrentVersion };
 
 export function semverGt(a: string, b: string): boolean {
   const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);

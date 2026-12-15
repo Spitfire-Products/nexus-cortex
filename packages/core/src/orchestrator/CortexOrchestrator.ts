@@ -147,6 +147,7 @@ import { decideLoopBlock, isLoopBlockTrigger, shouldArmLoopBlock, hasAlternative
 import { resolveLoopExitConfig, parseLoopExitVerdict } from '../training/loopExitPlanner.js';
 import { shouldNudgeInaction, formatInactionNudge } from './inactionGuard.js';
 import { applyImageTtlForRequest } from './imageTtl.js';
+import { decideAnnounceStop, resolveAnnounceStopGuard } from './announceStopGuard.js';
 import { detectSurrenderText, resolveSurrenderNudgeMode, SURRENDER_REMINDER, detectOpenItemsText, buildBudgetContinueReminder } from './turnEndGuards.js';
 import { ModelRouterMatrix } from '../training/ModelRouterMatrix.js';
 import { classifyTask } from '../training/TaskClassifier.js';
@@ -3102,6 +3103,7 @@ export class CortexOrchestrator {
     this.visionHandoffsThisTurn = 0;
     let endTurnNudges = 0;
     let surrenderNudgeUsed = false; // item 13b: one execute-your-plan nudge per turn
+    const announceStopState = { fired: false }; // CORTEX_ANNOUNCE_STOP_GUARD: one announce-then-stop correction per turn
     let budgetContinueNudges = 0; // R151/R157: continue-with-budget nudges this turn (bounded by CORTEX_BUDGET_CONTINUE_MAX_NUDGES)
     const BUDGET_CONTINUE_MAX_NUDGES = resolveBudgetContinueMaxNudges();
     this.reasoningBackoffRemaining = 0; this.reasoningBackoffLastLevel = undefined; // R153: backoff is per turn
@@ -3598,6 +3600,12 @@ export class CortexOrchestrator {
             !userHaltOwnsFinish && !surrenderUnsatisfied && budgetContinueMin > 0 && TURN_DEADLINE_MS > 0 && resolveBudgetVisibility() &&
             ev.usedTools && !judgeOwnsFinish && budgetContinueNudges < BUDGET_CONTINUE_MAX_NUDGES && budgetRemainingFrac >= budgetContinueMin &&
             detectOpenItemsText(surrenderDraftText);
+          // CORTEX_ANNOUNCE_STOP_GUARD: a final message that promises the agent's own future work (no blocker named) is bounced once. Defers to
+          // the narrower guards above and to an EndTurn nudge still owed; null (and no event) when the lever is off.
+          const announceStopReminder: string | null =
+            !userHaltOwnsFinish && !surrenderUnsatisfied && !budgetContinueUnsatisfied && !(endTurnGateUnsatisfied && endTurnNudges < END_TURN_MAX_NUDGES)
+              ? this.announceStopCheck(currentAssistantCanonicalMessage.content, ev, announceStopState, false)
+              : null;
           if (endTurnGateUnsatisfied && endTurnNudges >= END_TURN_MAX_NUDGES) {
             const fallbackReason = !ev.endTurnCalled ? 'missing-EndTurn' : 'coordinate-violation';
             console.warn(
@@ -3615,7 +3623,7 @@ export class CortexOrchestrator {
             }
           }
 
-          if (surrenderUnsatisfied || budgetContinueUnsatisfied || (endTurnGateUnsatisfied && endTurnNudges < END_TURN_MAX_NUDGES)) {
+          if (surrenderUnsatisfied || budgetContinueUnsatisfied || announceStopReminder !== null || (endTurnGateUnsatisfied && endTurnNudges < END_TURN_MAX_NUDGES)) {
             if (surrenderUnsatisfied) {
               surrenderNudgeUsed = true;
               const store = this.getDecisionStore();
@@ -3638,11 +3646,11 @@ export class CortexOrchestrator {
                 }).catch(() => {});
               }
               console.warn(`[Orchestrator] Budget guard (R151): open-items finish with ${Math.round(budgetRemainingFrac * 100)}% of the wall budget left — continue-with-budget nudge ${budgetContinueNudges}/${BUDGET_CONTINUE_MAX_NUDGES}.`);
-            } else {
+            } else if (announceStopReminder === null) {
               endTurnNudges++;
             }
             const gateReason = !ev.endTurnCalled ? 'missing-EndTurn' : 'coordinate-violation';
-            console.warn(
+            if (announceStopReminder === null) console.warn(
               `[Orchestrator] EndTurn gate: ${gateReason} ` +
               `(nudge ${endTurnNudges}/${END_TURN_MAX_NUDGES}, iteration=${toolCallIteration}` +
               `${stage3Violations.length ? `, ungrounded lines: ${stage3Violations.map((v) => v.line).join(',')}` : ''}).`,
@@ -3670,6 +3678,8 @@ export class CortexOrchestrator {
               ? SURRENDER_REMINDER
               : budgetContinueUnsatisfied
               ? buildBudgetContinueReminder(TURN_DEADLINE_MS - (Date.now() - loopStartMs), TURN_DEADLINE_MS, budgetContinueNudges)
+              : announceStopReminder !== null
+              ? announceStopReminder
               : !ev.endTurnCalled
               ? buildMissingEndTurnReminder(ev)
               : ('<system-reminder>EndTurn REJECTED. Your drafted answer asserts line number(s) ' +
@@ -5666,6 +5676,7 @@ export class CortexOrchestrator {
     this.visionHandoffsThisTurn = 0;
     let streamEndTurnNudges = 0;
     let pendingGateRequest = false; // Stage-1: a reminder was appended; run one continuation with NO tool batch
+    const announceStopState = { fired: false }; // CORTEX_ANNOUNCE_STOP_GUARD: one announce-then-stop correction per turn (streaming)
     const streamEndTurnGateEnabled = process.env.CORTEX_ENDTURN_GATE === 'true';
     // #2 (2026-09-04): per-turn wall-clock budget (opt-in — 0 disables; streaming parity with non-stream).
     const TURN_DEADLINE_MS = Number.isFinite(options.turnDeadlineMs) && (options.turnDeadlineMs as number) > 0 ? (options.turnDeadlineMs as number) : loopDefaults.turnDeadlineMs;
@@ -5680,6 +5691,16 @@ export class CortexOrchestrator {
     const EMPTY_TURN_CONTINUE = loopDefaults.emptyTurnContinue;
     const EMPTY_CONTINUE_MAX = 3;
     let emptyContinueCount = 0;
+    // CORTEX_ANNOUNCE_STOP_GUARD (streaming, plain first reply): the reply carries no tool call and promises the agent's own future work. The reply
+    // is already on the wire to the client; the correction rides the EndTurn gate's re-request (pendingGateRequest) so the turn continues.
+    if (!hasToolUse) {
+      const announceReminder = this.announceStopCheck(currentAssistantCanonicalMessage.content, ev, announceStopState, true);
+      if (announceReminder !== null) {
+        await this.pushTailReminder(announceReminder, effectiveModel);
+        pendingGateRequest = true;
+        hasToolUse = true;
+      }
+    }
     while (hasToolUse && toolCallIteration < MAX_TOOL_ITERATIONS) {
       const gateReRequest = pendingGateRequest; pendingGateRequest = false;
       // 4.90.3 (def-7f510b5635): a batch that ALREADY EXECUTED must never run again. When an exception
@@ -6019,6 +6040,18 @@ export class CortexOrchestrator {
             } catch (retryErr) {
               console.warn(`[Orchestrator Streaming] Inaction-nudge retry failed:`, retryErr);
             }
+          }
+        }
+
+        // CORTEX_ANNOUNCE_STOP_GUARD (streaming): the message that ends here is a retry's reply (empty-response / inaction nudge), which the
+        // checks before the loop and after a continuation never saw. Same once-per-turn correction, same pendingGateRequest re-request.
+        {
+          const announceReminder = this.announceStopCheck(currentAssistantCanonicalMessage.content, ev, announceStopState, true);
+          if (announceReminder !== null) {
+            await this.pushTailReminder(announceReminder, effectiveModel);
+            pendingGateRequest = true;
+            hasToolUse = true;
+            continue;
           }
         }
 
@@ -6747,6 +6780,16 @@ export class CortexOrchestrator {
           } else {
             console.warn('[Orchestrator Streaming] EndTurn gate FALLBACK-ACCEPT: missing-EndTurn after 2 nudges — turn ships un-attested.');
             this.gateDeps().recordEvent('endturn_gate_fallback', { reason: 'missing-EndTurn', nudges: streamEndTurnNudges, iteration: toolCallIteration, streaming: true });
+          }
+        }
+        // CORTEX_ANNOUNCE_STOP_GUARD (streaming, after tools / after EndTurn): the finishing message promises the agent's own future work.
+        // Runs after the EndTurn-missing nudge (which owns the finish while it is still owed) and rides the same pendingGateRequest re-request.
+        if (!hasToolUse) {
+          const announceReminder = this.announceStopCheck(continuationAssistantCanonicalMessage.content, ev, announceStopState, true);
+          if (announceReminder !== null) {
+            await this.pushTailReminder(announceReminder, effectiveModel);
+            pendingGateRequest = true;
+            hasToolUse = true;
           }
         }
 
@@ -10740,6 +10783,46 @@ export class CortexOrchestrator {
       },
       effortTail: { remaining: () => this.effortPulseRemaining, arm: (turns: number) => { this.effortPulseRemaining = turns; } },
     };
+  }
+
+  /**
+   * CORTEX_ANNOUNCE_STOP_GUARD (announceStopGuard.ts): the turn is about to end on a final message with no tool call. When that message
+   * closes by promising the agent's OWN future work and names no blocker, return the one correction to append (the same append-only
+   * user-message mechanism as the surrender / EndTurn nudges: no earlier message is edited, so provider prompt caching is untouched) and
+   * mark `state.fired` (once per turn; a second announcement is let through and only logged). null = let the turn end. Dark when the lever
+   * is off, in a sub-agent (its final message is a report to its parent) and in a user-halted turn.
+   */
+  private announceStopCheck(content: unknown, ev: { usedTools: boolean; userHalted?: boolean }, state: { fired: boolean }, streaming: boolean): string | null {
+    if (!resolveAnnounceStopGuard() || ev.userHalted) return null;
+    const text = Array.isArray(content)
+      ? (content as any[]).filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('\n')
+      : String(content ?? '');
+    const d = decideAnnounceStop({ text, toolsRan: ev.usedTools, subAgent: agentDepth() > 0, alreadyFiredThisTurn: state.fired });
+    if (d.action === 'none' && !d.phrase) return null; // nothing announced: no record (the common case)
+    const fired = d.action === 'fire';
+    const detail = {
+      fired, letThrough: d.action === 'let-through', phrase: d.phrase, blockerStated: d.blockerStated,
+      turnId: `${this.currentSessionId ?? 'unknown'}:${this.turnNumber}`, turnNumber: this.turnNumber, toolsRan: ev.usedTools, streaming,
+    };
+    this.gateDeps().recordEvent('announce_stop_guard', detail);
+    console.warn(`[Orchestrator] announce_stop_guard fired=${fired} letThrough=${detail.letThrough} blockerStated=${d.blockerStated} turn=${detail.turnId} phrase=«${d.phrase.slice(0, 80)}»`);
+    if (!fired) return null;
+    state.fired = true;
+    return d.reminder;
+  }
+
+  /** Append a <system-reminder> user message at the tail of the history (append-only: nothing earlier is edited) and persist it. */
+  private async pushTailReminder(text: string, effectiveModel: ModelConfig): Promise<void> {
+    const msg: Message = {
+      uuid: uuidv4(),
+      timestamp: new Date().toISOString(),
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text }] },
+      timeline: { sessionId: this.currentSessionId, conversationId: this.currentConversationId, turnNumber: this.turnNumber + 1 },
+      model: { id: effectiveModel.id, provider: effectiveModel.provider, apiPattern: effectiveModel.api.pattern },
+    } as any;
+    this.messageHistory.push(msg);
+    await this.historyStore.appendMessage(this.currentSessionId, msg);
   }
 
   /** Test-only fault injection: CORTEX_TEST_POST_EXEC_THROW=once throws exactly once right after a tool

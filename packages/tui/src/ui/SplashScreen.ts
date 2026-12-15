@@ -187,6 +187,7 @@ export function renderCompactHeader(opts: {
     chalk.hex(theme.primary).bold(' CORTEX') +
     chalk.hex(theme.dimmed)(' · ') +
     chalk.hex(theme.secondary)(model) +
+    (opts.version ? chalk.hex(theme.dimmed)(` · ${opts.version}`) : '') +
     chalk.hex(theme.dimmed)(' · ') +
     chalk.hex(theme.info)(displayCwd)
   );
@@ -201,7 +202,7 @@ export function renderCompactHeader(opts: {
  * Render the full splash screen (chip art + block title)
  * Used by /about command
  */
-export function renderSplashScreen(terminalWidth?: number, variant: SplashVariant = 'fuzzy'): string {
+export function renderSplashScreen(terminalWidth?: number, variant: SplashVariant = 'fuzzy', version?: string): string {
   const theme = getCurrentThemeDefinition();
   const width = terminalWidth || process.stdout.columns || 80;
   const art = SPLASH_ART[variant];
@@ -255,6 +256,11 @@ export function renderSplashScreen(terminalWidth?: number, variant: SplashVarian
   const helpHint = 'Type /help for commands';
   const helpPadding = Math.max(0, Math.floor((artWidth - helpHint.length) / 2));
   lines.push(' '.repeat(artPadding + helpPadding) + chalk.hex(theme.dimmed)(helpHint));
+
+  if (version) {
+    lines.push('');
+    lines.push(' '.repeat(artPadding + Math.max(0, Math.floor((artWidth - version.length) / 2))) + chalk.hex(theme.dimmed)(version));
+  }
 
   lines.push('');
 

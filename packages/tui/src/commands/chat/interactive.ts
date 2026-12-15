@@ -15,6 +15,7 @@ import { slashCommandRegistry } from '@nexus-cortex/cli/dist/commands/slash/Slas
 import { createSystemMessageCommand } from '../system-message/index.js';
 import { createAgentCommand, listAgents, showAgentInfo } from '../agent/index.js';
 import { renderSplashScreen, renderCompactHeader, type StatusLineState } from '../../ui/SplashScreen.js';
+import { versionLabel } from '@nexus-cortex/cli/dist/lifecycle/version.js';
 import { rawQuestion, activeRawQuestion } from '../../ui/RawInput.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
 import { drainAfterTurn } from '../../ui/turnQueue.js';
@@ -210,6 +211,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     // used the persisted last-used model, e.g. deepseek-flash above the input, grok-4-1-fast-non-reasoning below it).
     model: effectiveModelId,
     cwd: process.cwd(),
+    version: versionLabel(),
   }));
 
   // L-05 first-run onboarding: one-time orientation block (core-owned content,
@@ -290,6 +292,19 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     // idle even if the stream already errored out (P0-1: leaked spinner timer).
     // Safe: persistentInput is created before any prompt/stream can fire this.
     persistentInput.clearThinking();
+  };
+
+  // Ctrl+C mid-turn: the first press aborts only the running turn (the ESC path: AbortController -> core abort) and prints one "Interrupted"
+  // line; a second press within ~1 s exits as before. At an idle prompt readline/SIGINT still exits.
+  let lastCtrlCMs = 0;
+  let interruptedByCtrlC = false;
+  const onInterrupt = (): boolean => {
+    const now = Date.now();
+    if (now - lastCtrlCMs < 1000) return false;
+    lastCtrlCMs = now;
+    interruptedByCtrlC = true;
+    onEscape();
+    return true;
   };
 
   const onToggleDocuments = () => {
@@ -511,6 +526,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     onToggleAutoApprove,
     onToggleDocuments,
     onEscape,
+    onInterrupt,
     // A display-only slash command typed mid-turn (core policy `run-now`) runs at once through the idle command handler; its re-prompt is a no-op.
     onRunNow: (line) => handleSlashCommand(parseSlashCommand(line), theme, rl, () => {}),
     // readline shares stdin and would echo every key into the streamed text; the composer shows the typed line instead.
@@ -727,7 +743,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         return;
 
       case 'about':
-        console.log(renderSplashScreen());
+        console.log(renderSplashScreen(undefined, 'fuzzy', versionLabel()));
         prompt();
         return;
 
@@ -1967,8 +1983,10 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         for await (const chunk of stream) {
           // Check if user pressed ESC to abort FIRST (before processing chunk)
           if (escPressed) {
-            persistentInput.printLine(); // New line after abort message
-            persistentInput.printLine(theme.colors.warning('⏸  Operation halted by user (ESC pressed)'));
+            if (!interruptedByCtrlC) {
+              persistentInput.printLine(); // New line after abort message
+              persistentInput.printLine(theme.colors.warning('⏸  Operation halted by user (ESC pressed)'));
+            }
             streamingAborted = true;
             break; // Exit streaming loop immediately
           }
@@ -2316,12 +2334,17 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         // Clear the busy spinner BEFORE printing, so the feedback lines don't
         // re-render a duplicate spinner row (P0-1)
         persistentInput.clearThinking();
-        persistentInput.printLine();
-        persistentInput.printLine(theme.colors.warning('Operation was halted. Please provide feedback:'));
-        persistentInput.printLine(theme.dimmed(' • Why did you halt the operation?'));
-        persistentInput.printLine(theme.dimmed(' • What would you like me to do instead?'));
-        persistentInput.printLine(theme.dimmed(' • Is the investigation going off track?'));
-        persistentInput.printLine();
+        if (interruptedByCtrlC) {
+          persistentInput.printLine(theme.colors.warning('Interrupted'));
+        } else {
+          persistentInput.printLine();
+          persistentInput.printLine(theme.colors.warning('Operation was halted. Please provide feedback:'));
+          persistentInput.printLine(theme.dimmed(' • Why did you halt the operation?'));
+          persistentInput.printLine(theme.dimmed(' • What would you like me to do instead?'));
+          persistentInput.printLine(theme.dimmed(' • Is the investigation going off track?'));
+          persistentInput.printLine();
+        }
+        interruptedByCtrlC = false;
         escPressed = false;
         isAborting = false;
       }

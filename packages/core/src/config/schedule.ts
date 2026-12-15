@@ -93,6 +93,8 @@ export function jobInvocation(j: ScheduleJob, cortexJs: string): { args: string[
   // warn, never block: an update-required refusal at every release darkened the m2's mail loop until someone ran cortex update (11-14)
   const env: Record<string, string> = { CORTEX_UPDATE_POLICY: process.env.CORTEX_UPDATE_POLICY || 'warn' };
   if (j.yolo) env.YOLO = 'true';
+  // a scheduled turn is the case the announce-then-stop guard exists for: nobody is there to continue a turn that ends on a promise
+  env.CORTEX_ANNOUNCE_STOP_GUARD = process.env.CORTEX_ANNOUNCE_STOP_GUARD || 'on';
   // a fresh scheduled session starts with SessionStart source=schedule (lifecycle hooks; cli/bin/cortex.js passes it to POST /sessions/new)
   if (!j.session) env.CORTEX_SESSION_SOURCE = 'schedule';
   return { args, env };

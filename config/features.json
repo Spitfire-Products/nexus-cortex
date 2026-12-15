@@ -36,6 +36,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_ANNOUNCE_STOP_GUARD": {
+      "defaultValue": "off",
+      "rules": [],
+      "meta": {
+        "what": "on = a final message that ends by promising the agent's OWN future work (\"I will start X\") with no stated blocker is bounced once: one correction, the turn continues (decisions event announce_stop_guard). off (default; ON in the user-* profiles) = byte-identical requests. Never in a sub-agent",
+        "group": "Guards (the protection stack — see CONFIG_AUDIT_2026-08-31)",
+        "kind": "value"
+      }
+    },
     "CORTEX_ANTHROPIC_AUTO_CACHE": {
       "defaultValue": "off",
       "rules": [],

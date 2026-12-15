@@ -145,6 +145,7 @@ Set the keys for the providers you use; leave the rest blank. A model is only av
 | Variable | Default | What it does / how to use it |
 |----------|---------|------------------------------|
 | `CORTEX_ENDTURN_GATE` | `false` | `true` = mandatory `EndTurn` self-audit + graded training records. Off = the tool is hidden. |
+| `CORTEX_ANNOUNCE_STOP_GUARD` | `off` (`on` in the `user-*` profiles and in scheduled runs) | `on` = a final message that ends by promising the agent's own future work ("I will start X") with no stated blocker (waiting for your answer, another agent, a scheduled time, a running job) is bounced once per turn: one short correction is appended and the turn continues. Never in a sub-agent. Logged as the `announce_stop_guard` decision event. |
 
 #### Decision store (prior recall)
 

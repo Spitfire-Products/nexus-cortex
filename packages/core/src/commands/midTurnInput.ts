@@ -71,6 +71,16 @@ export function classifySubmittedLine(line: string, registry: SlashCommandRegist
   return { kind: 'command', name, canonical, args, known, raw };
 }
 
+/**
+ * The one-line hint a TUI shows under the mid-turn composer. Built from MID_TURN_POLICY, so it names exactly the commands that run at
+ * once and cannot drift from what the policy does.
+ */
+export function midTurnHint(policy: Readonly<Record<string, MidTurnPolicy>> = MID_TURN_POLICY): string {
+  const now = Object.entries(policy).filter(([name, p]) => p === 'run-now' && name).map(([name]) => `/${name}`);
+  const nowText = now.length ? `${now.join(' ')} run now, other /commands wait` : '/commands wait';
+  return `Type next message (queues) \u00b7 ${nowText}`;
+}
+
 export interface MidTurnOptions {
   /** True when the TUI can run a display command while a turn streams. When false, `run-now` degrades to `queue`. */
   supportsRunNow?: boolean;

@@ -221,6 +221,7 @@ export const USER_SURFACE_LEVERS: ReadonlyArray<ProfileLever> = [
   { key: 'CORTEX_SECOND_ATTEMPT', value: '0', why: 'no second attempt (3x cost; selection loses passes)' },
   { key: 'CORTEX_SUBAGENT_ENDTURN', value: 'mechanical', why: 'no judge review inside sub-agents' },
   { key: 'CORTEX_ENDTURN_CITE_ERRORS', value: 'true', why: 'an error result the agent read may ground an EndTurn citation (D7 T5 re-ran a refused action to re-quote it)' },
+  { key: 'CORTEX_ANNOUNCE_STOP_GUARD', value: 'on', why: 'a turn that ends on "I will do X" is not continued by anyone: bounce the first one per turn (no blocker named)' },
 ];
 const JUDGE_ON: ReadonlyArray<ProfileLever> = [
   { key: 'CORTEX_ENDTURN_RESOLVER', value: 'true', why: 'second-model finish review (resolver-k5 +17pp)' },

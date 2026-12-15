@@ -10,12 +10,15 @@
 export interface TuiRenderOptions {
   incrementalRendering: boolean;
   maxFps: number;
+  /** false: Ink does not exit on Ctrl+C by itself; the app decides (mid-turn the first press interrupts the turn, idle / a second press exits). */
+  exitOnCtrlC: boolean;
 }
 
 export function tuiRenderOptions(env: NodeJS.ProcessEnv = process.env): TuiRenderOptions {
   const inc = (env.CORTEX_TUI_INCREMENTAL_RENDER ?? '').trim().toLowerCase();
   const fpsRaw = Number((env.CORTEX_TUI_MAX_FPS ?? '').trim());
   return {
+    exitOnCtrlC: false,
     incrementalRendering: !(inc === 'false' || inc === '0' || inc === 'off'),
     maxFps: Number.isFinite(fpsRaw) && (env.CORTEX_TUI_MAX_FPS ?? '').trim() !== '' ? Math.max(0, Math.floor(fpsRaw)) : 20,
   };

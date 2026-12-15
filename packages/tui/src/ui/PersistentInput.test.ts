@@ -7,7 +7,7 @@ import { PersistentInput, cellWidth, stringCells } from './PersistentInput.js';
 
 const ESC = '\u001b';
 
-function setup(onRunNow?: (l: string) => void) {
+function setup(onRunNow?: (l: string) => void, onInterrupt?: () => boolean) {
   const written: string[] = [];
   const realWrite = process.stdout.write;
   const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
@@ -21,7 +21,7 @@ function setup(onRunNow?: (l: string) => void) {
     if (tty) Object.defineProperty(process.stdout, 'isTTY', tty); else delete (process.stdout as any).isTTY;
     if (cols) Object.defineProperty(process.stdout, 'columns', cols); else delete (process.stdout as any).columns;
   };
-  const pi = new PersistentInput({ getStatusState: () => ({}), theme: { dimmed: (t: string) => t }, onRunNow });
+  const pi = new PersistentInput({ getStatusState: () => ({}), theme: { dimmed: (t: string) => t }, onRunNow, onInterrupt });
   const feed = (s: string) => (pi as any).handleInput(Buffer.from(s));
   return { pi, written, feed, restore, original };
 }
@@ -40,7 +40,7 @@ describe('PersistentInput composer', () => {
   it('draws status rule, input row and hint when the turn starts', () => {
     const s = setup(); restoreFn = s.restore; start(s);
     const out = s.written.join('');
-    expect(out).toContain('Type next message (will queue)');
+    expect(out).toContain('Type next message (queues)');
     expect(out).toContain(' \u001b[1m>\u001b[0m ');
     s.pi.stopCapture();
   });
@@ -150,7 +150,7 @@ describe('PersistentInput pause / resume (approval dialog)', () => {
     expect(calls).toEqual([true]); // echo stays muted while the dialog owns the keys
     s.written.length = 0;
     pi.resume();
-    expect(s.written.join('')).toContain('Type next message (will queue)');
+    expect(s.written.join('')).toContain('Type next message (queues)');
     // streaming output is wrapped again after resume
     s.written.length = 0;
     pi.writeOutput('after\n');
@@ -226,5 +226,28 @@ describe('truncateCells', () => {
     expect(truncateCells('日本語テスト', 5)).toBe('日本\u001b[0m');
     expect(truncateCells('\u001b[31mred text\u001b[0m', 3)).toBe('\u001b[31mred\u001b[0m');
     expect(truncateCells('abc', 0)).toBe('');
+  });
+});
+
+describe('Ctrl+C while a turn streams', () => {
+  it('an onInterrupt that handles it keeps the composer: no stopCapture, no SIGINT, typed text kept', () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation((() => true) as any);
+    let calls = 0;
+    const s = setup(undefined, () => { calls++; return true; }); restoreFn = s.restore; start(s);
+    s.feed('half typed');
+    s.feed('\x03');
+    expect(calls).toBe(1);
+    expect(kill).not.toHaveBeenCalled();
+    expect((s.pi as any).isStreaming).toBe(true);
+    expect((s.pi as any).currentInput).toBe('half typed');
+    s.pi.stopCapture();
+  });
+
+  it('without a handler (or when it declines: the second press) the terminal is restored and SIGINT raised, as before', () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation((() => true) as any);
+    const s = setup(undefined, () => false); restoreFn = s.restore; start(s);
+    s.feed('\x03');
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGINT');
+    expect((s.pi as any).isStreaming).toBe(false);
   });
 });

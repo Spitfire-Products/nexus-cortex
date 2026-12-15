@@ -100,6 +100,8 @@ export type SteeringEventKind =
   | 'integrity_flag'
   // Item 13b: execute-your-plan nudge on honest-premature-surrender finishes.
   | 'surrender_nudge'
+  // CORTEX_ANNOUNCE_STOP_GUARD: a final message that promised the agent's own future work (detail {fired, letThrough, phrase, blockerStated, turnId, ...}).
+  | 'announce_stop_guard'
   // AskForAdvice (MENTORSHIP_ASK_FOR_ADVICE_SPEC §10): a mentor consult episode — the
   // reward-labeled thrash→ask→hint→follow trajectory that trains the apprentice's
   // self-refer + hint-follow behavior. detail carries {rung, trigger, hint (truncated),

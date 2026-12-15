@@ -28,6 +28,7 @@ export { SlashCommandRegistry, slashCommandRegistry } from './SlashCommandRegist
 export {
   classifySubmittedLine,
   decideMidTurn,
+  midTurnHint,
   drainQueuedInput,
   MID_TURN_POLICY,
   type MidTurnPolicy,

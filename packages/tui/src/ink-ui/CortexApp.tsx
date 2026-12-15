@@ -31,6 +31,7 @@ import {
 } from 'ink';
 import { createInputBuffer, type InputBuffer } from './SimpleInputBuffer.js';
 import { OrchestratorClient, type ReasoningEffort } from '@nexus-cortex/cli/dist/orchestrator/OrchestratorClient.js';
+import { versionLabel } from '@nexus-cortex/cli/dist/lifecycle/version.js';
 import { useCortexStream } from './hooks/useCortexStream.js';
 import { useTerminalSize } from './hooks/useTerminalSize.js';
 // useHistory hook removed - using orchestrator history directly
@@ -91,10 +92,13 @@ export interface CortexAppProps {
   initialPrompt?: string;
 }
 
+/** True while the "/" command menu is open: Tab belongs to the menu (complete), never to the reasoning toggle. */
+const slashMenuOpen = { current: false };
+
 /**
  * Compact header - CC-style 3-line display: name + model + cwd
  */
-const CompactHeader: React.FC<{ model: string; cwd: string }> = ({ model, cwd }) => {
+const CompactHeader: React.FC<{ model: string; cwd: string; version?: string }> = ({ model, cwd, version }) => {
   const home = process.env.HOME || '';
   const displayCwd = home && cwd.startsWith(home) ? '~' + cwd.slice(home.length) : cwd;
 
@@ -104,6 +108,7 @@ const CompactHeader: React.FC<{ model: string; cwd: string }> = ({ model, cwd })
         <Text color={Colors.primary} bold>CORTEX</Text>
         <Text dimColor> · </Text>
         <Text color={Colors.AccentGreen}>{model}</Text>
+        {version ? <Text dimColor> · {version}</Text> : null}
         <Text dimColor> · </Text>
         <Text color={Colors.AccentBlue}>{displayCwd}</Text>
       </Box>
@@ -624,6 +629,7 @@ const EnhancedInput: React.FC<{
   const isMultiLine = lineCount > 1;
   const [cursorRow, cursorCol] = buffer.cursor;
   const showSuggestions = suggestions.length > 0 && text.startsWith('/');
+  slashMenuOpen.current = showSuggestions; // the app-level Tab (extended reasoning) must not fire while Tab completes a command here
 
   // Update suggestions when text changes
   useEffect(() => {
@@ -2664,7 +2670,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
       case 'about': {
         const { renderSplashScreen: renderFullSplash } = await import('../ui/SplashScreen.js');
-        addItem({ type: MessageType.Info, infoContent: renderFullSplash(undefined, 'neon') }, Date.now());
+        addItem({ type: MessageType.Info, infoContent: renderFullSplash(undefined, 'neon', versionLabel()) }, Date.now());
         return { handled: true };
       }
 
@@ -2756,12 +2762,14 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     refreshOrchestratorHistory, // Refresh history after streaming completes
   );
 
+  const lastCtrlCRef = useRef(0); // Ctrl+C mid-turn: first press interrupts, a second within 1 s exits
   const lastKeystrokeRef = useRef(Date.now());
   // Keyboard shortcuts
   useInput((input, key) => {
     lastKeystrokeRef.current = Date.now();   // the in-session scheduler never starts a job while someone is typing
-    // Tab - toggle extended reasoning (only for toggleable models)
+    // Tab - toggle extended reasoning (only for toggleable models); with the "/" menu open Tab completes the command instead
     if (key.tab && !key.shift) {
+      if (slashMenuOpen.current) return;
       if (reasoningToggleable) {
         // Toggle extended reasoning baseline <-> high. Honest labeling: on
         // Anthropic interleaved models 'none' maps to the same 10K thinking
@@ -2813,8 +2821,16 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       }
     }
 
-    // Ctrl+C - exit
+    // Ctrl+C - mid-turn: the first press cancels only the running turn (same path as ESC) and prints one "Interrupted" line; a second press
+    // within ~1 s, or Ctrl+C at an idle prompt, exits as before.
     if (key.ctrl && input === 'c') {
+      const now = Date.now();
+      if (streamingState === StreamingState.Streaming && now - lastCtrlCRef.current >= 1000) {
+        lastCtrlCRef.current = now;
+        cancelOngoingRequest();
+        addItem({ type: MessageType.Info, infoContent: 'Interrupted' }, Date.now());
+        return;
+      }
       exit();
       return;
     }
@@ -3073,7 +3089,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     <Box flexDirection="column" width={terminalWidth}>
       {/* Compact header on first launch (full splash via /about) */}
       {history.length === 0 && streamingState === StreamingState.Idle && (
-        <CompactHeader model={currentModel} cwd={projectPath || process.cwd()} />
+        <CompactHeader model={currentModel} cwd={projectPath || process.cwd()} version={versionLabel()} />
       )}
 
       {/* Debug: show history count */}

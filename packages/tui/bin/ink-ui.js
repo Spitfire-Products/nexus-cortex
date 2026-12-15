@@ -69,7 +69,10 @@ Commands (type in chat):
 
 // FIRST PAINT — before any heavy import (L-11: chrome <150ms, then fill).
 console.clear();
-process.stdout.write('\x1b[2m CORTEX — starting…\x1b[0m\n');
+// the installed version, from the one lookup `cortex --version` shares (a tiny module; no heavy import) — never blocks the first paint
+let __versionLabel = '';
+try { __versionLabel = (await import('@nexus-cortex/cli/dist/lifecycle/version.js')).versionLabel(); } catch { /* unknown version: say nothing */ }
+process.stdout.write(`\x1b[2m CORTEX${__versionLabel ? ` · ${__versionLabel}` : ''} — starting…\x1b[0m\n`);
 
 // Load .env: cwd first (user's project), then package root (dev/monorepo).
 // dotenv's default is "first wins" — cwd values take priority.

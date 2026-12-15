@@ -10,6 +10,7 @@
  *   const client = new OrchestratorClient({ mode: 'server', serverUrl: 'http://localhost:4000' });
  */
 
+import { abortableStream } from './abortableStream.js';
 import { existsSync, readFileSync, realpathSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -456,19 +457,21 @@ export class OrchestratorClient {
 
     // Track whether stream completed normally (vs interrupted by ESC)
     let streamCompleted = false;
+    let abortedMidWait = false;
     let stream: AsyncGenerator<any, void, unknown> | null = null;
 
     try {
       // Stream message through orchestrator
       stream = this.orchestrator.streamMessage(content, sendOptions);
 
-      // Yield all chunks from the orchestrator
-      for await (const chunk of stream) {
-        yield chunk;
+      // Yield all chunks from the orchestrator. Each wait for the next chunk is raced against the abort signal, so ESC / Ctrl+C returns
+      // at once even while the provider is silent (a plain for-await only noticed the abort when the next chunk arrived).
+      const chunks = abortableStream(stream, options.abortSignal);
+      for (;;) {
+        const r = await chunks.next();
+        if (r.done) { if (r.value === 'aborted') abortedMidWait = true; else streamCompleted = true; break; }
+        yield r.value;
       }
-
-      // Stream completed normally
-      streamCompleted = true;
     } catch (error) {
       // If abort signal was triggered, exit cleanly - this is expected during ESC
       if (options.abortSignal?.aborted) {
@@ -483,8 +486,10 @@ export class OrchestratorClient {
       // If stream was interrupted (ESC pressed), try to clean up gracefully
       if (!streamCompleted && stream) {
         try {
-          // Try to close the stream properly
-          await stream.return(undefined);
+          // Try to close the stream properly. After an abort mid-wait the generator is still blocked on the provider: return() would queue
+          // behind that wait, so it is not awaited (it takes effect when the pending read ends).
+          if (abortedMidWait) void stream.return(undefined).catch(() => {});
+          else await stream.return(undefined);
         } catch {
           // Ignore cleanup errors - stream was already interrupted
         }

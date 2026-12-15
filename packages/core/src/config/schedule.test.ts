@@ -135,4 +135,13 @@ describe('runAtStart (2026-11-17): due once each time a runner starts', () => {
     expect(jobInvocation(job(), '/x/cortex.js').env.CORTEX_SESSION_SOURCE).toBe('schedule');
     expect(jobInvocation(job({ session: 'abc' }), '/x/cortex.js').env.CORTEX_SESSION_SOURCE).toBeUndefined();
   });
+  it('a headless scheduled run turns the announce-then-stop guard on unless the caller set it', () => {
+    const prev = process.env.CORTEX_ANNOUNCE_STOP_GUARD;
+    try {
+      delete process.env.CORTEX_ANNOUNCE_STOP_GUARD;
+      expect(jobInvocation(job(), '/x/cortex.js').env.CORTEX_ANNOUNCE_STOP_GUARD).toBe('on');
+      process.env.CORTEX_ANNOUNCE_STOP_GUARD = 'off';
+      expect(jobInvocation(job(), '/x/cortex.js').env.CORTEX_ANNOUNCE_STOP_GUARD).toBe('off');
+    } finally { if (prev === undefined) delete process.env.CORTEX_ANNOUNCE_STOP_GUARD; else process.env.CORTEX_ANNOUNCE_STOP_GUARD = prev; }
+  });
 });
