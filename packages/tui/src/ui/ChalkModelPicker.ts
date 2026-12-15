@@ -8,6 +8,7 @@
  * - Details panel on right in bordered box
  */
 
+import { stringCells } from './cellWidth.js';
 import chalk from 'chalk';
 import { ThemeManager } from '@nexus-cortex/cli/dist/themes/ThemeManager.js';
 import { persistModelForPlatform, type Platform } from '@nexus-cortex/cli/dist/themes/colors.js';
@@ -113,7 +114,7 @@ function drawModelPicker(
 
   // Header:  Select Model (77 available)
   const headerText = ` Select Model (${models.length} available)`;
-  const headerPadding = boxWidth - 2 - headerText.length;
+  const headerPadding = boxWidth - 2 - stringCells(headerText);
   lines.push(borderColor(vertical) + primaryColor(headerText) + ' '.repeat(Math.max(0, headerPadding)) + borderColor(vertical));
 
   // Empty line
@@ -168,7 +169,7 @@ function drawModelPicker(
   const upArrowText = aboveCount > 0 ? mutedColor(` ↑ ${aboveCount} more`) : '';
   const upArrowPadded = upArrowText + ' '.repeat(Math.max(0, listWidth - (aboveCount > 0 ? 10 + String(aboveCount).length : 0)));
   const detailHeader = detailLines[detailRowIndex++] || '';
-  lines.push(borderColor(vertical) + upArrowPadded + ' ' + detailHeader + ' '.repeat(Math.max(0, boxWidth - 2 - listWidth - 2 - stripAnsi(detailHeader).length)) + borderColor(vertical));
+  lines.push(borderColor(vertical) + upArrowPadded + ' ' + detailHeader + ' '.repeat(Math.max(0, boxWidth - 2 - listWidth - 2 - stringCells(stripAnsi(detailHeader)))) + borderColor(vertical));
 
   // Model rows with details panel
   for (let i = scrollStart; i < scrollEnd; i++) {
@@ -209,12 +210,12 @@ function drawModelPicker(
     }
 
     // Pad model line to listWidth
-    const modelLineLen = stripAnsi(modelLine).length;
+    const modelLineLen = stringCells(stripAnsi(modelLine));
     const modelLinePadded = modelLine + ' '.repeat(Math.max(0, listWidth - modelLineLen));
 
     // Get corresponding detail line
     const detailLine = detailLines[detailRowIndex++] || '';
-    const detailLineLen = stripAnsi(detailLine).length;
+    const detailLineLen = stringCells(stripAnsi(detailLine));
     const rightPadding = Math.max(0, boxWidth - 2 - listWidth - 2 - detailLineLen);
 
     lines.push(borderColor(vertical) + modelLinePadded + ' ' + detailLine + ' '.repeat(rightPadding) + borderColor(vertical));
@@ -224,7 +225,7 @@ function drawModelPicker(
   while (detailRowIndex < detailLines.length) {
     const emptyModelLine = ' '.repeat(listWidth);
     const detailLine = detailLines[detailRowIndex++] || '';
-    const detailLineLen = stripAnsi(detailLine).length;
+    const detailLineLen = stringCells(stripAnsi(detailLine));
     const rightPadding = Math.max(0, boxWidth - 2 - listWidth - 2 - detailLineLen);
     lines.push(borderColor(vertical) + emptyModelLine + ' ' + detailLine + ' '.repeat(rightPadding) + borderColor(vertical));
   }
@@ -233,7 +234,7 @@ function drawModelPicker(
   const downArrowText = belowCount > 0 ? mutedColor(` ↓ ${belowCount} more`) : '';
   const downArrowPadded = downArrowText + ' '.repeat(Math.max(0, listWidth - (belowCount > 0 ? 10 + String(belowCount).length : 0)));
   const remainingDetailLine = detailLines[detailRowIndex++] || '';
-  const remainingDetailLen = stripAnsi(remainingDetailLine).length;
+  const remainingDetailLen = stringCells(stripAnsi(remainingDetailLine));
   lines.push(borderColor(vertical) + downArrowPadded + ' ' + remainingDetailLine + ' '.repeat(Math.max(0, boxWidth - 2 - listWidth - 2 - remainingDetailLen)) + borderColor(vertical));
 
   // Empty line
@@ -241,7 +242,7 @@ function drawModelPicker(
 
   // Footer: ↑↓ navigate • Enter select • Esc cancel
   const footerText = ' ↑↓ navigate • Enter select • Esc cancel';
-  const footerPadding = boxWidth - 2 - footerText.length;
+  const footerPadding = boxWidth - 2 - stringCells(footerText);
   lines.push(borderColor(vertical) + mutedColor(footerText) + ' '.repeat(Math.max(0, footerPadding)) + borderColor(vertical));
 
   // Empty line

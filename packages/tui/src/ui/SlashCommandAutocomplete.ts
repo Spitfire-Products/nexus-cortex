@@ -6,6 +6,8 @@
  */
 
 import { ThemeManager } from '@nexus-cortex/cli/dist/themes/ThemeManager.js';
+import { stringCells } from './cellWidth.js';
+import { moveSelection, windowOffset, visibleRowsFor } from './menuWindow.js';
 import {
   slashCommandRegistry,
   SlashCommandParser,
@@ -20,8 +22,8 @@ const CATEGORY_ICONS: Record<string, string> = {
   cache: '',
   mcp: '',
   tools: '',
-  config: '⚙',
-  system: '⚡',
+  config: '•',
+  system: '•',
 };
 
 /**
@@ -76,10 +78,28 @@ export function createAutocompleteState(): AutocompleteState {
 export class SlashCommandAutocomplete {
   private state: AutocompleteState;
   private maxVisible: number;
+  private preferredVisible: number;
+  /** Pane too short for the bordered box: plain rows only. */
+  private compact = false;
 
   constructor(maxVisible = 8) {
     this.state = createAutocompleteState();
     this.maxVisible = maxVisible;
+    this.preferredVisible = maxVisible;
+  }
+
+  /** Popup chrome rows: top border, header, separator, separator, hints, bottom border, plus the two "more" rows. */
+  static readonly CHROME_ROWS = 8;
+
+  /**
+   * Tell the popup how tall the pane is and how many rows the input frame itself uses, so the list shrinks to fit instead of
+   * pushing the frame past the pane (which scrolls the popup off the top).
+   */
+  setLayout(paneRows: number | undefined, frameRows: number): void {
+    const rows = paneRows && paneRows > 0 ? paneRows : 24;
+    this.compact = rows - frameRows - 1 < SlashCommandAutocomplete.CHROME_ROWS + 3;
+    this.maxVisible = visibleRowsFor(rows, frameRows, this.compact ? 0 : SlashCommandAutocomplete.CHROME_ROWS, this.preferredVisible);
+    this.state.scrollOffset = windowOffset(this.state.selectedIndex, this.state.scrollOffset, this.state.suggestions.length, this.maxVisible);
   }
 
   /**
@@ -162,37 +182,20 @@ export class SlashCommandAutocomplete {
    * Move selection up
    */
   moveUp(): void {
-    if (!this.state.visible || this.state.suggestions.length === 0) return;
-
-    this.state.selectedIndex =
-      this.state.selectedIndex > 0
-        ? this.state.selectedIndex - 1
-        : this.state.suggestions.length - 1;
-
-    // Adjust scroll
-    if (this.state.selectedIndex < this.state.scrollOffset) {
-      this.state.scrollOffset = this.state.selectedIndex;
-    }
+    this.move(-1);
   }
 
   /**
    * Move selection down
    */
   moveDown(): void {
+    this.move(1);
+  }
+
+  private move(delta: number): void {
     if (!this.state.visible || this.state.suggestions.length === 0) return;
-
-    this.state.selectedIndex =
-      this.state.selectedIndex < this.state.suggestions.length - 1
-        ? this.state.selectedIndex + 1
-        : 0;
-
-    // Adjust scroll
-    if (this.state.selectedIndex >= this.state.scrollOffset + this.maxVisible) {
-      this.state.scrollOffset = this.state.selectedIndex - this.maxVisible + 1;
-    }
-    if (this.state.selectedIndex < this.state.scrollOffset) {
-      this.state.scrollOffset = this.state.selectedIndex;
-    }
+    this.state.selectedIndex = moveSelection(this.state.selectedIndex, delta, this.state.suggestions.length);
+    this.state.scrollOffset = windowOffset(this.state.selectedIndex, this.state.scrollOffset, this.state.suggestions.length, this.maxVisible);
   }
 
   /**
@@ -249,6 +252,7 @@ export class SlashCommandAutocomplete {
     }
 
     const theme = ThemeManager.getExtendedTheme();
+    if (this.compact) return this.renderCompact(theme);
     const lines: string[] = [];
     const termWidth = process.stdout.columns || 80;
     const boxWidth = Math.min(60, termWidth - 4);
@@ -267,8 +271,8 @@ export class SlashCommandAutocomplete {
     lines.push(theme.colors.info('╭' + '─'.repeat(boxWidth - 2) + '╮'));
 
     // Header
-    const headerText = ` Commands (${this.state.suggestions.length}) `;
-    const headerPadding = Math.max(0, boxWidth - 4 - headerText.length);
+    const headerText = ` Commands (${this.state.suggestions.length}) `.slice(0, Math.max(0, boxWidth - 2));
+    const headerPadding = Math.max(0, boxWidth - 2 - headerText.length);
     lines.push(
       theme.colors.info('│') +
       theme.dimmed(headerText) +
@@ -279,12 +283,13 @@ export class SlashCommandAutocomplete {
     // Separator
     lines.push(theme.colors.info('├' + '─'.repeat(boxWidth - 2) + '┤'));
 
-    // Up arrow indicator
-    if (showUpArrow) {
+    // Up arrow indicator (row reserved whenever the list scrolls, so the popup keeps one height while moving through it)
+    const scrolls = true; // both rows are always reserved: the popup keeps ONE height while it is open, however far the filter narrows the list
+    if (scrolls) {
       lines.push(
         theme.colors.info('│') +
-        theme.dimmed(' ▲ more') +
-        ' '.repeat(boxWidth - 12) +
+        theme.dimmed(showUpArrow ? ' ▲ more' : '       ') +
+        ' '.repeat(Math.max(0, boxWidth - 2 - 7)) +
         theme.colors.info('│')
       );
     }
@@ -298,42 +303,44 @@ export class SlashCommandAutocomplete {
       const icon = CATEGORY_ICONS[suggestion.category || ''] || '•';
       const indicator = isSelected ? theme.colors.info('❯') : ' ';
 
-      // Format: ❯  models      - List and manage AI models
+      // Format: ❯ • models      - List and manage AI models   (padded by measured cells so the right border lines up)
+      const inner = boxWidth - 2;
       const labelWidth = 12;
-      const label = suggestion.label.padEnd(labelWidth);
-      const descMaxWidth = boxWidth - labelWidth - 8; // icon, indicator, padding, borders
-      const desc = (suggestion.description || '').slice(0, descMaxWidth);
+      const label = suggestion.label.length > labelWidth ? suggestion.label.slice(0, labelWidth) : suggestion.label.padEnd(labelWidth);
+      const fixed = 1 + 1 + 1 + stringCells(icon) + 1 + labelWidth + 3; // " ❯ • label - "
+      const descMax = Math.max(0, inner - fixed);
+      let desc = suggestion.description || '';
+      while (desc.length > 0 && stringCells(desc) > descMax) desc = desc.slice(0, -1);
 
       let line = ` ${indicator} ${icon} `;
-      if (isSelected) {
-        line += theme.colors.info(label);
-      } else {
-        line += theme.colors.success(label);
-      }
+      line += isSelected ? theme.colors.info(label) : theme.colors.success(label);
       line += theme.dimmed(' - ' + desc);
-
-      // Pad to box width
-      const visibleLength = label.length + desc.length + 9; // rough estimate
-      const padding = Math.max(0, boxWidth - visibleLength - 4);
-      line += ' '.repeat(padding);
+      const used = fixed + stringCells(desc);
+      line += ' '.repeat(Math.max(0, inner - used));
 
       lines.push(theme.colors.info('│') + line + theme.colors.info('│'));
     }
 
+    // Blank rows so a short (filtered) list does not shrink the box
+    for (let i = visibleSuggestions.length; i < this.maxVisible; i++) {
+      lines.push(theme.colors.info('│') + ' '.repeat(Math.max(0, boxWidth - 2)) + theme.colors.info('│'));
+    }
+
     // Down arrow indicator
-    if (showDownArrow) {
+    if (scrolls) {
       lines.push(
         theme.colors.info('│') +
-        theme.dimmed(' ▼ more') +
-        ' '.repeat(boxWidth - 12) +
+        theme.dimmed(showDownArrow ? ' ▼ more' : '       ') +
+        ' '.repeat(Math.max(0, boxWidth - 2 - 7)) +
         theme.colors.info('│')
       );
     }
 
     // Footer with hints
     lines.push(theme.colors.info('├' + '─'.repeat(boxWidth - 2) + '┤'));
-    const hints = ' ↑↓ select • Tab complete • Enter run • Esc close ';
-    const hintsPadding = Math.max(0, boxWidth - 4 - hints.length);
+    let hints = ' ↑↓ select • Tab complete • Enter run • Esc close ';
+    if (hints.length > boxWidth - 2) hints = hints.slice(0, Math.max(0, boxWidth - 3)) + '…';
+    const hintsPadding = Math.max(0, boxWidth - 2 - hints.length);
     lines.push(
       theme.colors.info('│') +
       theme.dimmed(hints) +
@@ -344,6 +351,25 @@ export class SlashCommandAutocomplete {
     // Box bottom border
     lines.push(theme.colors.info('╰' + '─'.repeat(boxWidth - 2) + '╯'));
 
+    this.state.renderedLines = lines.length;
+    return lines;
+  }
+
+  /** Short pane: just the rows (marker, name, description), one height, no box. */
+  private renderCompact(theme: any): string[] {
+    const termWidth = process.stdout.columns || 80;
+    const lines: string[] = [];
+    const visible = this.state.suggestions.slice(this.state.scrollOffset, this.state.scrollOffset + this.maxVisible);
+    for (let i = 0; i < this.maxVisible; i++) {
+      const sug = visible[i];
+      if (!sug) { lines.push(''); continue; }
+      const selected = this.state.scrollOffset + i === this.state.selectedIndex;
+      const label = sug.label.length > 12 ? sug.label.slice(0, 12) : sug.label.padEnd(12);
+      let desc = sug.description || '';
+      const room = Math.max(0, termWidth - 1 - 4 - 12 - 3);
+      while (desc.length > 0 && stringCells(desc) > room) desc = desc.slice(0, -1);
+      lines.push(` ${selected ? theme.colors.info('❯') : ' '} ${selected ? theme.colors.info(label) : theme.colors.success(label)}${theme.dimmed(' - ' + desc)}`);
+    }
     this.state.renderedLines = lines.length;
     return lines;
   }

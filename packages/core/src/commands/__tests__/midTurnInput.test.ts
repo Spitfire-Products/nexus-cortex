@@ -59,6 +59,17 @@ describe('decideMidTurn', () => {
     expect(decideMidTurn('/h', { supportsRunNow: true }).action).toBe('run-now');
   });
 
+  it('classification table: exactly help, about and thinking run at once; every other registry command is queued', () => {
+    const runNow = Object.entries(MID_TURN_POLICY).filter(([, v]) => v === 'run-now').map(([k]) => k).sort();
+    expect(runNow).toEqual(['about', 'help', 'thinking']);
+    expect(decideMidTurn('/thinking', { supportsRunNow: true }).action).toBe('run-now');
+    expect(decideMidTurn('/thinking').action).toBe('queue');
+    for (const c of slashCommandRegistry.getAllCommands()) {
+      const expected = c.name === 'help' || c.name === 'about' ? 'run-now' : 'queue';
+      expect(decideMidTurn(`/${c.name}`, { supportsRunNow: true }).action, c.name).toBe(expected);
+    }
+  });
+
   it('does not run-now anything that touches the turn or stdin', () => {
     for (const name of ['exit', 'clear', 'model', 'secrets', 'signins', 'yolo', 'session', 'init', 'continue', 'resume', 'ask', 'data']) {
       expect(decideMidTurn(`/${name}`, { supportsRunNow: true }).action, name).toBe('queue');

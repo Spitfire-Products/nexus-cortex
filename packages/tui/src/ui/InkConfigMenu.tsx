@@ -400,11 +400,12 @@ export async function showConfigMenu(
   onUpdateRuntimeConfig?: (updates: Record<string, unknown>) => void,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const { unmount, waitUntilExit } = render(
+    const { unmount, clear, waitUntilExit } = render(
       <ConfigMenu
         projectPath={projectPath}
         onUpdateRuntimeConfig={onUpdateRuntimeConfig}
         onClose={() => {
+          clear(); // take the menu's rows off the screen instead of leaving its last frame behind
           unmount();
           resolve();
         }}

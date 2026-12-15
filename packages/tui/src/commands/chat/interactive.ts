@@ -19,6 +19,7 @@ import { rawQuestion, activeRawQuestion } from '../../ui/RawInput.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
 import { drainAfterTurn } from '../../ui/turnQueue.js';
 import { runThemePicker } from '../../ui/ChalkThemePicker.js';
+import { inOverlayScreen } from '../../ui/overlayScreen.js';
 import { showModelPicker } from '../../ui/InkModelPicker.js';
 import type { ModelDisplayInfo } from '@nexus-cortex/core';
 import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
@@ -510,6 +511,10 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     onToggleAutoApprove,
     onToggleDocuments,
     onEscape,
+    // A display-only slash command typed mid-turn (core policy `run-now`) runs at once through the idle command handler; its re-prompt is a no-op.
+    onRunNow: (line) => handleSlashCommand(parseSlashCommand(line), theme, rl, () => {}),
+    // readline shares stdin and would echo every key into the streamed text; the composer shows the typed line instead.
+    onEchoMute: (muted) => { (rl as any).output = muted ? { write: () => true } : process.stdout; },
   });
 
   // Now initialize the client
@@ -598,7 +603,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     // Empty command - show interactive command palette
     if (!parsed.command) {
       try {
-        const result = await showCommandPalette('/');
+        const result = await inOverlayScreen(() => showCommandPalette('/'));
 
         if (result.selected && result.fullPath) {
           // Execute the selected command
@@ -760,7 +765,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             const currentModel = client.getCurrentModel();
             const currentModelId = currentModel?.id || '';
 
-            const result = await showModelPicker(modelInfos, currentModelId);
+            const result = await inOverlayScreen(() => showModelPicker(modelInfos, currentModelId));
 
             if (result.selected && result.modelId) {
               console.log();
@@ -1187,7 +1192,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         // 2026-11-02 secrets vault: the shared Ink dialog (same component as neoncortex); only value-free notices are printed.
         rl.pause();
         const { showSecretsDialog } = await import('../../ui/InkSecretsDialog.js');
-        const notices = await showSecretsDialog();
+        const notices = await inOverlayScreen(() => showSecretsDialog());
         await new Promise<void>(resolve => setImmediate(resolve));   // let Ink's cleanup finish before readline takes stdin back
         if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.ref(); process.stdin.resume(); }
         rl.resume();
@@ -1200,7 +1205,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         // vault T4: the shared Ink dialog (same component as neoncortex); metadata only, never a cookie value.
         rl.pause();
         const { showSigninsDialog } = await import('../../ui/InkSigninsDialog.js');
-        const notices = await showSigninsDialog(client.getSessionId() ?? undefined);
+        const notices = await inOverlayScreen(() => showSigninsDialog(client.getSessionId() ?? undefined));
         await new Promise<void>(resolve => setImmediate(resolve));
         if (process.stdin.isTTY) { process.stdin.setRawMode(false); process.stdin.ref(); process.stdin.resume(); }
         rl.resume();
@@ -1243,10 +1248,10 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
           // /config or /config set (no args) — open interactive menu
           rl.pause();
           const { showConfigMenu } = await import('../../ui/InkConfigMenu.js');
-          await showConfigMenu(
+          await inOverlayScreen(() => showConfigMenu(
             process.cwd(),
             (updates) => client.updateRuntimeConfig(updates),
-          );
+          ));
           rl.resume();
         } else if (parsed.subcommand === 'get') {
           const key = parsed.args[0];
@@ -1508,7 +1513,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
           rl.pause();
 
           // Run the theme picker
-          await runThemePicker();
+          await inOverlayScreen(() => runThemePicker());
 
           // Resume readline after theme picker exits
           rl.resume();
@@ -1763,14 +1768,14 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             }
 
             console.log();
-            const result = await showInteractiveMenu(
+            const result = await inOverlayScreen(() => showInteractiveMenu(
               menuDef,
               initialValues,
               async (key, value) => {
                 const configKey = key.replace('MENTORSHIP_', '').toLowerCase().replace(/_([a-z])/g, (_, c) => c.toUpperCase());
                 await mentorshipService.setConfig({ [configKey]: value } as any);
               }
-            );
+            ));
 
             if (result.action === 'save' && result.hasChanges) {
               const updates: Record<string, unknown> = {};
@@ -1824,6 +1829,8 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     }
   }
 
+  // Text typed in the composer during a turn and not sent: the next prompt opens with it (cursor at the end).
+  let carriedInput = '';
   const prompt = async () => {
     // Use raw terminal input with persistent status line below
     const userInput = (await rawQuestion({
@@ -1833,7 +1840,9 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
       onToggleAutoApprove,
       onToggleDocuments,
       onEscape,
+      initialValue: carriedInput,
     })).trim();
+    carriedInput = '';
 
     // Handle empty input - just reprompt
     if (!userInput) {
@@ -1903,6 +1912,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
       runCommand: (line) => handleSlashCommand(parseSlashCommand(line), theme, rl, async () => {}),
     });
 
+    carriedInput = persistentInput.takeUnsubmitted();
     prompt();
   };
 

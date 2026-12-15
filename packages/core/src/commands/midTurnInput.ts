@@ -49,6 +49,8 @@ const TUI_HANDLED_ALIASES: Record<string, string> = {
 export const MID_TURN_POLICY: Readonly<Record<string, MidTurnPolicy>> = {
   help: 'run-now',
   about: 'run-now',
+  // Only flips whether thinking text is shown (Tab does the same mid-turn); it never touches the request.
+  thinking: 'run-now',
   '': 'refuse',
 };
 

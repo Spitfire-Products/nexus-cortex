@@ -1,8 +1,13 @@
 /**
- * Simple Streaming Output Handler
+ * Streaming output handler for the line-based REPL (fuzzycortex).
  *
- * During streaming: Just outputs text normally, captures keystrokes for queuing
- * No scroll regions, no fancy input frame - just reliable output
+ * During a turn the output flows as plain scrollback text and a three-row composer is kept just below it for the WHOLE turn:
+ *   row 1  status (the working spinner, or a thin rule when idle between phases)
+ *   row 2  the line being typed
+ *   row 3  a one-line hint ("Type next message (will queue) · /command runs when the turn ends")
+ * Every write (ours and any console.log from the rest of the REPL) goes through one place that lifts the composer, writes, and puts it back,
+ * so streamed text is never overwritten by the input line. No scroll regions are used.
+ * When stdout is not a terminal the composer is not drawn and the old behaviour (spinner on the cursor line, keystrokes captured silently) applies.
  */
 
 import { decideMidTurn } from '@nexus-cortex/core';
@@ -26,7 +31,23 @@ export interface PersistentInputOptions {
   onEscape?: () => void;
   /** Where the one-line mid-turn notice goes (default: printLine, dimmed). */
   notify?: (line: string) => void;
+  /**
+   * Runs a slash command at once while a turn streams (only display commands the core policy marks `run-now`). When absent, those commands
+   * are queued for the end of the turn like every other command.
+   */
+  onRunNow?: (line: string) => Promise<void> | void;
+  /**
+   * The REPL's readline also sees every key and echoes it; while the composer shows the typed line that echo must be off. Called with true
+   * when the composer is up and false when it is removed.
+   */
+  onEchoMute?: (muted: boolean) => void;
 }
+
+import { cellWidth, stringCells } from './cellWidth.js';
+export { cellWidth, stringCells };
+
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
+export const COMPOSER_HINT = 'Type next message (will queue) \u00b7 /command runs when the turn ends';
 
 export class PersistentInput {
   private options: PersistentInputOptions;
@@ -39,6 +60,19 @@ export class PersistentInput {
   private spinnerStartTime: number = 0;
   private spinnerPhase: string = 'Thinking';
   private spinnerVisible: boolean = false;
+  // Composer (the visible input rows) state
+  private composerInstalled = false;
+  private composerPaused = false;
+  private footerShown = false;
+  private drawnLead = false;
+  private drawnCol = 0;
+  private softWrapped = false; // the cursor row was reached by a forced wrap: one leading newline of the next write is already done
+  private lastStatusCells = 0;
+  private lastInputCells = 0;
+  private resizeHandler: (() => void) | null = null;
+  private col = 0; // columns written on the cursor's row (tracked from what is written)
+  private origWrite: typeof process.stdout.write | null = null;
+  private unwrapped: typeof process.stdout.write | null = null;
 
   constructor(options: PersistentInputOptions) {
     this.options = options;
@@ -49,7 +83,8 @@ export class PersistentInput {
    */
   startCapture(): void {
     this.isStreaming = true;
-    this.currentInput = '';
+    // currentInput is kept across back-to-back turns (a queued message starting right after this one): text typed but not sent
+    // is handed to the next prompt by takeUnsubmitted(), never dropped.
 
     // Enable raw mode for keystroke capture
     // Use try-catch to prevent crashes if stdin is in an unexpected state
@@ -64,6 +99,167 @@ export class PersistentInput {
 
     this.inputHandler = (data: Buffer) => this.handleInput(data);
     process.stdin.on('data', this.inputHandler);
+    this.installComposer();
+  }
+
+  // ---- composer ------------------------------------------------------------------------------------------------------------------------
+
+  private width(): number {
+    const w = process.stdout.columns;
+    return typeof w === 'number' && w >= 20 ? w : 80;
+  }
+
+  private composerLive(): boolean {
+    return this.composerInstalled && !this.composerPaused;
+  }
+
+  private installComposer(): void {
+    if (this.composerInstalled || !process.stdout.isTTY || (process.stdout.columns ?? 80) < 20) return;
+    this.composerInstalled = true;
+    this.composerPaused = false;
+    this.col = 0;
+    this.footerShown = false;
+    this.unwrapped = process.stdout.write;
+    const orig = process.stdout.write.bind(process.stdout) as typeof process.stdout.write;
+    this.origWrite = orig;
+    process.stdout.write = ((chunk: any, enc?: any, cb?: any): boolean => {
+      if (!this.composerLive()) return orig(chunk, enc, cb);
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      const callback = typeof enc === 'function' ? enc : cb;
+      return orig(this.compose(text), 'utf8', callback);
+    }) as typeof process.stdout.write;
+    this.resizeHandler = () => this.handleResize();
+    process.stdout.on('resize', this.resizeHandler);
+    try { this.options.onEchoMute?.(true); } catch { /* echo stays on; the composer still works */ }
+    this.raw(this.drawFooter());
+  }
+
+  private uninstallComposer(): void {
+    if (!this.composerInstalled) return;
+    if (this.resizeHandler) { process.stdout.removeListener('resize', this.resizeHandler); this.resizeHandler = null; }
+    this.raw(this.clearFooter());
+    if (this.unwrapped) process.stdout.write = this.unwrapped;
+    this.unwrapped = null;
+    this.origWrite = null;
+    this.composerInstalled = false;
+    this.composerPaused = false;
+    try { this.options.onEchoMute?.(false); } catch { /* nothing to restore */ }
+  }
+
+  /** Write straight to the terminal, past the composer wrapper. */
+  private raw(text: string): void {
+    if (!text) return;
+    (this.origWrite ?? process.stdout.write.bind(process.stdout))(text);
+  }
+
+  /** Lift the composer, write `text`, put the composer back — one terminal write. */
+  private compose(text: string): string {
+    const lift = this.clearFooter();
+    if (this.softWrapped && text.length > 0) {
+      this.softWrapped = false;
+      text = text.replace(/^\r?\n/, ''); // the wrap was already made when the rows went up
+    }
+    this.advanceCol(text);
+    return lift + text + this.drawFooter();
+  }
+
+  private advanceCol(text: string): void {
+    const plain = text.replace(ANSI_RE, '');
+    const w = this.width();
+    for (const ch of plain) {
+      if (ch === '\n' || ch === '\r') { this.col = 0; continue; }
+      if (ch === '\b') { this.col = Math.max(0, this.col - 1); continue; }
+      const cw = cellWidth(ch);
+      if (cw === 0) continue;
+      // a character that does not fit on the row goes to the next one
+      if (this.col + cw > w) this.col = cw; else this.col += cw;
+    }
+  }
+
+  private statusRow(): string {
+    const w = this.width();
+    if (this.spinnerVisible) {
+      const frame = SPINNER_FRAMES[this.spinnerFrame % SPINNER_FRAMES.length];
+      const elapsed = formatElapsed(Date.now() - this.spinnerStartTime);
+      this.lastStatusCells = stringCells(`${frame} ${this.spinnerPhase} ${elapsed}`);
+      return `\x1b[2m${frame} ${this.spinnerPhase} \x1b[0m\x1b[2m${elapsed}\x1b[0m`;
+    }
+    this.lastStatusCells = Math.min(w - 1, 72);
+    return `\x1b[2m${'\u2500'.repeat(this.lastStatusCells)}\x1b[0m`;
+  }
+
+  private inputRow(): { text: string; col: number } {
+    const room = this.width() - 5;
+    let shown = this.currentInput.replace(/[\u0000-\u001f\u007f]/g, ' ');
+    if (stringCells(shown) > room) {
+      // keep the tail that fits, in cells
+      const chars = Array.from(shown);
+      let cells = 1; // the leading ellipsis
+      const keep: string[] = [];
+      for (let i = chars.length - 1; i >= 0; i--) {
+        const cw = cellWidth(chars[i]!);
+        if (cells + cw > room) break;
+        keep.unshift(chars[i]!); cells += cw;
+      }
+      shown = '\u2026' + keep.join('');
+    }
+    this.lastInputCells = 4 + stringCells(shown);
+    return { text: ` \x1b[1m>\x1b[0m ${shown}`, col: 4 + stringCells(shown) };
+  }
+
+  private hintRow(): string {
+    const w = this.width() - 1;
+    const h = COMPOSER_HINT.length > w ? COMPOSER_HINT.slice(0, w - 1) + '\u2026' : COMPOSER_HINT;
+    return `\x1b[2m${h}\x1b[0m`;
+  }
+
+  /** Draw the three rows below the cursor and park the cursor on the input row. */
+  private drawFooter(): string {
+    if (!this.composerLive()) return '';
+    let pre = '';
+    if (this.col >= this.width()) { pre = '\r\n'; this.col = 0; this.softWrapped = true; } // row exactly full: take the wrap now
+    const lead = this.col > 0;
+    const input = this.inputRow();
+    this.footerShown = true;
+    this.drawnLead = lead;
+    this.drawnCol = this.col;
+    return pre + (lead ? '\r\n' : '') +
+      `\x1b[2K${this.statusRow()}\r\n\x1b[2K${input.text}\r\n\x1b[2K${this.hintRow()}\x1b[1A\x1b[${input.col}G`;
+  }
+
+  /** Remove the rows and put the cursor back where the text left off. */
+  private clearFooter(): string {
+    if (!this.footerShown) return '';
+    this.footerShown = false;
+    const up = this.drawnLead ? 2 : 1;
+    return `\x1b[${up}A` + (this.drawnLead ? `\x1b[${this.drawnCol + 1}G` : '\r') + '\x1b[J';
+  }
+
+  /**
+   * The window changed size: the rows were laid out for the old width and the terminal may have re-flowed them. Lift them by the rows they now
+   * take, then draw them again at the new width. A half-written text row cannot be located after a re-flow, so the rows start on the next line.
+   */
+  private handleResize(): void {
+    if (!this.composerLive() || !this.footerShown) return;
+    const w = this.width();
+    const rowsOf = (cells: number) => Math.max(1, Math.ceil(cells / w));
+    const cursorRowInInput = Math.floor(this.lastInputCells / w);
+    const up = rowsOf(this.lastStatusCells) + cursorRowInInput;
+    this.footerShown = false;
+    this.col = 0;
+    this.raw(`\x1b[${up}A\r\x1b[J` + this.drawFooter());
+  }
+
+  private refreshInputRow(): void {
+    if (!this.composerLive() || !this.footerShown) return;
+    const input = this.inputRow();
+    this.raw(`\r\x1b[2K${input.text}\x1b[${input.col}G`);
+  }
+
+  private refreshStatusRow(): void {
+    if (!this.composerLive() || !this.footerShown) return;
+    const input = this.inputRow();
+    this.raw(`\x1b[1A\r\x1b[2K${this.statusRow()}\x1b[1B\x1b[${input.col}G`);
   }
 
   /**
@@ -71,6 +267,7 @@ export class PersistentInput {
    */
   stopCapture(): void {
     this.isStreaming = false;
+    this.uninstallComposer();
 
     if (this.inputHandler) {
       try {
@@ -140,17 +337,33 @@ export class PersistentInput {
       return;
     }
 
+    // Any other escape sequence (arrow keys, Home, End, ...) is not text
+    if (str.startsWith('\x1b')) return;
+
     // Enter - queue the current input if any
     if (str === '\r' || str === '\n') {
       if (this.currentInput.trim()) {
         const line = this.currentInput;
         this.currentInput = '';
+        this.refreshInputRow();
         // A slash command typed mid-turn is never chat: it waits for the turn to end (or is refused) and says so in one line.
         // `run-now` is not offered here — this REPL's command handlers re-open the prompt, which must not happen while a turn streams.
-        const decision = decideMidTurn(line, { supportsRunNow: false });
+        const decision = decideMidTurn(line, { supportsRunNow: typeof this.options.onRunNow === 'function' });
         if (decision.action !== 'chat') {
           this.notifyLine(decision.notice);
           if (decision.action === 'refuse') return;
+          if (decision.action === 'run-now') {
+            const run = this.options.onRunNow;
+            if (run) {
+              Promise.resolve()
+                .then(() => run(decision.command.raw))
+                .catch((err: any) => this.notifyLine(`${decision.command.raw} failed: ${err?.message ?? err}`));
+            }
+            return;
+          }
+        } else if (this.composerLive()) {
+          const shown = line.replace(/\s+/g, ' ').trim();
+          this.notifyLine(`queued: "${shown.length > 50 ? shown.slice(0, 49) + '\u2026' : shown}" \u2014 sent when this turn ends`);
         }
         this.queuedMessages.push(line);
       }
@@ -160,6 +373,7 @@ export class PersistentInput {
     // Backspace
     if (str === '\x7f' || str === '\b') {
       this.currentInput = this.currentInput.slice(0, -1);
+      this.refreshInputRow();
       return;
     }
 
@@ -169,12 +383,22 @@ export class PersistentInput {
         this.currentInput += char;
       }
     }
+    this.refreshInputRow();
   }
 
   private notifyLine(text: string): void {
     if (this.options.notify) { this.options.notify(text); return; }
     const dim = this.options.theme && typeof this.options.theme.dimmed === 'function' ? this.options.theme.dimmed(text) : text;
     this.printLine(dim);
+  }
+
+  /**
+   * Text that was typed but not submitted. Returned once and cleared; the prompt that opens next starts with it in its input line.
+   */
+  takeUnsubmitted(): string {
+    const text = this.currentInput;
+    this.currentInput = '';
+    return text;
   }
 
   /**
@@ -198,6 +422,10 @@ export class PersistentInput {
    */
   pause(): void {
     if (!this.isStreaming) return;
+    if (this.composerInstalled && !this.composerPaused) {
+      this.raw(this.clearFooter());
+      this.composerPaused = true;
+    }
 
     if (this.inputHandler) {
       try {
@@ -222,6 +450,11 @@ export class PersistentInput {
    */
   resume(): void {
     if (!this.isStreaming) return;
+    if (this.composerInstalled && this.composerPaused) {
+      this.composerPaused = false;
+      this.col = 0; // a dialog ran in between; start the rows on the current line
+      this.raw(this.drawFooter());
+    }
 
     // Use try-catch to prevent crashes if stdin is in an unexpected state
     if (process.stdin.isTTY) {
@@ -254,7 +487,9 @@ export class PersistentInput {
    * then re-renders it after — prevents garbled interleaving.
    */
   writeOutput(text: string): void {
-    if (this.spinnerVisible) {
+    if (this.composerLive()) {
+      process.stdout.write(text); // through the composer wrapper
+    } else if (this.spinnerVisible) {
       process.stdout.write('\r\x1b[2K');
       process.stdout.write(text);
       this.renderSpinnerFrame();
@@ -267,7 +502,9 @@ export class PersistentInput {
    * Print a line (with trailing newline), respecting the spinner.
    */
   printLine(text: string = ''): void {
-    if (this.spinnerVisible) {
+    if (this.composerLive()) {
+      process.stdout.write(text + '\n');
+    } else if (this.spinnerVisible) {
       process.stdout.write('\r\x1b[2K');
       process.stdout.write(text + '\n');
       this.renderSpinnerFrame();
@@ -284,8 +521,10 @@ export class PersistentInput {
     this.spinnerStartTime = Date.now();
     this.spinnerPhase = 'Thinking';
     this.spinnerVisible = true;
-    this.renderSpinnerFrame();
-    this.spinnerTimer = setInterval(() => this.renderSpinnerFrame(), 80);
+    if (this.composerLive()) this.refreshStatusRow(); else this.renderSpinnerFrame();
+    this.spinnerTimer = setInterval(() => {
+      if (this.composerLive()) { this.spinnerFrame++; this.refreshStatusRow(); } else this.renderSpinnerFrame();
+    }, 80);
   }
 
   /**
@@ -304,8 +543,8 @@ export class PersistentInput {
       this.spinnerTimer = null;
     }
     if (this.spinnerVisible) {
-      process.stdout.write('\r\x1b[2K');
       this.spinnerVisible = false;
+      if (this.composerLive()) this.refreshStatusRow(); else process.stdout.write('\r\x1b[2K');
     }
   }
 

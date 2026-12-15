@@ -1,0 +1,230 @@
+/**
+ * The line REPL keeps a visible composer for the whole turn: streamed text never lands on the input row, typed text shows, a slash command
+ * is never queued as chat, and a display command runs at once.
+ */
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { PersistentInput, cellWidth, stringCells } from './PersistentInput.js';
+
+const ESC = '\u001b';
+
+function setup(onRunNow?: (l: string) => void) {
+  const written: string[] = [];
+  const realWrite = process.stdout.write;
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  const cols = Object.getOwnPropertyDescriptor(process.stdout, 'columns');
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  Object.defineProperty(process.stdout, 'columns', { value: 80, configurable: true });
+  (process.stdout as any).write = (chunk: any) => { written.push(String(chunk)); return true; };
+  const original = (process.stdout as any).write;
+  const restore = () => {
+    process.stdout.write = realWrite;
+    if (tty) Object.defineProperty(process.stdout, 'isTTY', tty); else delete (process.stdout as any).isTTY;
+    if (cols) Object.defineProperty(process.stdout, 'columns', cols); else delete (process.stdout as any).columns;
+  };
+  const pi = new PersistentInput({ getStatusState: () => ({}), theme: { dimmed: (t: string) => t }, onRunNow });
+  const feed = (s: string) => (pi as any).handleInput(Buffer.from(s));
+  return { pi, written, feed, restore, original };
+}
+
+let restoreFn: (() => void) | null = null;
+afterEach(() => { restoreFn?.(); restoreFn = null; vi.restoreAllMocks(); });
+
+function start(s: ReturnType<typeof setup>) {
+  vi.spyOn(process.stdin, 'resume').mockReturnValue(process.stdin);
+  vi.spyOn(process.stdin, 'on').mockReturnValue(process.stdin);
+  vi.spyOn(process.stdin, 'removeListener').mockReturnValue(process.stdin);
+  s.pi.startCapture();
+}
+
+describe('PersistentInput composer', () => {
+  it('draws status rule, input row and hint when the turn starts', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    const out = s.written.join('');
+    expect(out).toContain('Type next message (will queue)');
+    expect(out).toContain(' \u001b[1m>\u001b[0m ');
+    s.pi.stopCapture();
+  });
+
+  it('shows typed text in the input row and keeps streamed text off it', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.written.length = 0;
+    s.feed('hel');
+    expect(s.written.join('')).toContain('hel');
+    s.written.length = 0;
+    s.pi.writeOutput('line one\n');
+    const out = s.written.join('');
+    // lifts the rows, writes the text, then redraws them
+    expect(out.indexOf(`${ESC}[J`)).toBeGreaterThanOrEqual(0);
+    expect(out.indexOf('line one')).toBeGreaterThan(out.indexOf(`${ESC}[J`));
+    expect(out.indexOf('Type next message')).toBeGreaterThan(out.indexOf('line one'));
+    s.pi.stopCapture();
+  });
+
+  it('a mid-line chunk puts the rows on the next line and restores the column', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.written.length = 0;
+    s.pi.writeOutput('abc');
+    const out = s.written.join('');
+    expect(out).toContain('abc\r\n');
+    s.written.length = 0;
+    s.pi.writeOutput('def');
+    // lift goes back to the text row at column 4 (after "abc")
+    expect(s.written.join('')).toContain(`${ESC}[2A${ESC}[4G${ESC}[J`);
+    s.pi.stopCapture();
+  });
+
+  it('queues chat with a visible line and queues /exit without treating it as chat', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.written.length = 0;
+    s.feed('also check b'); s.feed('\r');
+    expect(s.written.join('')).toContain('sent when this turn ends');
+    s.written.length = 0;
+    s.feed('/exit'); s.feed('\r');
+    expect(s.written.join('')).toContain('queued: /exit');
+    expect(s.pi.getQueuedMessages()).toEqual(['also check b', '/exit']);
+    s.pi.stopCapture();
+  });
+
+  it('runs /help at once when the REPL can run it, and does not queue it', async () => {
+    const ran: string[] = [];
+    const s = setup((l) => { ran.push(l); }); restoreFn = s.restore; start(s);
+    s.feed('/help'); s.feed('\r');
+    await Promise.resolve(); await Promise.resolve();
+    expect(ran).toEqual(['/help']);
+    expect(s.pi.hasQueuedMessages()).toBe(false);
+    s.pi.stopCapture();
+  });
+
+  it('without a run-now handler /help is queued, never lost', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('/help'); s.feed('\r');
+    expect(s.pi.getQueuedMessages()).toEqual(['/help']);
+    s.pi.stopCapture();
+  });
+
+  it('arrow keys do not become text, and stopCapture removes the rows and restores stdout.write', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed(`${ESC}[A`);
+    expect((s.pi as any).currentInput).toBe('');
+    s.pi.stopCapture();
+    expect(process.stdout.write).toBe(s.original);
+  });
+
+  it('mutes the readline echo while the rows are up and restores it after', () => {
+    const calls: boolean[] = [];
+    const s = setup(); restoreFn = s.restore;
+    const pi = new PersistentInput({ getStatusState: () => ({}), theme: {}, onEchoMute: (m) => calls.push(m) });
+    vi.spyOn(process.stdin, 'resume').mockReturnValue(process.stdin);
+    vi.spyOn(process.stdin, 'on').mockReturnValue(process.stdin);
+    vi.spyOn(process.stdin, 'removeListener').mockReturnValue(process.stdin);
+    pi.startCapture(); pi.stopCapture();
+    expect(calls).toEqual([true, false]);
+  });
+
+  it('draws nothing when stdout is not a terminal', () => {
+    const s = setup(); restoreFn = s.restore;
+    Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true });
+    start(s);
+    expect(s.written.join('')).not.toContain('Type next message');
+    s.pi.stopCapture();
+  });
+});
+
+describe('PersistentInput pause / resume (approval dialog)', () => {
+  it('pause lifts the rows and lets dialog output through untouched; resume puts the rows back; the wrapper and the echo mute stay for the turn', () => {
+    const calls: boolean[] = [];
+    const s = setup(); restoreFn = s.restore;
+    const pi = new PersistentInput({ getStatusState: () => ({}), theme: {}, onEchoMute: (m) => calls.push(m) });
+    vi.spyOn(process.stdin, 'resume').mockReturnValue(process.stdin);
+    vi.spyOn(process.stdin, 'on').mockReturnValue(process.stdin);
+    vi.spyOn(process.stdin, 'removeListener').mockReturnValue(process.stdin);
+    pi.startCapture();
+    const wrapper = process.stdout.write;
+    s.written.length = 0;
+    pi.pause();
+    expect(s.written.join('')).toContain(`${ESC}[J`); // rows lifted
+    s.written.length = 0;
+    process.stdout.write('DIALOG TEXT\n');
+    expect(s.written).toEqual(['DIALOG TEXT\n']); // nothing added around a dialog's own output
+    expect(process.stdout.write).toBe(wrapper);
+    expect(calls).toEqual([true]); // echo stays muted while the dialog owns the keys
+    s.written.length = 0;
+    pi.resume();
+    expect(s.written.join('')).toContain('Type next message (will queue)');
+    // streaming output is wrapped again after resume
+    s.written.length = 0;
+    pi.writeOutput('after\n');
+    expect(s.written.join('')).toContain(`${ESC}[J`);
+    pi.stopCapture();
+    expect(calls).toEqual([true, false]);
+    expect(process.stdout.write).toBe(s.original);
+  });
+});
+
+describe('cell width', () => {
+  it('counts wide characters as 2, marks as 0', () => {
+    expect(cellWidth('a')).toBe(1);
+    expect(cellWidth('日')).toBe(2);
+    expect(cellWidth('テ')).toBe(2);
+    expect(cellWidth('✓')).toBe(1);
+    expect(cellWidth('⚡')).toBe(2);
+    expect(cellWidth('🚀')).toBe(2);
+    expect(cellWidth('\u0301')).toBe(0);
+    expect(stringCells('日本語 テスト ✓')).toBe(6 + 1 + 6 + 1 + 1);
+  });
+
+  it('a wrapped or wide row restores the right column', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.written.length = 0;
+    s.pi.writeOutput('x'.repeat(100)); // 80 wide: wraps, 20 on the last row
+    s.written.length = 0;
+    s.pi.writeOutput('y');
+    expect(s.written.join('')).toContain(`${ESC}[2A${ESC}[21G${ESC}[J`);
+    s.pi.stopCapture();
+  });
+
+  it('a row that is exactly full takes its wrap before the rows are drawn, and the next newline is not doubled', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.written.length = 0;
+    s.pi.writeOutput('z'.repeat(80));
+    expect(s.written.join('')).toContain('z'.repeat(80) + '\r\n');
+    s.written.length = 0;
+    s.pi.writeOutput('\nnext');
+    const out = s.written.join('');
+    expect(out).toContain(`\r${ESC}[Jnext`); // lifted to column 0 of the wrapped row, then the text, no extra newline between
+    s.pi.stopCapture();
+  });
+});
+
+describe('hand-over of unsent text', () => {
+  it('text typed but not submitted is returned once for the next prompt, and survives a following turn', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('half typed');
+    s.pi.stopCapture();
+    // a queued message starts the next turn right away: the text is still there
+    s.pi.startCapture();
+    s.pi.stopCapture();
+    expect(s.pi.takeUnsubmitted()).toBe('half typed');
+    expect(s.pi.takeUnsubmitted()).toBe('');
+  });
+
+  it('a submitted line is not handed over', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('send me'); s.feed('\r');
+    s.pi.stopCapture();
+    expect(s.pi.takeUnsubmitted()).toBe('');
+    expect(s.pi.getQueuedMessages()).toEqual(['send me']);
+  });
+});
+
+
+import { truncateCells } from './cellWidth.js';
+describe('truncateCells', () => {
+  it('cuts by cells, keeps colour sequences, and leaves a short string alone', () => {
+    expect(truncateCells('hello', 10)).toBe('hello');
+    expect(truncateCells('hello world', 5)).toBe('hello\u001b[0m');
+    expect(truncateCells('日本語テスト', 5)).toBe('日本\u001b[0m');
+    expect(truncateCells('\u001b[31mred text\u001b[0m', 3)).toBe('\u001b[31mred\u001b[0m');
+    expect(truncateCells('abc', 0)).toBe('');
+  });
+});

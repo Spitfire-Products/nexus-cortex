@@ -117,6 +117,9 @@ if (shouldShowOnboarding()) {
 }
 
 // Render the app
+// Every Ink frame is one synchronized-output write on a terminal (ignored where the mode is unknown; never on a pipe).
+const { installSyncOutput } = await import('../dist/ui/syncOutput.js');
+installSyncOutput();
 const { waitUntilExit } = render(
   React.createElement(CortexApp, {
     modelId,

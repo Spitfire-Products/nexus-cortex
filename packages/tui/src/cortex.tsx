@@ -9,6 +9,7 @@
  * - Mouse support (future)
  */
 
+import { installSyncOutput } from './ui/syncOutput.js';
 import React, { useState, useEffect, useCallback } from 'react';
 import { tuiRenderOptions } from './ink-ui/renderOptions.js';
 import { render, Box, Text, Static, useApp, useInput } from 'ink';
@@ -443,5 +444,6 @@ if (shouldShowOnboarding()) {
   markOnboardingShown();
 }
 
-// Render the app
+// Render the app (each Ink frame is one synchronized-output write on a terminal; see ui/syncOutput.ts)
+installSyncOutput();
 render(<CortexApp />, tuiRenderOptions()); // R265

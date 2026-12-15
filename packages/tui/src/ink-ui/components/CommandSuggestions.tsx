@@ -4,9 +4,10 @@
  * Displays fuzzy-matched command suggestions as user types.
  */
 
-import React from 'react';
+import React, { useRef } from 'react';
 import { Box, Text } from 'ink';
 import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
+import { windowOffset, visibleRowsFor } from '../../ui/menuWindow.js';
 import type { FlatCommand } from '../commands/slashCommands.js';
 
 export interface CommandSuggestionsProps {
@@ -36,43 +37,46 @@ export const CommandSuggestions: React.FC<CommandSuggestionsProps> = ({
   selectedIndex,
   maxVisible = 8,
 }) => {
+  const offsetRef = useRef(0); // before the early return: hooks must run on every render
   if (suggestions.length === 0) {
     return null;
   }
 
-  // Calculate scroll offset to keep selected item visible
-  const scrollOffset = Math.max(0, Math.min(
-    selectedIndex - Math.floor(maxVisible / 2),
-    suggestions.length - maxVisible
-  ));
+  // The list moves only when the selection leaves the window (no re-centring under the cursor), and the box keeps ONE height
+  // while it is open: blank rows pad a short list, and the two "more" rows are always reserved when the list scrolls.
+  const rows = process.stdout.rows;
+  const paneRows = rows && rows > 0 ? rows : 24;
+  const compact = paneRows - 7 - 1 < 7 + 3; // too short for the bordered box: plain rows only
+  const fit = visibleRowsFor(paneRows, 7, compact ? 0 : 7, maxVisible);
+  const scrollOffset = windowOffset(selectedIndex, offsetRef.current, suggestions.length, fit);
+  offsetRef.current = scrollOffset;
 
-  const visibleSuggestions = suggestions.slice(
-    scrollOffset,
-    scrollOffset + maxVisible
-  );
+  const visibleSuggestions = suggestions.slice(scrollOffset, scrollOffset + fit);
+  const padRows = Math.max(0, fit - visibleSuggestions.length);
 
+  const scrolls = !compact && suggestions.length > fit;
   const showUpArrow = scrollOffset > 0;
-  const showDownArrow = scrollOffset + maxVisible < suggestions.length;
+  const showDownArrow = scrollOffset + fit < suggestions.length;
 
   return (
     <Box
       flexDirection="column"
-      borderStyle="single"
+      borderStyle={compact ? undefined : 'single'}
       borderColor={Colors.AccentCyan}
-      paddingX={1}
-      marginBottom={1}
+      paddingX={compact ? 0 : 1}
+      marginBottom={compact ? 0 : 1}
     >
       {/* Header */}
-      <Box marginBottom={0}>
+      {!compact && <Box marginBottom={0}>
         <Text dimColor>
           Commands ({suggestions.length})
         </Text>
-      </Box>
+      </Box>}
 
       {/* Scroll indicator up */}
-      {showUpArrow && (
+      {scrolls && (
         <Box>
-          <Text dimColor>  ▲ more</Text>
+          <Text dimColor>{showUpArrow ? '  ▲ more' : ' '}</Text>
         </Box>
       )}
 
@@ -90,10 +94,10 @@ export const CommandSuggestions: React.FC<CommandSuggestionsProps> = ({
             </Text>
 
             {/* Category icon */}
-            <Text> {icon} </Text>
+            <Box flexShrink={0}><Text> {icon} </Text></Box>
 
             {/* Command path */}
-            <Box width={20}>
+            <Box width={20} flexShrink={0}>
               <Text
                 color={isSelected ? Colors.AccentCyan : Colors.AccentGreen}
                 bold={isSelected}
@@ -115,19 +119,27 @@ export const CommandSuggestions: React.FC<CommandSuggestionsProps> = ({
         );
       })}
 
+      {Array.from({ length: padRows }, (_, i) => (
+        <Box key={`pad-${i}`}>
+          <Text> </Text>
+        </Box>
+      ))}
+
       {/* Scroll indicator down */}
-      {showDownArrow && (
+      {scrolls && (
         <Box>
-          <Text dimColor>  ▼ more</Text>
+          <Text dimColor>{showDownArrow ? '  ▼ more' : ' '}</Text>
         </Box>
       )}
 
       {/* Footer hints */}
-      <Box marginTop={0} borderStyle={undefined}>
-        <Text dimColor>
-          ↑↓ select • Tab complete • Enter execute • Esc close
-        </Text>
-      </Box>
+      {!compact && (
+        <Box marginTop={0} borderStyle={undefined}>
+          <Text dimColor>
+            ↑↓ select • Tab complete • Enter execute • Esc close
+          </Text>
+        </Box>
+      )}
     </Box>
   );
 };

@@ -7,6 +7,8 @@
 
 import { renderStatusLine, type StatusLineState } from './SplashScreen.js';
 import { slashCommandAutocomplete } from './SlashCommandAutocomplete.js';
+import { stringCells, truncateCells } from './cellWidth.js';
+import { syncFrame } from './syncOutput.js';
 
 // ANSI escape codes
 const ESC = '\x1b';
@@ -36,34 +38,9 @@ const PASTE_END = `${CSI}201~`;
  * Wide characters (emoji, CJK) take 2 columns
  */
 function getDisplayWidth(str: string): number {
-  let width = 0;
-  for (const char of str) {
-    const code = char.codePointAt(0) || 0;
-    // Wide characters: CJK, emoji, fullwidth
-    if (
-      (code >= 0x1100 && code <= 0x115F) ||   // Hangul Jamo
-      (code >= 0x2E80 && code <= 0x9FFF) ||   // CJK
-      (code >= 0xAC00 && code <= 0xD7A3) ||   // Hangul Syllables
-      (code >= 0xF900 && code <= 0xFAFF) ||   // CJK Compatibility
-      (code >= 0xFE10 && code <= 0xFE1F) ||   // Vertical forms
-      (code >= 0xFE30 && code <= 0xFE6F) ||   // CJK Compatibility Forms
-      (code >= 0xFF00 && code <= 0xFF60) ||   // Fullwidth
-      (code >= 0xFFE0 && code <= 0xFFE6) ||   // Fullwidth symbols
-      (code >= 0x1F300 && code <= 0x1F9FF) || // Emoji
-      (code >= 0x20000 && code <= 0x2FFFF)    // CJK Extension B+
-    ) {
-      width += 2;
-    } else if (code >= 0x20) {
-      width += 1;
-    }
-    // Control characters (< 0x20) have width 0
-  }
-  return width;
+  return stringCells(str);
 }
 
-/**
- * Get display width up to a character position (for cursor positioning)
- */
 function getDisplayWidthUpTo(str: string, charPos: number): number {
   return getDisplayWidth(str.slice(0, charPos));
 }
@@ -223,6 +200,8 @@ export interface RawInputOptions {
   onToggleAutoApprove?: () => void;
   onToggleDocuments?: () => void;
   onEscape?: () => void;
+  /** Text already in the input line when it opens, cursor at its end (what was typed during the turn that just ended). */
+  initialValue?: string;
 }
 
 // Track frame state for redraws
@@ -253,10 +232,14 @@ function drawInputFrame(
   options: RawInputOptions
 ): void {
   const theme = options.theme;
+  // The whole frame is built first and written ONCE (inside synchronized-output markers where the terminal knows them).
+  const parts: string[] = [];
+  const w = (text: string) => { parts.push(text); };
   const termWidth = process.stdout.columns || 80;
   const borderWidth = Math.min(70, termWidth);
-  const statusLine = renderStatusLine(options.getStatusState());
-  const shortcuts = ' / commands • ←→↑↓ nav • ⌥←→ word • ⌥↑↓ 5 lines • ⌥⌫ del word';
+  // Rows wider than the pane wrap, and the frame arithmetic counts one terminal row per frame row: cut them to the width.
+  const statusLine = truncateCells(renderStatusLine(options.getStatusState()), Math.max(1, termWidth - 1));
+  const shortcuts = truncateCells(' / commands • ←→↑↓ nav • ⌥←→ word • ⌥↑↓ 5 lines • ⌥⌫ del word', Math.max(1, termWidth - 1));
 
   const prefixWidth = 3; // " > "
   const prefix = theme.colors.info(' > ');
@@ -265,7 +248,8 @@ function drawInputFrame(
   const metrics = getMultilineMetrics(inputLine, cursorPos, termWidth, prefixWidth);
   const inputLinesCount = metrics.totalVisualLines;
 
-  // Get autocomplete popup lines (if visible)
+  // Get autocomplete popup lines (if visible); the list shrinks to fit this pane (input frame = 2 borders + input + shortcuts + status)
+  slashCommandAutocomplete.setLayout(process.stdout.rows, inputLinesCount + 4);
   const autocompleteLines = slashCommandAutocomplete.render();
   const autocompleteLineCount = autocompleteLines.length;
 
@@ -273,9 +257,9 @@ function drawInputFrame(
   // Use tracked cursor position for accurate repositioning
   if (lastFrameTotalLines > 0 && lastCursorRowInFrame > 0) {
     // Move to start of line first
-    process.stdout.write('\r');
+    w('\r');
     // Move up from cursor's current row to top of frame
-    process.stdout.write(ANSI.cursorUp(lastCursorRowInFrame));
+    w(ANSI.cursorUp(lastCursorRowInFrame));
   }
 
   // Calculate total lines this frame will use
@@ -285,66 +269,64 @@ function drawInputFrame(
 
   // Draw autocomplete popup (if visible) - above the input box
   for (const line of autocompleteLines) {
-    process.stdout.write(ANSI.clearLine);
-    process.stdout.write(line + '\n');
+    w(ANSI.clearLine);
+    w(line + '\n');
   }
 
   // Draw top border
-  process.stdout.write(ANSI.clearLine);
-  process.stdout.write(theme.dimmed('─'.repeat(borderWidth)) + '\n');
+  w(ANSI.clearLine);
+  w(theme.dimmed('─'.repeat(borderWidth)) + '\n');
 
   // Draw input line(s) - terminal handles wrapping naturally
   // For multiline input, we need to clear each line as we go
   const inputLines = inputLine.split('\n');
   for (let i = 0; i < inputLines.length; i++) {
-    process.stdout.write(ANSI.clearLine);
+    w(ANSI.clearLine);
     if (i === 0) {
-      process.stdout.write(prefix + inputLines[i]);
+      w(prefix + inputLines[i]);
     } else {
-      process.stdout.write(inputLines[i]);
+      w(inputLines[i]);
     }
-    process.stdout.write(ANSI.clearToEnd);
+    w(ANSI.clearToEnd);
     if (i < inputLines.length - 1) {
-      process.stdout.write('\n');
+      w('\n');
     }
   }
 
   // Move to next line after input
-  process.stdout.write('\n');
+  w('\n');
 
   // Draw bottom border
-  process.stdout.write(ANSI.clearLine);
-  process.stdout.write(theme.dimmed('─'.repeat(borderWidth)) + '\n');
+  w(ANSI.clearLine);
+  w(theme.dimmed('─'.repeat(borderWidth)) + '\n');
 
   // Draw shortcuts
-  process.stdout.write(ANSI.clearLine);
-  process.stdout.write(theme.dimmed(shortcuts) + '\n');
+  w(ANSI.clearLine);
+  w(theme.dimmed(shortcuts) + '\n');
 
   // Draw status line
-  process.stdout.write(ANSI.clearLine);
-  process.stdout.write(statusLine + ANSI.clearToEnd);
+  w(ANSI.clearLine);
+  w(statusLine + ANSI.clearToEnd);
 
-  // Clear any extra lines below (in case previous input was longer or autocomplete was visible)
-  const extraLinesToClear = 5 + (autocompleteLineCount > 0 ? 15 : 0); // Extra space for autocomplete
-  for (let i = 0; i < extraLinesToClear; i++) {
-    process.stdout.write('\n' + ANSI.clearLine);
-  }
-  // Move back up past the extra cleared lines
-  process.stdout.write(ANSI.cursorUp(extraLinesToClear));
+  // Erase whatever the previous (taller) frame left below, without printing newlines: newlines at the bottom of the pane scroll it,
+  // and a tall popup then scrolled itself off the top.
+  w(ANSI.clearScreenDown);
 
   // Move cursor back to input line
   // From status line, go up: shortcuts(1) + bottom border(1) + input lines to reach first input row
   // Then we'll move down to the correct row within input
   const linesUp = 3 + (inputLinesCount - 1);
-  process.stdout.write(ANSI.cursorUp(linesUp));
+  w(ANSI.cursorUp(linesUp));
 
   // Move down to correct visual row within input
   if (metrics.cursorVisualRow > 0) {
-    process.stdout.write(ANSI.cursorDown(metrics.cursorVisualRow));
+    w(ANSI.cursorDown(metrics.cursorVisualRow));
   }
 
   // Move to correct column (1-indexed for ANSI)
-  process.stdout.write(ANSI.cursorToColumn(metrics.cursorVisualCol + 1));
+  w(ANSI.cursorToColumn(metrics.cursorVisualCol + 1));
+
+  process.stdout.write(syncFrame(parts.join('')));
 
   // Track where cursor ends up (row within frame, 0-indexed from top)
   // Cursor is at: autocomplete lines + top border (row 0) + 1 + cursorVisualRow
@@ -399,8 +381,8 @@ function clearInputFrame(input: string, theme: any): void {
  */
 export function rawQuestion(options: RawInputOptions): Promise<string> {
   return new Promise((resolve) => {
-    let input = '';
-    let cursorPos = 0;
+    let input = options.initialValue ?? '';
+    let cursorPos = input.length;
     let historyIndex = -1;  // -1 means not browsing history
     let drawTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -458,6 +440,9 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
         // Ignore errors if stdin is already closed or in unexpected state
       }
     }
+    // An Ink overlay (config / model / theme menus) unrefs stdin when it unmounts; with nothing else holding the event loop the
+    // process then exits right after the overlay closes. Take the reference back whenever a prompt opens.
+    try { (process.stdin as any).ref?.(); } catch { /* not a handle-backed stream */ }
     process.stdin.resume();
 
     // Helper to update autocomplete suggestions after input changes
