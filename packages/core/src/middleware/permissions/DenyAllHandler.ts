@@ -44,6 +44,8 @@ export interface DenyAllHandlerOptions {
 export class DenyAllHandler implements ApprovalHandler {
   private options: Required<DenyAllHandlerOptions>;
   private denialCount = 0;
+  /** Nobody is asked: a "no" from this handler is a policy, not a person's refusal (PermissionsMiddleware.handlerCanRefuse). */
+  readonly neverAsks = true;
 
   constructor(options: DenyAllHandlerOptions = {}) {
     this.options = {

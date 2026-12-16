@@ -155,6 +155,7 @@ export class IPCApprovalHandler implements ApprovalHandler {
             toolName: request.toolName,
             toolInput: request.toolInput,
             reason: request.reason,
+            ...(request.personReason ? { personReason: request.personReason } : {}),
             timestamp: request.timestamp.toISOString(),
           },
         });

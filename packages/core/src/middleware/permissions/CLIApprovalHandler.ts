@@ -10,6 +10,7 @@
 import type {
   ApprovalAnswer, ApprovalHandler, ApprovalRequest, ApprovalScope,
 } from '../contracts/MiddlewareContracts.js';
+import { describeApproval } from '../../commands/approvalPresentation.js';
 
 /**
  * Options for CLI approval handler
@@ -102,6 +103,11 @@ export class CLIApprovalHandler implements ApprovalHandler {
     this.onBeforeApproval = options.onBeforeApproval;
     this.onAfterApproval = options.onAfterApproval;
     this.onRenderPreview = options.onRenderPreview;
+  }
+
+  /** Without a terminal nothing can be asked: the "no" below is a policy, not a person's refusal (PermissionsMiddleware.handlerCanRefuse). */
+  get neverAsks(): boolean {
+    return typeof process !== 'undefined' && !!process.stdin && !process.stdin.isTTY;
   }
 
   /**
@@ -218,7 +224,12 @@ export class CLIApprovalHandler implements ApprovalHandler {
       }
 
       // Show prompt — initial render with cursor on option 1
-      console.log(`\n Do you want to ${actionVerb} ${fileName}?${statusHint}`);
+      // A shell command is named as a WHOLE ("a shell command (4 parts; writes files)"), never by its first token; its flags get one line.
+      const shown = request.toolName === 'Bash' ? describeApproval(request) : undefined;
+      const question = shown && shown.commandText ? shown.question : `Do you want to ${actionVerb} ${fileName}?`;
+      const flagLines = shown && shown.flagLine ? 1 : 0;
+      console.log(`\n ${question}${statusHint}`);
+      if (flagLines) console.log(` ${shown!.flagLine}`);
       console.log(` > 1. Yes`);
       console.log(` 2. Yes, auto-approve all actions this session (shift+tab to toggle)`);
       console.log(` 3. No, skip this operation (esc)`);
@@ -235,7 +246,7 @@ export class CLIApprovalHandler implements ApprovalHandler {
         }
 
         // Clear the prompt (5 lines: empty line + question + 3 options)
-        this.clearPrompt(5);
+        this.clearPrompt(5 + flagLines);
 
         switch (response) {
           case '1':
@@ -263,7 +274,7 @@ export class CLIApprovalHandler implements ApprovalHandler {
             return false;
         }
       } catch (error: any) {
-        this.clearPrompt(5);
+        this.clearPrompt(5 + flagLines);
         if (process.env.DEBUG === 'true') {
           console.log(`[Approval] CATCH: ${error.message}`);
         }

@@ -1602,6 +1602,15 @@
         "kind": "flag-true"
       }
     },
+    "CORTEX_NOOP_FINISH": {
+      "defaultValue": "off",
+      "rules": [],
+      "meta": {
+        "what": "on = a SHORT final message that says nothing was actionable (\"Same state - no mail, ending the turn\", \"Nothing actionable\", \"No new mail\") ends the turn ONCE: no EndTurn nudge, no citation / requirements / judge review of its EndTurn, no announce-then-stop correction, no surrender / budget nudge. Never after an edit, a read / search / web turn, an error report or in a sub-agent. off (default; ON in the user-* profiles and in scheduled runs) = byte-identical requests",
+        "group": "Guards (the protection stack — see CONFIG_AUDIT_2026-08-31)",
+        "kind": "value"
+      }
+    },
     "CORTEX_OPENAI_CACHE_KEY": {
       "defaultValue": "off",
       "rules": [],

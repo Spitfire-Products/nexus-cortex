@@ -151,3 +151,27 @@ describe('CLIApprovalHandler — the existing three-option prompt is unchanged',
     await p;
   });
 });
+
+describe('CLIApprovalHandler — a shell command is named as a whole (2026-12-16)', () => {
+  const field = (): ApprovalRequest => ({
+    toolName: 'Bash', toolInput: { command: "pwd && printf 'hello' > probe42.txt && ls -l probe42.txt && cat probe42.txt" }, reason: 'Bash command requires approval', timestamp: new Date(),
+  });
+  it('the question covers the whole command and the flag line names the write', async () => {
+    const p = handler().requestApproval(field());
+    await tick();
+    const text = printed();
+    expect(text).toContain('Do you want to run a shell command (4 parts; writes files)?');
+    expect(text).not.toContain('Do you want to run file?');
+    expect(text).toContain('Flags: writes probe42.txt');
+    stdin.emit('data', Buffer.from('3'));
+    await p;
+  });
+  it('a harmless single command keeps one clean question and no flag line', async () => {
+    const p = handler().requestApproval({ toolName: 'Bash', toolInput: { command: 'ls -la' }, reason: 'x', timestamp: new Date() });
+    await tick();
+    expect(printed()).toContain('Do you want to run ls -la?');
+    expect(printed()).not.toContain('Flags:');
+    stdin.emit('data', Buffer.from('3'));
+    await p;
+  });
+});

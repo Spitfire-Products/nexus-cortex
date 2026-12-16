@@ -95,6 +95,8 @@ export function jobInvocation(j: ScheduleJob, cortexJs: string): { args: string[
   if (j.yolo) env.YOLO = 'true';
   // a scheduled turn is the case the announce-then-stop guard exists for: nobody is there to continue a turn that ends on a promise
   env.CORTEX_ANNOUNCE_STOP_GUARD = process.env.CORTEX_ANNOUNCE_STOP_GUARD || 'on';
+  // ... and the idle poll that has nothing to do is the case the end-of-turn guards must not re-prompt (noOpFinish.ts)
+  env.CORTEX_NOOP_FINISH = process.env.CORTEX_NOOP_FINISH || 'on';
   // a fresh scheduled session starts with SessionStart source=schedule (lifecycle hooks; cli/bin/cortex.js passes it to POST /sessions/new)
   if (!j.session) env.CORTEX_SESSION_SOURCE = 'schedule';
   return { args, env };

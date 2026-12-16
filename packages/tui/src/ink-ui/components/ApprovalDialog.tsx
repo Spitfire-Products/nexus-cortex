@@ -7,10 +7,10 @@
  */
 
 import React from 'react';
-import { Box, Text, useInput } from 'ink';
+import { Box, Text, useInput, useStdout } from 'ink';
 import type { PendingApproval } from '../hooks/useReactApprovalHandler.js';
 import { choicesForRequest, isLoadSessionRequest } from '../approvalChoices.js';
-import { decideApprovalKey, initialApprovalInputState, approvalStrayHint, type ApprovalInputState } from '@nexus-cortex/core';
+import { decideApprovalKey, initialApprovalInputState, approvalStrayHint, describeApproval, COMMAND_LINE_CAP, type ApprovalInputState } from '@nexus-cortex/core';
 import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
 
 export interface ApprovalDialogProps {
@@ -20,47 +20,6 @@ export interface ApprovalDialogProps {
   onApproveAndYolo: () => void;
   /** Answer with a specific choice (the four-way load_session dialog). Omitted → the three legacy buttons only. */
   onChoose?: (choice: import('../approvalChoices.js').ApprovalChoice) => void;
-}
-
-/**
- * Extract a display-friendly file name from tool input
- */
-function extractFileName(toolInput: any): string {
-  if (toolInput?.file_path) {
-    const parts = toolInput.file_path.split('/');
-    return parts[parts.length - 1] || toolInput.file_path;
-  }
-  if (toolInput?.path) {
-    const parts = toolInput.path.split('/');
-    return parts[parts.length - 1] || toolInput.path;
-  }
-  if (toolInput?.command) {
-    // For bash commands, show first part
-    const cmd = toolInput.command.split(' ')[0];
-    return cmd || 'command';
-  }
-  return 'operation';
-}
-
-/**
- * Get action verb based on tool name
- */
-function getActionVerb(toolName: string): string {
-  switch (toolName) {
-    case 'Write':
-      return 'create';
-    case 'Edit':
-      return 'edit';
-    case 'Read':
-      return 'read';
-    case 'Bash':
-      return 'run';
-    case 'Glob':
-    case 'Grep':
-      return 'search';
-    default:
-      return 'execute';
-  }
 }
 
 /**
@@ -74,15 +33,25 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
   onChoose,
 }) => {
   const { request } = pendingApproval;
-  const fileName = extractFileName(request.toolInput);
-  const actionVerb = getActionVerb(request.toolName);
+  // What the dialog says is decided in core (commands/approvalPresentation.ts): the question names the WHOLE action, the command text is shown
+  // in full (wrapped, capped to the terminal), plain flags name what it could write / delete / reach, the reason is the short person sentence.
+  const { stdout } = useStdout();
+  const cols = stdout?.columns ?? 80;
+  const rows = stdout?.rows ?? 24;
+  const [expanded, setExpanded] = React.useState(false);
+  const cap = Math.max(4, Math.min(COMMAND_LINE_CAP, rows - 20));
+  const present = React.useMemo(
+    () => describeApproval(request, { width: Math.max(20, cols - 8), expanded, maxLines: cap }),
+    [request, cols, expanded, cap],
+  );
+  const expandable = !expanded && present.hiddenLines > 0;
 
   // A load_session request asks the four-way question (once / session / always / no); everything else keeps the legacy three.
   const loadSession = isLoadSessionRequest(request);
   const choices = choicesForRequest(request);
   // Key policy: the one pure decision in core (commands/approvalInput.ts). Only the dialog's own keys answer; text typed into it and a Return
   // after that text decide nothing; keys in the first moments are type-ahead for the composer and are dropped; Esc / Ctrl+C always deny.
-  const mode = React.useMemo(() => (loadSession ? { listCount: choices.length } : {}), [loadSession, choices.length]);
+  const mode = React.useMemo(() => (loadSession ? { listCount: choices.length } : { expandable }), [loadSession, choices.length, expandable]);
   const keyState = React.useRef<ApprovalInputState>(initialApprovalInputState(Date.now()));
   const [view, setView] = React.useState<ApprovalInputState>(keyState.current);
   const answered = React.useRef(false);
@@ -90,6 +59,7 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
   React.useEffect(() => {
     keyState.current = initialApprovalInputState(Date.now());
     answered.current = false;
+    setExpanded(false);
     setView(keyState.current);
   }, [pendingApproval]);
 
@@ -117,6 +87,7 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
       case 'yolo': answered.current = true; onApproveAndYolo(); return;
       case 'deny': answered.current = true; if (loadSession) refuse(); else onDeny(); return;
       case 'choose': answered.current = true; pick(r.index ?? 0); return;
+      case 'expand': setExpanded(true); return;
       default: return;
     }
   });
@@ -143,25 +114,32 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
       {/* Question */}
       <Box marginBottom={1}>
         <Text>
-          Do you want to{' '}
-          <Text color={Colors.AccentCyan}>{actionVerb}</Text>
-          {' '}
-          <Text color={Colors.White} bold>{fileName}</Text>
-          ?
+          <Text color={Colors.White} bold>{present.question}</Text>
         </Text>
       </Box>
 
       {/* Tool details */}
       <Box marginBottom={1} flexDirection="column">
         <Text dimColor>Tool: {request.toolName}</Text>
-        {request.toolInput?.file_path && (
-          <Text dimColor>Path: {request.toolInput.file_path}</Text>
+        {present.path !== '' && (
+          <Text dimColor wrap="wrap">Path: {present.path}</Text>
         )}
-        {request.toolInput?.command && (
-          <Text dimColor>Command: {request.toolInput.command.substring(0, 80)}{request.toolInput.command.length > 80 ? '...' : ''}</Text>
+        {present.commandText !== '' && (
+          <Box flexDirection="column">
+            <Text dimColor>Command:</Text>
+            {present.commandLines.map((line, i) => (
+              <Text key={`cmd-${i}`} dimColor={false} wrap="truncate-end">{'  ' + line}</Text>
+            ))}
+            {present.hiddenLines > 0 && (
+              <Text color={Colors.AccentYellow}>{`  … ${present.hiddenLines} more line${present.hiddenLines === 1 ? '' : 's'} (press e to show all)`}</Text>
+            )}
+          </Box>
         )}
-        {request.reason && (
-          <Text dimColor>Reason: {request.reason}</Text>
+        {present.flagLine !== '' && (
+          <Text color={Colors.AccentYellow} wrap="wrap">{present.flagLine}</Text>
+        )}
+        {present.reason !== '' && (
+          <Text dimColor wrap="wrap">Reason: {present.reason}</Text>
         )}
         {request.tier === 'blacklist' && (
           <Text color={Colors.AccentYellow}>
@@ -174,7 +152,7 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
       {loadSession ? (
         <Box flexDirection="column">
           <Text>
-            {request.reason}
+            {present.reason || request.reason}
           </Text>
           {choices.map((c, i) => (
             <Text key={`${c.value}-${i}`}>
@@ -202,7 +180,7 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
       {/* Hint */}
       <Box marginTop={1}>
         <Text dimColor italic={!stray} color={stray ? Colors.AccentYellow : undefined}>
-          {stray ? hint : loadSession ? 'Press 1-4, ↑/↓ + Enter, or Esc' : 'Press 1/2/3, y/n, Enter, or Esc'}
+          {stray ? hint : loadSession ? 'Press 1-4, ↑/↓ + Enter, or Esc' : `Press 1/2/3, y/n, Enter, or Esc${expandable ? ' · e shows the whole command' : ''}`}
         </Text>
       </Box>
     </Box>

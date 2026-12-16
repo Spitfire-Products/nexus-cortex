@@ -74,7 +74,8 @@ export class WorkspaceBoundaryPolicy extends BasePermissionPolicy {
 
       const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(workingDir, raw);
       if (!this.isWithinRoots(resolved)) {
-        return this.deny(this.boundaryReason(context.toolName, raw, resolved), true /* canApprove */);
+        // `reason` is what the MODEL reads; the dialog shows `personReason` (one short sentence for the person).
+        return { ...this.deny(this.boundaryReason(context.toolName, raw, resolved), true /* canApprove */), personReason: `${resolved} is outside ${this.roots[0]}` } as PermissionDecision;
       }
     }
 

@@ -7,7 +7,7 @@ import { wakeStdinForInk } from './inkStdin.js';
 export type ApprovalResult = 'approve' | 'deny' | 'yolo';
 
 interface ApprovalDialogAppProps {
-  request: { toolName: string; toolInput: any; reason: string; timestamp: Date };
+  request: { toolName: string; toolInput: any; reason: string; personReason?: string; tier?: 'whitelist' | 'graylist' | 'blacklist'; autoApproveOn?: boolean; timestamp: Date };
   onComplete: (result: ApprovalResult) => void;
 }
 
@@ -31,7 +31,7 @@ const ApprovalDialogApp: React.FC<ApprovalDialogAppProps> = ({
 };
 
 export async function showApprovalDialog(
-  request: { toolName: string; toolInput: any; reason: string; timestamp: Date }
+  request: { toolName: string; toolInput: any; reason: string; personReason?: string; tier?: 'whitelist' | 'graylist' | 'blacklist'; autoApproveOn?: boolean; timestamp: Date }
 ): Promise<ApprovalResult> {
   return new Promise((resolve) => {
     const { unmount, clear, waitUntilExit } = render(

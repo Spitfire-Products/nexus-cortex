@@ -460,6 +460,7 @@ export class SubAgentProcessManager implements ISubAgentManager {
           toolName: payload.toolName,
           toolInput: payload.toolInput,
           reason: `[Sub-Agent: ${state.agentName}] ${payload.reason}`,
+          ...(payload.personReason ? { personReason: `[Sub-Agent: ${state.agentName}] ${payload.personReason}` } : {}),
           timestamp: new Date(payload.timestamp),
         })).approved;
       } catch (error) {

@@ -56,7 +56,7 @@ export async function scheduleCli(op: string, tag: string | undefined, o: Record
     case 'enable': case 'disable': saveJobs(file, jobs.map((j) => j.tag === tag ? { ...j, enabled: op === 'enable' } : j)); console.log(`[schedule] ${op}d ${tag}`); return;
     case 'list': {
       if (!jobs.length) { console.log('[schedule] no jobs (cortex schedule add …)'); return; }
-      for (const j of jobs) console.log(`${j.enabled === false ? 'off' : 'on '} ${j.tag}  ${j.everyMin >= 1 ? `every ${j.everyMin} min` : 'start-only'}${j.runAtStart ? ' · at start' : ''}${j.mailOnly ? (needsWhen(j) ? ' · needs --when (legacy mail-only job)' : ' · legacy mail-only') : ''}${j.when ? ` · when: ${j.when}` : ''}${j.yolo ? ' · yolo' : ''} · last ${j.lastRunMs ? new Date(j.lastRunMs).toISOString() : 'never'}${j.lastRc !== undefined ? ` rc ${j.lastRc}` : ''}`);
+      for (const j of jobs) console.log(`${j.enabled === false ? 'off' : 'on '} ${j.tag}  ${j.everyMin >= 1 ? `every ${j.everyMin} min` : 'start-only'}${j.runAtStart ? ' · at start' : ''}${j.mailOnly ? (needsWhen(j) ? ' · needs --when (this job was made for mail only; it never fires without one)' : ' · fires only when mail is waiting') : ''}${j.when ? ` · when: ${j.when}` : ''}${j.yolo ? ' · yolo' : ''} · last ${j.lastRunMs ? new Date(j.lastRunMs).toISOString() : 'never'}${j.lastRc !== undefined ? ` rc ${j.lastRc}` : ''}`);
       { const ow = liveScheduleOwner(); if (ow) console.log(`runner: ${ow.ui} window (pid ${ow.pid}) runs due jobs in its session while open; the ticker stands down`); }
       console.log(`ticker: ${process.platform === 'darwin' ? (fs.existsSync(PLIST) ? 'launchd installed' : 'NOT installed (cortex schedule install)') : 'crontab (cortex schedule install)'} · log ${LOG}`);
       return;

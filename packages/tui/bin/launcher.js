@@ -13,7 +13,7 @@
 
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
+import { dirname, join, basename } from 'path';
 import { existsSync, realpathSync } from 'fs';
 import http from 'http';
 import { createRequire } from 'node:module';
@@ -57,6 +57,12 @@ if (process.stdout.isTTY) {
 // clobbering real injected env. A change to the loader lives in core, not here.
 const { bootstrapEnv } = await import('@nexus-cortex/core');
 const { loadedFrom: envLoadedFrom } = bootstrapEnv(PKG_ROOT);
+
+// The name this process was invoked as (fuzzycortex, or whatever the bin link is called): the help the CLI prints names it, not "cortex".
+const BIN = (() => {
+  const b = basename(String(process.argv[1] ?? '')).replace(/\.[cm]?js$/, '');
+  return b === 'launcher' || b === '' ? 'fuzzycortex' : b === 'launcher-dev' ? 'fuzzycortex-dev' : b;
+})();
 
 // Parse arguments
 const args = process.argv.slice(2);
@@ -427,12 +433,17 @@ async function launchCLI() {
     cmdArgs.push('--debug');
   }
 
+  // --help / --version print and end: no session was started, so nothing is cleared and no "Session ended" is claimed, and the usage line
+  // names the binary that was typed.
+  const informational = cliArgs.some((a) => a === '--help' || a === '-h' || a === '--version' || a === '-V' || a === '-v');
+
   // Start CLI
   // Set CORTEX_* env for the spawned CLI process
   cliProcess = spawn(command, cmdArgs, {
     stdio: 'inherit',
     env: {
       ...process.env,
+      ...(informational ? { CORTEX_PROG_NAME: process.env.CORTEX_PROG_NAME || BIN } : {}),
       CORTEX_MODE: mode,
       CORTEX_SERVER_URL: mode === 'server' ? finalServerUrl : '',
       CORTEX_ROOT: process.env.CORTEX_ROOT,
@@ -441,6 +452,10 @@ async function launchCLI() {
   });
 
   cliProcess.on('exit', (code) => {
+    if (informational) {
+      if (serverProcess && !serverProcess.killed) serverProcess.kill('SIGTERM');
+      process.exit(code || 0);
+    }
     // Brief delay to let CLI finish any final terminal cleanup
     setTimeout(() => {
       // Reset terminal state before writing exit messages

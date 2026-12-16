@@ -148,6 +148,9 @@ import { resolveLoopExitConfig, parseLoopExitVerdict } from '../training/loopExi
 import { shouldNudgeInaction, formatInactionNudge } from './inactionGuard.js';
 import { applyImageTtlForRequest } from './imageTtl.js';
 import { decideAnnounceStop, resolveAnnounceStopGuard } from './announceStopGuard.js';
+import { isNoOpFinish, noOpEvidence } from './noOpFinish.js';
+import { logTurnCheck } from './turnCheckLog.js';
+import { RefusalCounter, UserRefusalError, isUserRefusalError, buildRefusalToolResult, refusalSynthesisReminder } from './refusalPolicy.js';
 import { detectSurrenderText, resolveSurrenderNudgeMode, SURRENDER_REMINDER, detectOpenItemsText, buildBudgetContinueReminder } from './turnEndGuards.js';
 import { ModelRouterMatrix } from '../training/ModelRouterMatrix.js';
 import { classifyTask } from '../training/TaskClassifier.js';
@@ -1419,7 +1422,7 @@ export class CortexOrchestrator {
       this.specChecksMeta = { genLatencyMs: Date.now() - g0, refused, raw: rawChars, unparsable, ungrounded };
     } catch { this.specChecks = []; this.specChecksMeta = { genLatencyMs: Date.now() - g0, refused: 0, raw: 0 }; }
     if (store) void store.recordEvent({ sessionId, kind: 'spec_tests', toolName: 'EndTurn', detail: { checks: this.specChecks, ...this.specChecksMeta, at: cfg.specTestsAt, mentor: this.mentorWire('endturn-resolver', cfg.effort, 1200) } }).catch(() => {});
-    console.warn(`[EndTurnResolver] R174 SPEC-TESTS — ${this.specChecks.length} blind check(s) authored at ${cfg.specTestsAt} in ${this.specChecksMeta.genLatencyMs} ms (${this.specChecksMeta.refused} refused)`);
+    logTurnCheck(`[EndTurnResolver] R174 SPEC-TESTS — ${this.specChecks.length} blind check(s) authored at ${cfg.specTestsAt} in ${this.specChecksMeta.genLatencyMs} ms (${this.specChecksMeta.refused} refused)`);
     return this.specChecks;
   }
   /** R187: author the requirement ledger (task text + env report ONLY). Sets reqLedger/reqLedgerMeta; never throws. */
@@ -1441,7 +1444,7 @@ export class CortexOrchestrator {
       this.reqLedger = initLedger(safe); this.reqLedgerMeta = { genLatencyMs: Date.now() - g0, raw: (raw ?? '').length, refused };
     } catch { this.reqLedger = []; this.reqLedgerMeta = { genLatencyMs: Date.now() - g0, raw: 0, refused: 0 }; }
     if (store) void store.recordEvent({ sessionId, kind: 'requirement_ledger', toolName: 'EndTurn', detail: { lines: this.reqLedger.map((e) => ({ id: e.id, kind: e.kind, text: e.text, check: e.check })), ...this.reqLedgerMeta, mentor: this.mentorWire('endturn-resolver', cfg.effort, 2000) } }).catch(() => {});
-    console.warn(`[EndTurnResolver] R187 REQUIREMENT LEDGER — ${this.reqLedger.length} line(s) (${this.reqLedger.filter((e) => e.check).length} with checks, ${this.reqLedgerMeta.refused} refused) in ${this.reqLedgerMeta.genLatencyMs} ms`);
+    logTurnCheck(`[EndTurnResolver] R187 REQUIREMENT LEDGER — ${this.reqLedger.length} line(s) (${this.reqLedger.filter((e) => e.check).length} with checks, ${this.reqLedgerMeta.refused} refused) in ${this.reqLedgerMeta.genLatencyMs} ms`);
     return this.reqLedger;
   }
   /** R187: at lift, start authoring the ledger in the background (delivered to the writer by deliverLiftPlanAtLift when ready). */
@@ -1472,6 +1475,7 @@ export class CortexOrchestrator {
   ): Promise<void> {
     if (!resolveEndTurnResolver(process.env, (model as { endTurnResolver?: boolean }).endTurnResolver)) return;
     if (ev.endTurnCalled !== true) return; // gate rejected (or no EndTurn) — the resolver only vetoes PASSES
+    if (ev.noOpFinish) return; // CORTEX_NOOP_FINISH: a finish that says nothing was actionable has nothing for the judge to review
     if (!this.helperMiddleware?.evaluateEndTurn) return;
     const task = this.lastRealUserText();
     const cfg = resolveEndTurnResolverConfig();
@@ -1662,7 +1666,7 @@ export class CortexOrchestrator {
         }
         for (const p of verdict.reads.slice(0, 3)) { readResults.push(readFileSlice(judgeCwd, p)); investigateReads += 1; }
         evidenceRounds.push(formatEvidenceRound(round, checkResults, readResults));
-        console.warn(`[EndTurnResolver] R170 ${autoLoop ? 'AUTO-LOOP' : 'INVESTIGATE'} round ${round}/${cfg.toolRounds} — ${checkResults.length} check(s), ${readResults.length} read(s)`);
+        logTurnCheck(`[EndTurnResolver] R170 ${autoLoop ? 'AUTO-LOOP' : 'INVESTIGATE'} round ${round}/${cfg.toolRounds} — ${checkResults.length} check(s), ${readResults.length} read(s)`);
       }
       // R166 HB-JUDGE-EVIDENCE-VETO: in evidence mode the checks THIS verdict names run now — a GAP without a failing
       // command is an opinion, and opinion no longer holds a finish (18 of 19 grader-accepted solutions were vetoed first).
@@ -1696,7 +1700,7 @@ export class CortexOrchestrator {
         // R165: the junior re-attested without working the plan — one thinking-on adjudication before we accept with the gap recorded.
         this.judgeEscalated = true;
         if (cfg.escalateReasoning && roundsUsed <= 1) { // R170: a multi-round adjudication already spent the extra reasoning
-          console.warn(`[EndTurnResolver] R165: re-attest without progress (${callsSince} calls since the veto) — escalating the judge to reasoning-on once.`);
+          logTurnCheck(`[EndTurnResolver] R165: re-attest without progress (${callsSince} calls since the veto) — escalating the judge to reasoning-on once.`);
           const text2 = await judgeOnce('on');
           const v2 = parseResolverVerdict(text2 ?? '');
           if (!v2.blank) { text = text2; verdict = v2; }
@@ -1752,7 +1756,7 @@ export class CortexOrchestrator {
             const differ = methodsDiffer(plan.methodAgent, plan.methodIndependent);
             derivationInfo = { ...derivationInfo, raw: String(raw ?? '').slice(0, 1500), methodAgent: plan.methodAgent, methodIndependent: plan.methodIndependent, methodsDiffer: differ, checks: allowed.length, checksPassed: passedOutputs.length, checkCmds: allowed.map((c) => c.slice(0, 300)), refused: refusedCmds.length, refusedCmds, fallback, checkOutputs: outputs.map((o) => o.slice(0, 600)), derived, agreement: rec.agreement, compared: rec.compared, latencyMs: Date.now() - d0 };
             if (rec.agreement === 'disagree' && differ) derivationHold = { message: buildDerivationHoldMessage({ methodIndependent: plan.methodIndependent, compared: rec.compared, remainingFrac: resolverRemainingFrac }) };
-            console.warn(`[EndTurnResolver] R176 DERIVATION — ${rec.agreement} (${allowed.length} check(s), methodsDiffer=${differ}) in ${Date.now() - d0} ms`);
+            logTurnCheck(`[EndTurnResolver] R176 DERIVATION — ${rec.agreement} (${allowed.length} check(s), methodsDiffer=${differ}) in ${Date.now() - d0} ms`);
           } catch (e: any) { derivationInfo = { ...derivationInfo, error: String(e?.message ?? e).slice(0, 120) }; }
         }
         if (store) void store.recordEvent({ sessionId, kind: 'independent_derivation', toolName: 'EndTurn', detail: { ...derivationInfo, held: !!derivationHold, remainingFrac: resolverRemainingFrac } }).catch(() => {});
@@ -1773,7 +1777,7 @@ export class CortexOrchestrator {
         acceptGateInfo = { mode: agc.mode, model: agc.model, pDone, pVerified, threshold: agc.min, actionBefore: action, actionAfter: acceptGateHold ? 'hold' : action, held: !!acceptGateHold, reason: agd.reason,
           holdsUsed: this.acceptGateHolds, max: agc.max, latencyMs: jr?.latencyMs ?? (Date.now() - a0), inputTokens: jr?.inputTokens ?? null, failOpen: !jr, stateChars: JSON.stringify(agState).length };
         if (store) void store.recordEvent({ sessionId, kind: 'accept_gate', toolName: 'EndTurn', detail: acceptGateInfo }).catch(() => {});
-        console.warn(`[EndTurnResolver] R260 ACCEPT-GATE ${agc.mode} (${agc.model}): P(done)=${pDone === null ? 'n/a' : pDone.toFixed(2)} vs ${agc.min} → ${acceptGateHold ? 'HOLD' : agd.reason}`);
+        logTurnCheck(`[EndTurnResolver] R260 ACCEPT-GATE ${agc.mode} (${agc.model}): P(done)=${pDone === null ? 'n/a' : pDone.toFixed(2)} vs ${agc.min} → ${acceptGateHold ? 'HOLD' : agd.reason}`);
       }
       this.judgeAdjudicatedThisFinish = verdict.parsed;
       const latencyMs = Date.now() - t0;
@@ -1829,12 +1833,12 @@ export class CortexOrchestrator {
         // BLANK → ABSTAIN (operator decision 2026-09-10, cell-m pilot): the judge returned nothing (empty
         // content / no verdict line / timeout). That is a judge FAILURE, not a judgment — the finish stands, no
         // veto, no reject increment, and the event says so (abstained + blank + failOpen) instead of counting as MEETS.
-        if (this.config.debug) console.warn(`[EndTurnResolver] BLANK — abstained (no verdict from the judge, rawLen=${(text ?? '').length}${verdict.investigate ? ', INVESTIGATE after withdrawal' : ''})`);
+        if (this.config.debug) logTurnCheck(`[EndTurnResolver] BLANK — abstained (no verdict from the judge, rawLen=${(text ?? '').length}${verdict.investigate ? ', INVESTIGATE after withdrawal' : ''})`);
       } else if (verdict.retire && cfg.abstain) {
         // ABSTENTION — the finish is structurally unclosable; accept it and STOP the reject
         // loop (no veto, no reject increment) instead of burning more pro@max cycles on a task
         // the junior can't fix. The finish stands (ev.endTurnCalled stays true).
-        if (this.config.debug) console.warn(`[EndTurnResolver] RETIRE — abstained (unclosable): ${verdict.plan.slice(0, 160)}`);
+        if (this.config.debug) logTurnCheck(`[EndTurnResolver] RETIRE — abstained (unclosable): ${verdict.plan.slice(0, 160)}`);
       } else if (action === 'veto') {
         this.endTurnResolverRejects += 1;
         this.lastHoldMs = Date.now(); // R173c
@@ -1848,7 +1852,7 @@ export class CortexOrchestrator {
           (reqCounts.failed > 0 ? `\n\nREQUIREMENT LEDGER (stated requirements, checked just now — a FAILED line is a stated requirement not yet met):\n${reqResults.slice(0, 3000)}` : '') + // R187
           (holdable && !checksFailed ? `\n\nNo harness-run check failed, but the reviewer named open items and budget remains — this hold returns them to you (hold ${this.endTurnResolverRejects}/${resolverCap}).` : '') + // R173
           budgetedVetoEscalation(this.endTurnResolverRejects, resolverCap, resolverRemainingMs ?? 0, this.turnDeadlineMsActive); // R160
-        console.warn(`[EndTurnResolver] GAP — vetoed finish (${verdict.plan.length}-char plan, reject ${this.endTurnResolverRejects}/${resolverCap}${resolverRemainingFrac === null ? '' : `, budget remaining ${Math.round(resolverRemainingFrac * 100)}%`})`);
+        logTurnCheck(`[EndTurnResolver] GAP — vetoed finish (${verdict.plan.length}-char plan, reject ${this.endTurnResolverRejects}/${resolverCap}${resolverRemainingFrac === null ? '' : `, budget remaining ${Math.round(resolverRemainingFrac * 100)}%`})`);
       } else if (reqFailVeto) {
         // R192: the judge would accept with gap, but a stated requirement's check FAILED just now — return the failing check to the writer.
         this.reqLedgerFailVetoes += 1;
@@ -1857,7 +1861,7 @@ export class CortexOrchestrator {
         et.is_error = true;
         et.content = reqFailVeto.message;
         if (cfg.semantic) { this.judgePriorPlan = verdict.plan.slice(0, 2500); this.toolCallsAtLastVeto = this.turnToolCallTotal; }
-        console.warn(`[EndTurnResolver] R192 LEDGER-FAILED VETO — finish returned (${reqFailedNow.join(',')} failed at this finish; veto ${this.reqLedgerFailVetoes}/${cfg.reqLedgerFailVetoMax}${reqFailJev ? `; jev ${reqFailJev.mode} asked ${reqFailJev.asked} defects ${reqFailJev.defects.join(',') || 'none'}` : ''})`);
+        logTurnCheck(`[EndTurnResolver] R192 LEDGER-FAILED VETO — finish returned (${reqFailedNow.join(',')} failed at this finish; veto ${this.reqLedgerFailVetoes}/${cfg.reqLedgerFailVetoMax}${reqFailJev ? `; jev ${reqFailJev.mode} asked ${reqFailJev.asked} defects ${reqFailJev.defects.join(',') || 'none'}` : ''})`);
       } else if (reqHold) {
         // R187: the finish would stand, but a stated requirement was never exercised — hold once with the open lines named.
         this.reqLedgerHolds += 1;
@@ -1865,7 +1869,7 @@ export class CortexOrchestrator {
         ev.endTurnCalled = false;
         et.is_error = true;
         et.content = reqHold.message;
-        console.warn(`[EndTurnResolver] R187 LEDGER-HOLD — finish held (${reqCounts.open} open of ${reqCounts.lines} stated requirements; hold ${this.reqLedgerHolds}/${cfg.reqLedgerHoldMax})`);
+        logTurnCheck(`[EndTurnResolver] R187 LEDGER-HOLD — finish held (${reqCounts.open} open of ${reqCounts.lines} stated requirements; hold ${this.reqLedgerHolds}/${cfg.reqLedgerHoldMax})`);
       } else if (derivationHold) {
         // R176: the finish would stand, but an independent recomputation disagrees — hold once with both values shown.
         this.derivationHolds += 1;
@@ -1873,7 +1877,7 @@ export class CortexOrchestrator {
         ev.endTurnCalled = false;
         et.is_error = true;
         et.content = derivationHold.message;
-        console.warn(`[EndTurnResolver] R176 DERIVATION-HOLD — finish held once on a disagreeing independent recomputation`);
+        logTurnCheck(`[EndTurnResolver] R176 DERIVATION-HOLD — finish held once on a disagreeing independent recomputation`);
       } else if (acceptGateHold) {
         // R260: the judge would accept, the typed model says the task is not done — return the finish once more with the probability shown.
         this.acceptGateHolds += 1;
@@ -1881,7 +1885,7 @@ export class CortexOrchestrator {
         ev.endTurnCalled = false;
         et.is_error = true;
         et.content = acceptGateHold.message;
-        console.warn(`[EndTurnResolver] R260 ACCEPT-GATE HOLD — finish held (${this.acceptGateHolds}/${agc.max})`);
+        logTurnCheck(`[EndTurnResolver] R260 ACCEPT-GATE HOLD — finish held (${this.acceptGateHolds}/${agc.max})`);
       } else if ((action === 'accept-with-gap' || action === 'accept-low-confidence') && !webFinishStands(ev) &&
                  shouldFinishConfirm({ action, remainingFrac: resolverRemainingFrac, confirmsUsed: this.finishConfirms, cfg })) {
         // R167 HB-FINISH-CONFIRM: the judge would accept with a gap and budget remains — hold ONCE with an informed
@@ -1894,13 +1898,13 @@ export class CortexOrchestrator {
           remainingFrac: resolverRemainingFrac ?? 0, remainingMs: resolverRemainingMs ?? 0,
           gapPlan: verdict.plan, openItems: (etInput as { open_items?: unknown }).open_items, confidence: verdict.confidence,
         });
-        console.warn(`[EndTurnResolver] R167 FINISH-CONFIRM — held once for confirmation (budget remaining ${Math.round((resolverRemainingFrac ?? 0) * 100)}%, ${action})`);
+        logTurnCheck(`[EndTurnResolver] R167 FINISH-CONFIRM — held once for confirmation (budget remaining ${Math.round((resolverRemainingFrac ?? 0) * 100)}%, ${action})`);
         if (store) void store.recordEvent({ sessionId, kind: 'finish_confirm', toolName: 'EndTurn', detail: { action, remainingFrac: resolverRemainingFrac, confirms: this.finishConfirms, planChars: verdict.plan.length, openItems: Array.isArray((etInput as any).open_items) ? (etInput as any).open_items.length : 0 } }).catch(() => {});
       } else if (action === 'accept-with-gap' || action === 'accept-low-confidence') {
         // R165: the judge still sees a gap but the finish stands — cap reached, no progress after the escalation, or a
         // low-confidence suspicion with no failed check. Recorded, not hidden: the gap rides on the event for adjudication.
         this.judgeAcceptedWithGap = true; // R167: let the budget-continue / surrender nudges see this finish
-        console.warn(`[EndTurnResolver] ${action.toUpperCase()} — finish accepted with a recorded gap (rejects ${this.endTurnResolverRejects}/${resolverCap}, confidence ${verdict.confidence}): ${verdict.plan.slice(0, 160).replace(/\s+/g, ' ')}`);
+        logTurnCheck(`[EndTurnResolver] ${action.toUpperCase()} — finish accepted with a recorded gap (rejects ${this.endTurnResolverRejects}/${resolverCap}, confidence ${verdict.confidence}): ${verdict.plan.slice(0, 160).replace(/\s+/g, ' ')}`);
         if (store) void store.recordEvent({ sessionId, kind: 'endturn_gap_accepted', toolName: 'EndTurn', detail: { action, rejects: this.endTurnResolverRejects, cap: resolverCap, confidence: verdict.confidence, plan: verdict.plan.slice(0, 2000), checks: verdict.checks, callsSince, escalated: this.judgeEscalated } }).catch(() => {});
       } else if (action === 'accept' && verdict.meets) {
         // R168 HB-MEETS-CONFIRM: a MEETS stands only when a proving check passed. Otherwise, with budget left, hold ONCE
@@ -1918,13 +1922,13 @@ export class CortexOrchestrator {
             remainingFrac: resolverRemainingFrac ?? 0, remainingMs: resolverRemainingMs ?? 0,
             checksNamed: verdict.checks.length, checkResults: namedResultsNow, openItems: (etInput as { open_items?: unknown }).open_items,
           });
-          console.warn(`[EndTurnResolver] R168 MEETS-CONFIRM — unverified MEETS held once (checks named ${verdict.checks.length}, passed ${namedPassed}, budget remaining ${Math.round((resolverRemainingFrac ?? 0) * 100)}%)`);
+          logTurnCheck(`[EndTurnResolver] R168 MEETS-CONFIRM — unverified MEETS held once (checks named ${verdict.checks.length}, passed ${namedPassed}, budget remaining ${Math.round((resolverRemainingFrac ?? 0) * 100)}%)`);
           if (store) void store.recordEvent({ sessionId, kind: 'finish_confirm', toolName: 'EndTurn', detail: { action, meets: true, evidencePassed, checksNamed: verdict.checks.length, namedRanNow, namedPassed, namedFailed, namedInconclusive, remainingFrac: resolverRemainingFrac, confirms: this.finishConfirms, planChars: verdict.plan.length, openItems: Array.isArray((etInput as any).open_items) ? (etInput as any).open_items.length : 0 } }).catch(() => {});
         } else if (this.config.debug) {
-          console.log(`[EndTurnResolver] MEETS — finish confirmed (parsed=${verdict.parsed}, evidencePassed=${evidencePassed})`);
+          logTurnCheck(`[EndTurnResolver] MEETS — finish confirmed (parsed=${verdict.parsed}, evidencePassed=${evidencePassed})`, 'log');
         }
       } else if (this.config.debug) {
-        console.log(`[EndTurnResolver] MEETS — finish confirmed (parsed=${verdict.parsed})`);
+        logTurnCheck(`[EndTurnResolver] MEETS — finish confirmed (parsed=${verdict.parsed})`, 'log');
       }
     } catch (e: any) {
       this.lastResolverDecision = { action: null, error: String(e?.message ?? e).slice(0, 120), ts: Date.now() }; // R239: an errored adjudication is no verdict
@@ -3099,6 +3103,7 @@ export class CortexOrchestrator {
     // that refuses cannot hang the turn (fallback: accept after N nudges).
     const ev = new TurnEvidence(); // per-turn evidence for the EndTurn gates (shared module, 4.91.0)
     this.taskStartMs = Date.now(); // HB-JUDGE-GROUNDING delta anchor
+    this.refusals.reset(); // a refusal count is per turn (orchestrator/refusalPolicy.ts)
     this.liftPlanText = '';         // 4.107.0: a new task has no plan yet
     this.visionHandoffsThisTurn = 0;
     let endTurnNudges = 0;
@@ -3573,8 +3578,17 @@ export class CortexOrchestrator {
           // anyway (liveness beats purity) — but that fallback-accept was
           // previously silent. Bank an event so the distiller can see
           // un-attested passes.
+          // CORTEX_NOOP_FINISH (noOpFinish.ts): a short final message that says nothing was actionable ("Same state - no mail, ending the
+          // turn") ends ONCE — no EndTurn nudge, no surrender / budget / announce correction. Lever off = false = byte-identical.
+          const noOpOwnsFinish = isNoOpFinish({
+            text: Array.isArray(currentAssistantCanonicalMessage.content)
+              ? (currentAssistantCanonicalMessage.content as any[]).filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('\n')
+              : String(currentAssistantCanonicalMessage.content ?? ''),
+            ...noOpEvidence(ev), subAgent: agentDepth() > 0,
+          });
+          if (noOpOwnsFinish) this.gateDeps().recordEvent('noop_finish', { stage: 'final-message', streaming: false, usedTools: ev.usedTools, iteration: toolCallIteration });
           const endTurnGateUnsatisfied =
-            endTurnGateEnabled && ev.usedTools && (!ev.endTurnCalled || stage3Violations.length > 0);
+            endTurnGateEnabled && ev.usedTools && !noOpOwnsFinish && (!ev.endTurnCalled || stage3Violations.length > 0);
           // Item 13b (surrender guard): honest capitulation-with-a-plan — the
           // final text enumerates remaining steps instead of executing them.
           // One nudge per turn, own flag, shares the continuation plumbing.
@@ -3588,7 +3602,7 @@ export class CortexOrchestrator {
           const judgeOwnsFinish = this.judgeAdjudicatedThisFinish && resolveEndTurnResolverConfig().semantic && !this.judgeAcceptedWithGap && !this.judgeMeetsUnevidenced; // R167: an accept-with-gap leaves the regex nudges live; R168: so does an unverified MEETS
           // 2026-11-13 (macbook T5 on 4.134.0): a USER-HALTED turn (desktop STOP refusal) ends as a report — the surrender and the
           // budget-continue nudges read its honest "not finished" text as an open-items finish and re-opened the turn for 89 s.
-          const userHaltOwnsFinish = ev.userHalted && userHaltShortCircuit(process.env);
+          const userHaltOwnsFinish = (ev.userHalted && userHaltShortCircuit(process.env)) || noOpOwnsFinish;
           const surrenderUnsatisfied =
             !userHaltOwnsFinish && resolveSurrenderNudgeMode() && ev.usedTools && !surrenderNudgeUsed && !judgeOwnsFinish &&
             detectSurrenderText(surrenderDraftText);
@@ -3608,8 +3622,9 @@ export class CortexOrchestrator {
               : null;
           if (endTurnGateUnsatisfied && endTurnNudges >= END_TURN_MAX_NUDGES) {
             const fallbackReason = !ev.endTurnCalled ? 'missing-EndTurn' : 'coordinate-violation';
-            console.warn(
+            logTurnCheck(
               `[Orchestrator] EndTurn gate FALLBACK-ACCEPT: ${fallbackReason} after ${endTurnNudges} nudges — turn ships un-attested.`,
+              'warn', this.config.debug,
             );
             const store = this.getDecisionStore();
             if (store) {
@@ -3650,10 +3665,11 @@ export class CortexOrchestrator {
               endTurnNudges++;
             }
             const gateReason = !ev.endTurnCalled ? 'missing-EndTurn' : 'coordinate-violation';
-            if (announceStopReminder === null) console.warn(
+            if (announceStopReminder === null) logTurnCheck(
               `[Orchestrator] EndTurn gate: ${gateReason} ` +
               `(nudge ${endTurnNudges}/${END_TURN_MAX_NUDGES}, iteration=${toolCallIteration}` +
               `${stage3Violations.length ? `, ungrounded lines: ${stage3Violations.map((v) => v.line).join(',')}` : ''}).`,
+              'warn', this.config.debug,
             );
 
             for (let i = this.messageHistory.length - 1; i >= 0; i--) {
@@ -4316,6 +4332,12 @@ export class CortexOrchestrator {
         break;
       }
 
+      // The person refused REFUSALS_BEFORE_ASKING actions this turn: stop trying and let the synthesis net close the turn with one question.
+      if (this.refusals.endTurn) {
+        if (this.config.debug) console.warn('[Orchestrator] the person refused twice this turn — ending the turn with a question.');
+        break;
+      }
+
       // R29b hard cap: a weaker model may ignore the firm budget reminders
       // and keep spinning (benchmark: deepseek 46 successful local calls,
       // 392s, zero deliverable). Force-stop at 2x the soft budget; the
@@ -4728,9 +4750,10 @@ export class CortexOrchestrator {
     // returns NO tool_use), so it is a reliable "interrupted mid-action" signal.
     if (shouldForceSynthesis(currentAssistantCanonicalMessage.content, emptyResponseRetryUsed)) {
       emptyResponseRetryUsed = true;
-      console.warn(
+      logTurnCheck(
         `[Orchestrator] R29a: loop exited without a delivered answer ` +
         `(iteration=${toolCallIteration}). Forcing one tools-suppressed synthesis turn.`,
+        'warn', this.config.debug,
       );
       // Item 13a: the R29a path structurally bypasses the EndTurn gate (it
       // runs post-loop with tools suppressed). When the gate was armed and
@@ -4754,7 +4777,7 @@ export class CortexOrchestrator {
             role: 'user',
             content: [{
               type: 'text',
-              text: '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
+              text: this.refusals.endTurn ? refusalSynthesisReminder() : '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
             }],
           },
           timeline: {
@@ -5673,6 +5696,7 @@ export class CortexOrchestrator {
     let lastExecutedBatchUuid: string | null = null; // 4.90.3 re-execution guard (def-7f510b5635)
     const ev = new TurnEvidence(); // 4.91.0: per-turn evidence for the EndTurn gates (streaming)
     this.taskStartMs = Date.now(); // HB-JUDGE-GROUNDING delta anchor
+    this.refusals.reset(); // a refusal count is per turn (orchestrator/refusalPolicy.ts)
     this.visionHandoffsThisTurn = 0;
     let streamEndTurnNudges = 0;
     let pendingGateRequest = false; // Stage-1: a reminder was appended; run one continuation with NO tool batch
@@ -6409,6 +6433,12 @@ export class CortexOrchestrator {
           break;
         }
 
+        // The person refused REFUSALS_BEFORE_ASKING actions this turn (streaming parity): stop; the synthesis net closes the turn with one question.
+        if (this.refusals.endTurn) {
+          if (this.config.debug) console.warn('[Orchestrator Streaming] the person refused twice this turn — ending the turn with a question.');
+          break;
+        }
+
         // Item 7: attach ReadImage images as a user message (streaming parity;
         // after the signals block — it targets the LAST message being a
         // tool_result).
@@ -6761,7 +6791,14 @@ export class CortexOrchestrator {
         // 4.91.0 Stage-1 for STREAMING: tools were used but no valid EndTurn yet → append the reminder and
         // run ONE more continuation with no tool batch (pendingGateRequest bypasses the empty-batch break
         // and the re-execution guard). Two nudges, then fallback-accept (parity with sendMessage).
-        if (!hasToolUse && streamEndTurnGateEnabled && ev.usedTools && !ev.endTurnCalled) {
+        const streamNoOpOwnsFinish = !hasToolUse && streamEndTurnGateEnabled && ev.usedTools && !ev.endTurnCalled && isNoOpFinish({
+          text: Array.isArray(continuationAssistantCanonicalMessage.content)
+            ? (continuationAssistantCanonicalMessage.content as any[]).filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('\n')
+            : String(continuationAssistantCanonicalMessage.content ?? ''),
+          ...noOpEvidence(ev), subAgent: agentDepth() > 0,
+        });
+        if (streamNoOpOwnsFinish) this.gateDeps().recordEvent('noop_finish', { stage: 'final-message', streaming: true, usedTools: ev.usedTools, iteration: toolCallIteration });
+        if (!hasToolUse && streamEndTurnGateEnabled && ev.usedTools && !ev.endTurnCalled && !streamNoOpOwnsFinish) {
           if (streamEndTurnNudges < 2) {
             streamEndTurnNudges++;
             const reminderMsg: Message = {
@@ -6774,11 +6811,11 @@ export class CortexOrchestrator {
             } as any;
             this.messageHistory.push(reminderMsg);
             await this.historyStore.appendMessage(this.currentSessionId, reminderMsg);
-            console.warn(`[Orchestrator Streaming] EndTurn gate: missing-EndTurn (nudge ${streamEndTurnNudges}/2, iteration=${toolCallIteration}) — re-requesting.`);
+            logTurnCheck(`[Orchestrator Streaming] EndTurn gate: missing-EndTurn (nudge ${streamEndTurnNudges}/2, iteration=${toolCallIteration}) — re-requesting.`, 'warn', this.config.debug);
             pendingGateRequest = true;
             hasToolUse = true;
           } else {
-            console.warn('[Orchestrator Streaming] EndTurn gate FALLBACK-ACCEPT: missing-EndTurn after 2 nudges — turn ships un-attested.');
+            logTurnCheck('[Orchestrator Streaming] EndTurn gate FALLBACK-ACCEPT: missing-EndTurn after 2 nudges — turn ships un-attested.', 'warn', this.config.debug);
             this.gateDeps().recordEvent('endturn_gate_fallback', { reason: 'missing-EndTurn', nudges: streamEndTurnNudges, iteration: toolCallIteration, streaming: true });
           }
         }
@@ -6913,9 +6950,10 @@ export class CortexOrchestrator {
     // sendMessage path for the full rationale): a trailing tool_use post-loop
     // means the model was interrupted mid-action and never delivered an answer.
     if (shouldForceSynthesis(currentAssistantCanonicalMessage.content, emptyResponseRetryUsed)) {
-      console.warn(
+      logTurnCheck(
         `[Orchestrator Streaming] R29a: loop exited without a delivered answer ` +
         `(iteration=${toolCallIteration}). Forcing one tools-suppressed synthesis turn.`,
+        'warn', this.config.debug,
       );
       try {
         const synthUserMessage: Message = {
@@ -6926,7 +6964,7 @@ export class CortexOrchestrator {
             role: 'user',
             content: [{
               type: 'text',
-              text: '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
+              text: this.refusals.endTurn ? refusalSynthesisReminder() : '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
             }],
           },
           timeline: {
@@ -8913,6 +8951,16 @@ export class CortexOrchestrator {
     }).catch(() => {});
   }
 
+  /** Person refusals in the current turn; at REFUSALS_BEFORE_ASKING the loop stops and one question closes the turn (refusalPolicy.ts). */
+  private readonly refusals = new RefusalCounter();
+
+  /** A permission decision came back "the person said no": count it and build the tool-result text for the model. Throws nothing. */
+  private noteUserRefusal(decision: { personReason?: string; reason?: string }): { text: string; count: number } {
+    const { count } = this.refusals.note();
+    const sentence = decision.personReason || (decision.reason ?? '').split('\n')[0] || undefined;
+    return { text: buildRefusalToolResult(sentence, count), count };
+  }
+
   private async handleToolCalls(
     toolUseBlocks: Array<{ id: string; name: string; input: any }>,
     signal: AbortSignal,
@@ -9449,6 +9497,10 @@ export class CortexOrchestrator {
                     turnNumber: this.turnNumber,
                     approvalMode: this.approvalMode,
                   } as any, signal);
+                  if (!decision.allowed && (decision as { refusedByPerson?: boolean }).refusedByPerson === true) {
+                    const refused = this.noteUserRefusal(decision as { personReason?: string; reason?: string });
+                    throw new UserRefusalError(refused.text, refused.count);
+                  }
                   if (!decision.allowed) {
                     throw new Error(`USER REJECTED THIS OPERATION: ${decision.reason || writeName}\n\nIMPORTANT: The user has rejected this operation. Do NOT retry it and do NOT reach the same result another way (another tool, a shell command, editing the file directly). You must STOP what you are doing and ask the user why they rejected it or ask for clarification on what they want you to do instead. Do not continue with your current plan. Do not attempt alternative approaches without asking first.`);
                   }
@@ -9531,6 +9583,11 @@ export class CortexOrchestrator {
                   signal
                 );
 
+                if (!decision.allowed && (decision as { refusedByPerson?: boolean }).refusedByPerson === true) {
+                  // A PERSON said no (interactive handler): plain refusal text, not a failure, and the turn ends after REFUSALS_BEFORE_ASKING of them.
+                  const refused = this.noteUserRefusal(decision as { personReason?: string; reason?: string });
+                  throw new UserRefusalError(refused.text, refused.count);
+                }
                 if (!decision.allowed) {
                   // Permission denied - throw error with instruction to stop and ask user
                   const rejectionMessage = decision.reason
@@ -9736,12 +9793,15 @@ export class CortexOrchestrator {
           console.error(`[Orchestrator Phase 2.5] Tool execution failed for ${toolUse.name} [${errorType}]: ${errorMsg}`);
         }
 
-        const errorPush = {
-          tool_use_id: toolUse.id,
-          tool_name: toolUse.name,
-          content: `Tool execution failed: ${errorMsg}\nError type: ${errorType}`,
-          is_error: true,
-        };
+        const errorPush = isUserRefusalError(error)
+          // a refusal: the model reads the plain refusal text; metadata.userRefusal keeps it out of every failure counter
+          ? { tool_use_id: toolUse.id, tool_name: toolUse.name, content: errorMsg, is_error: true, metadata: { userRefusal: true } }
+          : {
+              tool_use_id: toolUse.id,
+              tool_name: toolUse.name,
+              content: `Tool execution failed: ${errorMsg}\nError type: ${errorType}`,
+              is_error: true,
+            };
         results.push(await this.processToolTraining(toolUse, errorPush));
       }
     }
@@ -9867,6 +9927,10 @@ export class CortexOrchestrator {
           signal
         );
 
+        if (!decision.allowed && (decision as { refusedByPerson?: boolean }).refusedByPerson === true) {
+          const refused = this.noteUserRefusal(decision as { personReason?: string; reason?: string });
+          return { tool_use_id: toolUse.id, tool_name: toolUse.name, content: refused.text, is_error: true, metadata: { userRefusal: true } };
+        }
         if (!decision.allowed) {
           return {
             tool_use_id: toolUse.id,
@@ -10792,11 +10856,13 @@ export class CortexOrchestrator {
    * mark `state.fired` (once per turn; a second announcement is let through and only logged). null = let the turn end. Dark when the lever
    * is off, in a sub-agent (its final message is a report to its parent) and in a user-halted turn.
    */
-  private announceStopCheck(content: unknown, ev: { usedTools: boolean; userHalted?: boolean }, state: { fired: boolean }, streaming: boolean): string | null {
+  private announceStopCheck(content: unknown, ev: TurnEvidence, state: { fired: boolean }, streaming: boolean): string | null {
     if (!resolveAnnounceStopGuard() || ev.userHalted) return null;
     const text = Array.isArray(content)
       ? (content as any[]).filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('\n')
       : String(content ?? '');
+    // CORTEX_NOOP_FINISH: "nothing actionable, ending the turn" is a finished turn, never an announcement (a closing "I'll check again" included).
+    if (isNoOpFinish({ text, ...noOpEvidence(ev), subAgent: agentDepth() > 0 })) return null;
     const d = decideAnnounceStop({ text, toolsRan: ev.usedTools, subAgent: agentDepth() > 0, alreadyFiredThisTurn: state.fired });
     if (d.action === 'none' && !d.phrase) return null; // nothing announced: no record (the common case)
     const fired = d.action === 'fire';
@@ -11647,6 +11713,8 @@ export class CortexOrchestrator {
     // Secrets vault Phase 2: mask FIRST — every tool path funnels through here, and the decision store below persists errorSnippet
     // (later re-injected into prompts as priors) and training records. Identity without a vault.
     result = maskToolResults([result])[0]!;
+    // A person's refusal is not a tool failure (refusalPolicy.ts): no outcome record, no failure reminder, no ladder step.
+    if (result.metadata?.userRefusal === true) return result;
     this.applySliceNudge(toolUse, result); // universal post-execution hook: every path funnels through processToolTraining
     const store = this.getDecisionStore();
     if (!store) return this.applyWorkRecallLens(toolUse, this.applyStandingRulesLens(toolUse, result, undefined), undefined);

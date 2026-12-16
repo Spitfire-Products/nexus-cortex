@@ -11,7 +11,7 @@
  *  3. Backspace edits the text typed into the dialog; it never answers.
  *  4. Return answers (the highlighted choice) only when nothing stray has been typed since the dialog opened. After stray text a Return
  *     decides nothing and the dialog shows a one-line hint; the highlighted choice moves to the refusing one and stays there.
- *  5. A single answer key (y/1 yes, a/2 yes + auto-approve, n/3 no; digits pick in a list) answers only while no stray text is pending
+ *  5. A single answer key (y/1 yes, a/2 yes + auto-approve, n/3 no; digits pick in a list; `e` expands cut command text, deciding nothing) answers only while no stray text is pending
  *     (Return or Backspace clears it), so the letters inside a typed "/analyze" are text, not answers. Ctrl/Meta chords are never answers.
  *  6. Anything else (several characters in one chunk, any other character) is stray text.
  *
@@ -25,7 +25,7 @@ export const APPROVAL_TYPEAHEAD_MS = 300;
 const MAX_TYPED = 200;
 
 /** What the dialog should do with one key. 'choose' is only returned for a list dialog; `index` is the picked entry. */
-export type ApprovalDecision = 'approve' | 'yolo' | 'deny' | 'ignore' | 'choose';
+export type ApprovalDecision = 'approve' | 'yolo' | 'deny' | 'ignore' | 'choose' | 'expand';
 
 /** The subset of Ink's key flags this policy reads (structurally satisfied by Ink's `Key`). */
 export interface ApprovalKeyFlags {
@@ -55,6 +55,8 @@ export interface ApprovalInputState {
 export interface ApprovalDialogMode {
   /** Number of entries of a list dialog (arrows + Enter + digits). Omitted = the three-button dialog (y / a / n, Enter = yes). */
   listCount?: number;
+  /** The dialog has command text cut at a line cap: `e` returns 'expand' (never an answer; nothing is decided). Three-button dialog only. */
+  expandable?: boolean;
 }
 
 export interface ApprovalKeyResult {
@@ -145,6 +147,7 @@ export function decideApprovalKey(
       if (input === '1' || input === 'y' || input === 'Y') return out('approve', state);
       if (input === '2' || input === 'a' || input === 'A') return out('yolo', state);
       if (input === '3' || input === 'n' || input === 'N') return out('deny', state);
+      if (mode.expandable && (input === 'e' || input === 'E')) return out('expand', state);
     }
   }
 

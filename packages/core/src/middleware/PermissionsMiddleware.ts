@@ -101,6 +101,14 @@ export interface PermissionsMiddlewareOptions {
  * );
  * ```
  */
+/** True unless the handler declares it answers by itself (auto-approve) or never asks anyone (deny-all, no terminal). */
+function handlerCanRefuse(handler: unknown): boolean {
+  const h = handler as { isAutomatic?: boolean; neverAsks?: boolean } | undefined;
+  if (!h) return false;
+  if (h.isAutomatic === true) return false;
+  return h.neverAsks !== true;
+}
+
 export class PermissionsMiddleware implements IPermissionsChecker {
   private evaluator: PermissionEvaluator;
   private approvalHandler?: ApprovalHandler;
@@ -257,6 +265,7 @@ export class PermissionsMiddleware implements IPermissionsChecker {
               // T3 D1: the decision's own dialog spec (kind/site/choices) — copied, never imported: the middleware knows
               // nothing about the session vault.
               ...(result.decision.approval ? { approval: result.decision.approval } : {}),
+              ...(result.decision.personReason ? { personReason: result.decision.personReason } : {}),
             }
           );
 
@@ -278,6 +287,11 @@ export class PermissionsMiddleware implements IPermissionsChecker {
               true,
               false
             );
+            // A person answered no (2026-12-16): say so on the decision, so the tool result can say plainly that the action was
+            // refused (and not that it "needs approval"). A handler that never asks anyone (deny-all, no TTY) is not a refusal.
+            if (answer.answered === true && handlerCanRefuse(this.approvalHandler)) {
+              return { ...result.decision, refusedByPerson: true };
+            }
           }
         } catch (error) {
           console.error(
@@ -325,6 +339,7 @@ export class PermissionsMiddleware implements IPermissionsChecker {
       tier?: 'whitelist' | 'graylist' | 'blacklist';
       autoApproveOn?: boolean;
       approval?: ApprovalDialogSpec;
+      personReason?: string;
     } = {}
   ): Promise<boolean> {
     const answer = await this.askApproval(context, reason, signal, meta);
@@ -343,8 +358,9 @@ export class PermissionsMiddleware implements IPermissionsChecker {
       tier?: 'whitelist' | 'graylist' | 'blacklist';
       autoApproveOn?: boolean;
       approval?: ApprovalDialogSpec;
+      personReason?: string;
     } = {}
-  ): Promise<NormalizedApproval> {
+  ): Promise<NormalizedApproval & { answered?: boolean }> {
     if (!this.approvalHandler) {
       return { approved: false };
     }
@@ -355,12 +371,14 @@ export class PermissionsMiddleware implements IPermissionsChecker {
         toolName: context.toolName,
         toolInput: context.toolInput,
         reason,
+        ...(meta.personReason ? { personReason: meta.personReason } : {}),
         timestamp: context.timestamp,
         ...(meta.tier ? { tier: meta.tier } : {}),
         ...(meta.autoApproveOn ? { autoApproveOn: true } : {}),
         ...(meta.approval ? { kind: meta.approval.kind, site: meta.approval.site, choices: meta.approval.choices } : {}),
       }, signal);
-      return normalizeApprovalAnswer(raw);
+      // `answered`: the handler returned normally, so a "no" is somebody's answer (not an abort, an error or a missing handler).
+      return { ...normalizeApprovalAnswer(raw), answered: true };
     } catch (error) {
       console.error('[PermissionsMiddleware] Approval request error:', error);
       return { approved: false };

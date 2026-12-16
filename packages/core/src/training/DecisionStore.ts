@@ -102,6 +102,7 @@ export type SteeringEventKind =
   | 'surrender_nudge'
   // CORTEX_ANNOUNCE_STOP_GUARD: a final message that promised the agent's own future work (detail {fired, letThrough, phrase, blockerStated, turnId, ...}).
   | 'announce_stop_guard'
+  | 'noop_finish'
   // AskForAdvice (MENTORSHIP_ASK_FOR_ADVICE_SPEC §10): a mentor consult episode — the
   // reward-labeled thrash→ask→hint→follow trajectory that trains the apprentice's
   // self-refer + hint-follow behavior. detail carries {rung, trigger, hint (truncated),

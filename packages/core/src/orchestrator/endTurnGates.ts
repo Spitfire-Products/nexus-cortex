@@ -12,6 +12,7 @@
  *   - citations   ground against tool OUTPUTS + Write.content / Edit.new_string (text authored THIS turn)
  *   - verified_how (strict) additionally against Bash commands run this turn (an executed check)
  */
+import { isNoOpFinish, noOpEvidence } from './noOpFinish.js';
 import { verifyCitationsGrounded } from './citationVerification.js';
 import {
   verifyRequirements,
@@ -92,6 +93,8 @@ export class TurnEvidence {
   usedReadishTool = false;
   lastCitations: Array<{ reference: string; verbatim_source: string }> | undefined;
   endTurnCalled = false;
+  /** CORTEX_NOOP_FINISH: this turn's finish says nothing was actionable (noOpFinish.ts): the gate stages and the judge stand aside. */
+  noOpFinish = false;
   effortTailBounced = false;
   /** Stage 4f: the requirement-coverage check fires at most once per turn. */
   reqCoverageNudged = false;
@@ -267,6 +270,15 @@ export function evaluateEndTurnGates(
         continue;
       }
       const input: any = normalizeEndTurnInput(etUse?.input);
+      // CORTEX_NOOP_FINISH: an EndTurn whose own summary says nothing was actionable ("Same state - no mail") is accepted as written:
+      // no citation grounding, requirements or integrity stage, no judge (a quiet poll has nothing to ground). Lever off = unchanged.
+      if (isNoOpFinish({ env, text: typeof input.summary === 'string' ? input.summary : '', ...noOpEvidence(ev), subAgent: parseInt(String(env.CORTEX_AGENT_DEPTH ?? ''), 10) > 0 })) {
+        deps.recordEvent('noop_finish', { stage: 'endturn-summary', lever: 'CORTEX_NOOP_FINISH' }, 'EndTurn');
+        if (deps.debug) log('[Orchestrator] EndTurn accepted: the finish says nothing was actionable (CORTEX_NOOP_FINISH)');
+        ev.noOpFinish = true;
+        ev.endTurnCalled = true;
+        continue;
+      }
       const cits = input.citations;
       ev.lastCitations = Array.isArray(cits) ? cits : undefined; // Stage 3 baseline
       // 4.100.0 grounding corpus (cell-d-k3 distill 2026-09-10, 84 rejected citations audited): observations +

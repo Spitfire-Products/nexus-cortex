@@ -42,7 +42,7 @@ if (firstPositional && HEADLESS.has(firstPositional)) {
 
 const program = new Command();
 program
-  .name('cortex')
+  .name(process.env.CORTEX_PROG_NAME || 'cortex')
   .description('Nexus Cortex - Multi-provider LLM CLI (interactive)')
   .version('4.0.0');
 program

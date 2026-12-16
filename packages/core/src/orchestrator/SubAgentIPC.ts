@@ -255,6 +255,8 @@ export interface IPCPermissionRequestMessage {
     toolName: string;
     toolInput: Record<string, unknown>;
     reason: string;
+    /** The short person-facing reason (the dialog shows it instead of `reason`). */
+    personReason?: string;
     timestamp: string;
   };
 }

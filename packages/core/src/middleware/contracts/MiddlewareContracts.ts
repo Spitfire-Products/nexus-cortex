@@ -144,6 +144,16 @@ export type PermissionDecision =
   | {
       allowed: false;
       reason: string;
+      /**
+       * 2026-12-16: the short sentence for the PERSON ("<path> is outside <project dir>"). `reason` is what the model reads in the tool
+       * result (it may be a long instruction block); the approval dialog shows this one. Absent = the dialog shows the first line of `reason`.
+       */
+      personReason?: string;
+      /**
+       * 2026-12-16: set on the decision returned after an approval was ASKED and a person answered no. A policy hard-deny, a headless
+       * auto-refusal and a missing handler never set it (nobody refused anything). The orchestrator words the tool result from it.
+       */
+      refusedByPerson?: boolean;
       canApprove: boolean;
       tier?: 'graylist' | 'blacklist'; // Approval tier for auto-approve logic
       /**
@@ -232,6 +242,8 @@ export interface ApprovalRequest {
   toolName: string;
   toolInput: any;
   reason: string;
+  /** 2026-12-16: the short person-facing reason (see PermissionDecision.personReason); dialogs prefer it over `reason`. */
+  personReason?: string;
   timestamp: Date;
   /** 2026-11-14: the policy tier that asked (blacklist = always asks, even with auto-approve on) — UIs explain the prompt with it */
   tier?: 'whitelist' | 'graylist' | 'blacklist';

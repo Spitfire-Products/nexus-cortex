@@ -141,3 +141,23 @@ describe('decideApprovalKey: list dialog', () => {
     expect(decideApprovalKey(fresh(), '1', {}, OPEN + 5, mode).decision).toBe('ignore');
   });
 });
+
+describe('expand key (command text cut at the line cap)', () => {
+  const t0 = 1_000_000;
+  const open = initialApprovalInputState(t0);
+  const flags = {} as any;
+  it('e expands only when the dialog is expandable, only after the type-ahead window, never as an answer', () => {
+    expect(decideApprovalKey(open, 'e', flags, t0 + 1000, { expandable: true }).decision).toBe('expand');
+    expect(decideApprovalKey(open, 'E', flags, t0 + 1000, { expandable: true }).decision).toBe('expand');
+    expect(decideApprovalKey(open, 'e', flags, t0 + 1000, {}).decision).toBe('ignore');
+    expect(decideApprovalKey(open, 'e', flags, t0 + 10, { expandable: true }).decision).toBe('ignore');
+  });
+  it('e inside stray text is text', () => {
+    const typed = { ...open, typed: '/', strayed: true };
+    expect(decideApprovalKey(typed, 'e', flags, t0 + 1000, { expandable: true }).decision).toBe('ignore');
+  });
+  it('the answer keys still answer in an expandable dialog', () => {
+    expect(decideApprovalKey(open, 'y', flags, t0 + 1000, { expandable: true }).decision).toBe('approve');
+    expect(decideApprovalKey(open, 'n', flags, t0 + 1000, { expandable: true }).decision).toBe('deny');
+  });
+});

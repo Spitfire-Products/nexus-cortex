@@ -14,7 +14,7 @@
  */
 
 import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
+import { dirname, join, basename } from 'path';
 import { realpathSync } from 'fs';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
@@ -36,12 +36,18 @@ const initialPrompt = getArgValue('--prompt') || getArgValue('-P');
 const debug = args.includes('--debug') || args.includes('-d');
 const autoApprove = args.includes('--yolo') || args.includes('-y');
 
+// The name this process was invoked as (neoncortex, or whatever the bin link is called) — help names the binary the person typed.
+const BIN = (() => {
+  const b = basename(String(process.argv[1] ?? '')).replace(/\.[cm]?js$/, '');
+  return b === 'ink-ui' || b === '' ? 'neoncortex' : b;
+})();
+
 // Show help (no heavy imports on this path)
 if (args.includes('--help') || args.includes('-h')) {
   console.log(`
-CORTEX - Nexus Cortex CLI
+${BIN} - Nexus Cortex terminal UI
 
-Usage: cortex [options]
+Usage: ${BIN} [options]
 
 Options:
   -m, --model <id>     Model ID to use (default: from env or grok-code-fast-1)
@@ -57,12 +63,7 @@ Keyboard Shortcuts:
   ESC          Cancel streaming / Close dialogs
   Ctrl+C       Exit
 
-Commands (type in chat):
-  /help        Show help
-  /clear       Clear history
-  /model       Show current model
-  /yolo        Toggle auto-approve
-  /exit        Exit
+Commands: type /help inside ${BIN} for the slash commands.
 `);
   process.exit(0);
 }

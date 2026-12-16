@@ -1,0 +1,45 @@
+import { describe, it, expect } from 'vitest';
+import { describeApproval, COMMAND_LINE_CAP } from '../approvalPresentation.js';
+
+const FIELD = "pwd && printf 'hello' > probe42.txt && ls -l probe42.txt && cat probe42.txt";
+
+describe('describeApproval', () => {
+  it('the field case: the question covers the whole command and the write is flagged, not hidden', () => {
+    const p = describeApproval({ toolName: 'Bash', toolInput: { command: FIELD }, reason: 'Bash command requires approval' });
+    expect(p.question).toBe('Do you want to run a shell command (4 parts; writes files)?');
+    expect(p.question).not.toBe('Do you want to run pwd?');
+    expect(p.flagLine).toBe('Flags: writes probe42.txt');
+    expect(p.commandLines.join('\n')).toBe(FIELD);       // shown in full, not cut at 80 characters with "..."
+    expect(p.hiddenLines).toBe(0);
+    expect(p.reason).toBe('Bash command requires approval');
+  });
+  it('a long command wraps over lines, is capped at 12 and reports how many lines are left out', () => {
+    const cmd = Array.from({ length: 30 }, (_, i) => `echo line-${i}`).join('\n');
+    const p = describeApproval({ toolName: 'Bash', toolInput: { command: cmd } });
+    expect(COMMAND_LINE_CAP).toBe(12);
+    expect(p.commandLines).toHaveLength(12);
+    expect(p.hiddenLines).toBe(18);
+    const e = describeApproval({ toolName: 'Bash', toolInput: { command: cmd } }, { expanded: true });
+    expect(e.commandLines).toHaveLength(30);
+    expect(e.hiddenLines).toBe(0);
+  });
+  it('a one-line command longer than the width wraps instead of being cut', () => {
+    const cmd = 'echo ' + 'x'.repeat(200);
+    const p = describeApproval({ toolName: 'Bash', toolInput: { command: cmd } }, { width: 60 });
+    expect(p.commandLines.join('')).toBe(cmd);
+    expect(p.commandLines.length).toBeGreaterThan(3);
+  });
+  it('a harmless single command is titled by itself', () => {
+    expect(describeApproval({ toolName: 'Bash', toolInput: { command: 'ls -la' } }).question).toBe('Do you want to run ls -la?');
+  });
+  it('file tools keep the file name question and the full path', () => {
+    const p = describeApproval({ toolName: 'Write', toolInput: { file_path: '/a/b/probe42f.txt', content: 'x' }, personReason: '/a/b/probe42f.txt is outside /a/c', reason: 'PERMISSION REQUIRED: long\nBefore retrying ...' });
+    expect(p.question).toBe('Do you want to create probe42f.txt?');
+    expect(p.path).toBe('/a/b/probe42f.txt');
+    expect(p.reason).toBe('/a/b/probe42f.txt is outside /a/c');
+    expect(p.commandLines).toEqual([]);
+  });
+  it('an unknown tool without input does not throw', () => {
+    expect(describeApproval({ toolName: 'Mystery' }).question).toBe('Do you want to execute operation?');
+  });
+});

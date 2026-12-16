@@ -26,7 +26,7 @@ import { showModelPicker } from '../../ui/InkModelPicker.js';
 import type { ModelDisplayInfo } from '@nexus-cortex/core';
 import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
-import { isModelFacingTool, modelFacingToolLine, askAnything, askDataFromText } from '@nexus-cortex/core';
+import { isModelFacingTool, modelFacingToolLine, modelFacingToolUseIds, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { resolveSessionModel, type Platform } from '@nexus-cortex/cli/dist/themes/colors.js';
 import { showInteractiveMenu } from '../../ui/InkMenuPicker.js';
 import { showCommandPalette } from '../../ui/InkCommandPalette.js';
@@ -353,6 +353,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
    * Render session history messages with document previews
    */
   const renderSessionHistory = (messages: any[]) => {
+    const replayFacingIds = new Set<string>(); // ids of EndTurn calls seen so far: their results print as one muted line
     for (const msg of messages) {
       const msgAny = msg as any;
       const actualMsg = msgAny.message || msgAny;
@@ -377,6 +378,9 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
           actualMsg.content.forEach((c: any, contentIdx: number) => {
             if (c.type === 'text') {
               console.log(c.text);
+            } else if (c.type === 'tool_result' && replayFacingIds.has(c.tool_use_id)) {
+              // EndTurn's result is an instruction to the model: one muted line (core tools/toolDisplay.ts), never its first 100 characters
+              console.log(theme.dimmed(`  · ${modelFacingToolLine('EndTurn', Boolean(c.is_error))}`));
             } else if (c.type === 'tool_result') {
               if (c.is_error) {
                 const result = toolFormatter.formatToolResult({ error: c.content });
@@ -501,6 +505,10 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
               const flushed = markdownRenderer.flush();
               process.stdout.write(rendered);
               if (flushed) process.stdout.write(flushed);
+            } else if (block.type === 'tool_use' && modelFacingToolUseIds([block]).length > 0) {
+              // EndTurn: the model's attestation is not replayed; its result line (above, by id) says how the check ended
+              replayFacingIds.add(block.toolUse?.id ?? block.id);
+              continue;
             } else if (block.type === 'tool_use') {
               // Handle both nested (block.toolUse) and direct (block.name/block.input) structures
               const toolName = block.toolUse?.name || block.name || 'Unknown';
@@ -592,7 +600,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
   // Inject Ink-based approval handler (same React component as neoncortex)
   client.setApprovalHandler({
-    requestApproval: async (request: { toolName: string; toolInput: any; reason: string; timestamp: Date }) => {
+    requestApproval: async (request: { toolName: string; toolInput: any; reason: string; personReason?: string; tier?: 'whitelist' | 'graylist' | 'blacklist'; autoApproveOn?: boolean; timestamp: Date }) => {
       // Pause PersistentInput so Ink owns stdin
       if (persistentInput.isCapturing()) {
         persistentInput.clearThinking();
@@ -2179,7 +2187,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         // Tool result received (emitted after tool execution)
         if (chunk.type === 'tool_result') {
           const toolResult = chunk.toolResult;
-          const facingLine = toolResult ? modelFacingToolLine(toolResult.tool_name, toolResult.is_error) : undefined;
+          const facingLine = toolResult ? modelFacingToolLine(toolResult.tool_name, Boolean(toolResult.is_error)) : undefined;
           if (facingLine) {
             if (hasStartedThinking) { persistentInput.printLine(); hasStartedThinking = false; } // end the thinking line first
             persistentInput.printLine(theme.dimmed(`  · ${facingLine}`));

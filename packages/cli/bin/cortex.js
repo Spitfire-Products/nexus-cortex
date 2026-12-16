@@ -31,6 +31,9 @@ import { createRequire } from 'module';
 import { Agent as UndiciAgent } from 'undici';
 import { isStaleServer, staleServerPolicy, wrongProject } from './stale-server.js';
 import { positionalArgs } from './first-positional.js';
+// Node 25's "ExperimentalWarning: localStorage is not available…" (a feature probe, nothing about this program) never lands under a status command.
+const __quietWarnings = createRequire(import.meta.url)('./quiet-warnings.cjs');
+__quietWarnings();
 
 // 🔴 ENV BOOTSTRAP FIRST (operator directive: seed+load .env "no matter how
 // invoked"). This bin historically NEVER ran bootstrapEnv — it read only the raw
@@ -168,7 +171,7 @@ if (__firstPositional && COMMANDER_SUBCOMMANDS.has(__firstPositional)) {
     await ensureServer();
   }
   const CLI_ENTRY = join(__cortex_dirname, '..', 'dist', 'index.js');
-  const res = spawnSync(process.execPath, [CLI_ENTRY, ...args], { stdio: 'inherit', env: __childEnv() });
+  const res = spawnSync(process.execPath, ['--require', join(__cortex_dirname, 'quiet-warnings-preload.cjs'), CLI_ENTRY, ...args], { stdio: 'inherit', env: __childEnv() });
   process.exit(res.status ?? 0);
 }
 
@@ -275,6 +278,11 @@ USAGE:
   cortex --quiet "prompt"                Suppress session info, print only response
   cortex --shutdown                      Stop the running server
   cortex --idle-timeout 300 "prompt"     Auto-shutdown server after 300s idle
+
+TERMINAL UIs:
+  fuzzycortex, neoncortex                Interactive chat. Type /help inside fuzzycortex / neoncortex for the slash
+                                         commands (/model, /session, /continue, /secrets, /config, /about, /exit ...);
+                                         they are typed in the chat, they are not flags of this command.
 
 AGENT (autonomous one-shot):
   cortex agent "<task>"                  Run one autonomous agent task to completion, then exit.
@@ -611,6 +619,25 @@ async function fetchJSON(path, options = {}, timeoutMs = 30000) {
 
 // ── Commands ──────────────────────────────────────────────────────
 
+/** Print the session list (same text for a server answer and for a read of the session files). */
+function printSessionList(sessions) {
+  if (jsonOutput) {
+    console.log(JSON.stringify(sessions, null, 2));
+    return;
+  }
+  if (!Array.isArray(sessions) || sessions.length === 0) {
+    console.log('No sessions found.');
+    return;
+  }
+  console.log(`Sessions (${sessions.length}):\n`);
+  for (const s of sessions) {
+    const modified = s.lastModified || s.metadata?.lastModified;
+    const age = modified ? timeSince(new Date(modified)) : '?';
+    const msgs = s.messageCount || s.metadata?.messageCount || '?';
+    console.log(`  ${s.sessionId.substring(0, 8)}...  ${msgs} msgs  ${age} ago`);
+  }
+}
+
 async function run() {
   // --shutdown: stop the server and exit
   if (doShutdown) {
@@ -632,6 +659,22 @@ async function run() {
   // fine against a keyless server, so only gate the actual prompt path.
   if (prompt) {
     await ensureKeysOrExit();
+  }
+
+  // --sessions is a LISTING (2026-12-16, field report: it restarted a stale server and started one when none ran). It never starts or
+  // restarts a server: a server that is already up answers as it is (even an older one); otherwise the session files are read directly.
+  if (showSessions && !prompt && !showTmux && !showStats) {
+    let sessions;
+    if (await isServerUp()) {
+      const raw = await fetchJSON('/sessions');
+      sessions = raw.sessions || raw;
+    } else {
+      const { resolveContext, JSONLHistoryStore } = await import('@nexus-cortex/core');
+      const store = new JSONLHistoryStore({ baseDir: resolveContext({ cwd: process.cwd() }).sessionsDir });
+      sessions = await store.listSessions();
+    }
+    printSessionList(sessions);
+    return;
   }
 
   await ensureServer();
@@ -678,25 +721,10 @@ async function run() {
     return;
   }
 
-  // --sessions: list all sessions
+  // --sessions: list all sessions (a server that is not up is never started for this: see the listing branch above ensureServer)
   if (showSessions) {
     const raw = await fetchJSON('/sessions');
-    const sessions = raw.sessions || raw; // handle {sessions:[...]} or bare array
-    if (jsonOutput) {
-      console.log(JSON.stringify(sessions, null, 2));
-    } else {
-      if (!Array.isArray(sessions) || sessions.length === 0) {
-        console.log('No sessions found.');
-        return;
-      }
-      console.log(`Sessions (${sessions.length}):\n`);
-      for (const s of sessions) {
-        const modified = s.lastModified || s.metadata?.lastModified;
-        const age = modified ? timeSince(new Date(modified)) : '?';
-        const msgs = s.messageCount || s.metadata?.messageCount || '?';
-        console.log(`  ${s.sessionId.substring(0, 8)}...  ${msgs} msgs  ${age} ago`);
-      }
-    }
+    printSessionList(raw.sessions || raw); // handle {sessions:[...]} or bare array
     return;
   }
 

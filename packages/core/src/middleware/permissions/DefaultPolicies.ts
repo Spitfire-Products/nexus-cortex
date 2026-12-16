@@ -320,6 +320,7 @@ export const nativeAutomationFloorPolicy: PermissionPolicy = {
       reason: desk.using
         ? `NATIVE AUTOMATION (${native}) through Bash bypasses the desktop tool's stop switch, failsafe and audit log — use the desktop tool (nexus-desktop__desktop) instead; through Bash it always asks`
         : `NATIVE AUTOMATION (${native}) acts on your real screen/apps outside the desktop tool's safety rails — always asks (enable the desktop surface with cortex desktop enable to use the desktop tool)`,
+      personReason: `NATIVE AUTOMATION (${native}) acts on your real screen/apps outside the desktop tool's safety rails; always asks`,
       canApprove: true,
       tier: 'blacklist',
     };
@@ -354,6 +355,8 @@ export const secretsInFilesFloorPolicy: PermissionPolicy = {
     return {
       allowed: false,
       reason: `writes a key/token (${hit}) ${context.toolName === 'Bash' ? 'through Bash' : 'into ' + (i.file_path || 'a file')} — keys never go in files or command lines: store it with the SecretsSet tool (encrypted vault, bound as $NAME) and use "$NAME" instead. Always asks.`,
+      // the dialog shows the short sentence; the model keeps the instruction above in the tool result
+      personReason: `writes a key/token (${hit}) ${context.toolName === 'Bash' ? 'through Bash' : 'into ' + (i.file_path || 'a file')}; always asks`,
       canApprove: true,
       tier: 'blacklist',
     };
@@ -417,6 +420,7 @@ export const blacklistPolicy: PermissionPolicy = {
           reason: desk.using
             ? `NATIVE AUTOMATION (${native}) through Bash bypasses the desktop tool's stop switch, failsafe and audit log — use the desktop tool (nexus-desktop__desktop) instead; through Bash it always asks`
             : `NATIVE AUTOMATION (${native}) acts on your real screen/apps outside the desktop tool's safety rails — always asks (enable the desktop surface with cortex desktop enable to use the desktop tool)`,
+          personReason: `NATIVE AUTOMATION (${native}) acts on your real screen/apps outside the desktop tool's safety rails; always asks`,
           canApprove: true,
           tier: 'blacklist',
         };

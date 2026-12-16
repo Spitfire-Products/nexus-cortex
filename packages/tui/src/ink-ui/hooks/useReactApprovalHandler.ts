@@ -20,6 +20,8 @@ export interface ApprovalRequest {
   toolName: string;
   toolInput: any;
   reason: string;
+  /** the short person-facing reason (the dialog shows it instead of `reason`, which a tool may have written for the model) */
+  personReason?: string;
   timestamp: Date;
   /** policy tier that asked; 'blacklist' always asks, even with auto-approve on (2026-11-14) */
   tier?: 'whitelist' | 'graylist' | 'blacklist';

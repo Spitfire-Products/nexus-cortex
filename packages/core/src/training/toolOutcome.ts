@@ -176,7 +176,10 @@ export function classifyToolOutcome(
   const content = String(result.content ?? '');
 
   let status: ToolOutcome['status'];
-  if (result.is_error) {
+  if (result.metadata?.userRefusal === true) {
+    // A person's "no" to a permission dialog is not a tool failure (orchestrator/refusalPolicy.ts): it feeds no failure counter.
+    status = 'ok';
+  } else if (result.is_error) {
     status = 'error';
   } else {
     const exit = result.metadata?.exitCode;

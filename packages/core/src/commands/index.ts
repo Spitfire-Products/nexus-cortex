@@ -54,6 +54,16 @@ export {
   type ApprovalKeyResult,
 } from './approvalInput.js';
 
+// What a permission dialog says: whole-command question, full wrapped command text, plain flags, short person-facing reason — shared by every TUI
+export {
+  describeShellCommand, firstPartAndMore, wrapCommandText,
+  type ShellFlag, type ShellFlagKind, type ShellPart, type ShellCommandInfo, type WrappedCommand,
+} from './shellCommandFlags.js';
+export {
+  describeApproval, personFacingReason, COMMAND_LINE_CAP,
+  type ApprovalPresentation, type ApprovalPresentationInput,
+} from './approvalPresentation.js';
+
 // Running vs installed version label ("nexus-cortex 4.141.40 (installed 4.141.41 — restart to update)") — shared by every TUI
 export { describeRunningVersion, createRunningVersionReporter, type RunningVersionReporter, type RunningVersionOptions } from './runningVersion.js';
 
