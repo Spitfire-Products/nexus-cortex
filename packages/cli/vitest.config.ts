@@ -1,4 +1,8 @@
 import { defineConfig } from 'vitest/config';
+import { existsSync } from 'node:fs';
+
+// The public source export ships src/ without tests/: there the suite is what it was before (no setup file, tests/ only).
+const hasTestsDir = existsSync(new URL('./tests/setup.ts', import.meta.url));
 
 export default defineConfig({
   test: {
@@ -7,7 +11,7 @@ export default defineConfig({
     // tests run from an agent's Bash must not inherit the sub-agent nesting marker (bin/cortex.js refuses nested agent launches)
     env: { CORTEX_TOOL_PARENT_DEPTH: '' },
     // Redirect config reads/writes to a sandbox so tests never mutate the real .env.
-    setupFiles: ['tests/setup.ts'],
+    setupFiles: hasTestsDir ? ['tests/setup.ts'] : [],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
@@ -28,7 +32,7 @@ export default defineConfig({
     },
     // Test file patterns
     // src/ tests too (agentSystemPrompt.test.ts sat next to its source and was never collected)
-    include: ['tests/**/*.test.ts', 'src/**/*.test.ts'],
+    include: hasTestsDir ? ['tests/**/*.test.ts', 'src/**/*.test.ts'] : ['tests/**/*.test.ts'],
     // Timeout for async tests
     testTimeout: 10000
   },
