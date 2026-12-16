@@ -37,6 +37,8 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   CANON_AUTO_SYNC_DEBOUNCE_MS:    { tier: 'env' },
   CANON_STORE:                    { tier: 'env' },
   CANON_REPO:                     { tier: 'env' },
+  NEXUS_DESKTOP_ALLOW_SHORTCUT_RUN: { tier: 'env' },   // read per `macshortcut run` call (desktop package); NEXUS_DESKTOP_UNATTENDED / _DIALOG_WATCHDOG are read when the in-process server starts: restart-required, so not listed
+  NEXUS_DESKTOP_SAVE_DIRS:    { tier: 'env' },   // read per screenshot save
   CORTEX_ENDTURN_GATE:        { tier: 'env' },
   CORTEX_ANNOUNCE_STOP_GUARD: { tier: 'env' },
   CORTEX_NOOP_FINISH:         { tier: 'env' },

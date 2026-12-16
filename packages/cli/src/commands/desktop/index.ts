@@ -1,17 +1,53 @@
 /**
- * `cortex desktop status | enable [--virtual|--real] | disable` — the DESKTOP surface (operator 2026-11-12: separate from the browser).
+ * `cortex desktop status | doctor | setup-permissions | install | enable [--virtual|--real] | disable` — the DESKTOP surface (operator 2026-11-12: separate from the browser).
  * Policy: OFF by default. `enable --virtual` = a private X display (Linux/containers; never the user's screen). `enable --real` = the user's
  * OWN screen — only interactively, with a typed confirmation; never from --yes or a script. The tool itself lives in the optional, separately
  * licensed @nexus-cortex/desktop package (AGPL-3.0-only OR commercial); core never imports it, this command only checks and switches it.
  */
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
+import fs from 'fs';
+import path from 'path';
 import inquirer from 'inquirer';
-import { SettingsLoader, getGlobalConfigDir, resolveDesktop } from '@nexus-cortex/core';
-import { OPTIONAL_PACKAGES, npmInstallGlobal, runCortex, setupArgs } from '../../lifecycle/optionalPackages.js';
+import { SettingsLoader, getGlobalConfigDir, resolveDesktop, localDesktopPackageDir } from '@nexus-cortex/core';
+import { OPTIONAL_PACKAGES, cmpVersions, npmInstallGlobal, runCortex, setupArgs } from '../../lifecycle/optionalPackages.js';
 
 const tty = () => !!process.stdin.isTTY && !!process.stdout.isTTY;
 const onPath = (bin: string) => { try { execFileSync(process.platform === 'win32' ? 'where' : 'which', [bin], { stdio: 'ignore' }); return true; } catch { return false; } };
 const NOT_INSTALLED = 'The desktop package is not installed. Install it with: cortex desktop install';
+/** The first desktop package version that has `doctor` and `setup-permissions` (macOS permission check, silent). */
+export const DOCTOR_MIN_VERSION = '0.13.0';
+
+export interface DesktopPackageInfo { dir: string; version: string; entry: string }
+/** The installed desktop package (where core resolves it from), its version and its own command entry, or null. `dir` is injectable for tests. */
+export function desktopPackageInfo(dir: string | null = localDesktopPackageDir()): DesktopPackageInfo | null {
+  if (!dir) return null;
+  try {
+    const version = String((JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version?: unknown }).version ?? '0.0.0');
+    return { dir, version, entry: path.join(dir, 'dist', 'server.js') };
+  } catch { return null; }
+}
+
+export interface DesktopPackageRun { info?: DesktopPackageInfo | null; exec?: (entry: string, args: string[]) => Promise<number>; err?: (t: string) => void }
+
+const runEntry = (entry: string, args: string[]): Promise<number> => new Promise((resolve) => {
+  const child = spawn(process.execPath, [entry, ...args], { stdio: 'inherit', env: process.env, windowsHide: true });
+  child.on('error', (e) => { process.stderr.write(`cortex desktop: could not run the desktop package: ${e.message}\n`); resolve(127); });
+  child.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+});
+
+/**
+ * `cortex desktop doctor | setup-permissions [flags]`: runs the installed desktop package's OWN entry (`dist/server.js doctor …`) and returns its exit code.
+ * doctor reads the macOS permissions without raising a dialog; setup-permissions needs a person at the keyboard and says so itself when it is not one.
+ * The package decides everything; this only finds it, checks it is new enough to have the verbs, and passes the flags and the exit code through.
+ */
+export async function runDesktopPackageCommand(verb: 'doctor' | 'setup-permissions', flags: string[], o: DesktopPackageRun = {}): Promise<number> {
+  const err = o.err ?? ((t: string) => { process.stderr.write(t + '\n'); });
+  const info = o.info === undefined ? desktopPackageInfo() : o.info;
+  if (!info) { err(NOT_INSTALLED); return 1; }
+  if (cmpVersions(info.version, DOCTOR_MIN_VERSION) < 0) { err(`The installed desktop package is ${info.version}; \`${verb}\` needs ${DOCTOR_MIN_VERSION} or newer. Update it with: cortex update --desktop`); return 1; }
+  if (!fs.existsSync(info.entry)) { err(`${info.entry} is missing (the desktop package is not built).`); return 1; }
+  return (o.exec ?? runEntry)(info.entry, [verb, ...flags]);
+}
 
 function setDesktop(mode: 'virtual' | 'real' | ''): void {
   new SettingsLoader(getGlobalConfigDir()).setMultiple({ NEXUS_DESKTOP: mode } as never);
@@ -56,13 +92,18 @@ function checks(mode: 'virtual' | 'real'): Array<{ item: string; ok: boolean; fi
   return rows;
 }
 
-export async function runDesktop(action: string | undefined, opts: { virtual?: boolean; real?: boolean; yes?: boolean; json?: boolean }): Promise<number> {
+export async function runDesktop(action: string | undefined, opts: { virtual?: boolean; real?: boolean; yes?: boolean; json?: boolean; dialogs?: boolean; targets?: string; requiredOnly?: boolean }): Promise<number> {
   switch (action ?? 'status') {
+    case 'doctor': return runDesktopPackageCommand('doctor', [...(opts.json ? ['--json'] : []), ...(opts.dialogs ? ['--dialogs'] : []), ...(opts.targets ? ['--targets', opts.targets] : [])]);
+    case 'setup-permissions': return runDesktopPackageCommand('setup-permissions', [...(opts.yes ? ['--yes'] : []), ...(opts.requiredOnly ? ['--required-only'] : []), ...(opts.targets ? ['--targets', opts.targets] : [])]);
     case 'status': {
       const d = resolveDesktop();
       if (opts.json) { console.log(JSON.stringify(d)); return 0; }
       console.log(`desktop: ${d.mode}${d.using ? ' — ACTIVE (served as nexus-desktop)' : ` — ${d.reason}`}`);
       if (d.mode !== 'off') for (const r of checks(d.mode)) console.log(`${r.ok ? '  ok ' : r.optional ? '  -- ' : '  NO '} ${r.item}${r.ok ? '' : r.fix ? `  → ${r.fix}` : ''}`);
+      const pkg = desktopPackageInfo();
+      if (pkg && cmpVersions(pkg.version, DOCTOR_MIN_VERSION) < 0) console.log(`  desktop package ${pkg.version} is older than ${DOCTOR_MIN_VERSION}: no \`doctor\` / \`setup-permissions\` (cortex update --desktop)`);
+      else if (pkg) console.log(`  permissions${process.platform === 'darwin' ? '' : ' (macOS only)'}: \`cortex desktop doctor\` shows which macOS permissions are granted (it never raises a dialog); \`cortex desktop setup-permissions\` asks for the missing ones once, at the keyboard`);
       return 0;
     }
     case 'enable': {
@@ -94,7 +135,7 @@ export async function runDesktop(action: string | undefined, opts: { virtual?: b
     }
     case 'disable': { setDesktop(''); console.log('NEXUS_DESKTOP cleared — the desktop tool is off for new sessions.'); return 0; }
     default:
-      console.error('usage: cortex desktop status | install | enable [--virtual|--real] | disable');
+      console.error('usage: cortex desktop status | doctor [--json] [--dialogs] | setup-permissions | install | enable [--virtual|--real] | disable');
       return 2;
   }
 }

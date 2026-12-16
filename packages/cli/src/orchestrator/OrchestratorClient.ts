@@ -70,6 +70,10 @@ export interface MessageOptions {
   model?: string;
   system?: string;
   tools?: any[];
+  /** Offer no tools at all for this message (direct mode, non-streaming): a pure text answer. `tools: []` does NOT do this: it adds nothing and the base tools stay. */
+  noTools?: boolean;
+  /** Sampling parameters as the orchestrator reads them (`parameters.maxTokens` etc.). Unlike the flat `max_tokens` / `temperature` above, which direct mode does not read. */
+  parameters?: { maxTokens?: number; temperature?: number; topP?: number };
   max_tokens?: number;
   temperature?: number;
   top_p?: number;
@@ -325,6 +329,14 @@ export class OrchestratorClient {
     // Only pass tools if explicitly provided (non-undefined)
     if (options.tools !== undefined) {
       sendOptions.tools = options.tools;
+    }
+
+    if (options.noTools) {
+      sendOptions.noTools = true;
+    }
+
+    if (options.parameters) {
+      sendOptions.parameters = options.parameters;
     }
 
     if (options.model) {

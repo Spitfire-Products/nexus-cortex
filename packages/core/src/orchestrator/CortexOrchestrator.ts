@@ -435,6 +435,13 @@ export interface SendMessageOptions {
   /** Available tools for this request */
   tools?: any[];
 
+  /**
+   * A pure text-in / text-out call (non-streaming `sendMessage` only; a caller that needs one answer in a fixed shape): NO tool is offered (base, MCP, management,
+   * server-side), and none of the context that only makes sense with tools or a working copy is added: no deferred-tool / MCP / slash-command announcement, no repository-state
+   * note, no background session-title call. Default off: an absent flag changes nothing in the request.
+   */
+  noTools?: boolean;
+
   /** Additional system messages */
   systemMessages?: string[];
 
@@ -2420,14 +2427,15 @@ export class CortexOrchestrator {
     this.effectiveDeferredLoading = resolveDeferredLoading(process.env, model?.deferredToolLoading, this.config.enableDeferredToolLoading);
     // Include all default tools by default, or custom tools if provided
     // A′ proposal-2: strip AskUserQuestion in non-interactive sessions (gated) at the source.
-    const allTools = this.stripHeadlessOnlyTools(options.tools !== undefined
+    const allToolsOffered = this.stripHeadlessOnlyTools(options.tools !== undefined
       ? [...factoryTools, ...mcpTools, ...mcpManagementTools, ...contextManagementTools, ...options.tools]
       : [...factoryTools, ...mcpTools, ...mcpManagementTools, ...contextManagementTools], model);
+    const allTools = options.noTools ? allToolsOffered.slice(0, 0) : allToolsOffered;   // noTools: a text-only request (see SendMessageOptions.noTools)
     this.currentTurnTools = allTools;   // Browse direct appends the browser tools here mid-turn
     // Phase 2.3: Inject server-side tools when enabled and model supports them
     // R20: provider-aware — XAI gets web/x/code; OpenAI gets web/code/file/image
     // (Responses API hosted tools); other providers stay client-only.
-    if (isServerSideToolsEnabled() && modelSupportsServerSideTools(model)) {
+    if (!options.noTools && isServerSideToolsEnabled() && modelSupportsServerSideTools(model)) {
       let serverTools: ReturnType<typeof toCanonicalTool>[] = [];
       if (model.provider === 'xai') {
         serverTools = [
@@ -2508,7 +2516,7 @@ export class CortexOrchestrator {
     // tools array. Only inject on the first turn (turnNumber === 0) to avoid
     // repeating the announcement every turn.
     {   // shared by the streaming and non-streaming paths: orchestrator/mcpAnnouncement.ts (it also announces the optional library / data servers once on a RESUMED session)
-      const ann = buildMcpAnnouncement(mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
+      const ann = buildMcpAnnouncement(options.noTools ? [] : mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
       if (ann.text && Array.isArray(injectedContent)) {
         (injectedContent as any[]).unshift({ type: 'text', text: ann.text });
         if (ann.optional) this.optionalSurfaceAnnounced = true;
@@ -2518,7 +2526,7 @@ export class CortexOrchestrator {
     // R42: Slash command announcement — list available commands so the model can
     // suggest them to users when relevant. First turn only. Gated by CORTEX_SLASH_COMMAND_HINT
     // (default on; set false to drop it — e.g. headless/bench, where there is no user to suggest to).
-    if (this.turnNumber === 0 && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
+    if (this.turnNumber === 0 && !options.noTools && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
       const commands = slashCommandRegistry.getAllCommands().filter((c) => !c.hiddenFromModel);
       if (commands.length > 0) {
         const categoryGroups = new Map<string, string[]>();
@@ -2540,7 +2548,7 @@ export class CortexOrchestrator {
 
     // Deferred tool loading: categorized announcement with descriptions so
     // the model can match user intent to tool names without needing full schemas.
-    if (this.effectiveDeferredLoading && Array.isArray(injectedContent)) {
+    if (this.effectiveDeferredLoading && !options.noTools && Array.isArray(injectedContent)) {
       const convention = model.tools?.namingConvention || 'PascalCase';
       const announcement = this.buildDeferredToolAnnouncement(convention);
       if (announcement) {
@@ -2548,9 +2556,11 @@ export class CortexOrchestrator {
       }
     }
 
-    // Repository state (git + cross-agent staleness) — every turn.
-    this.injectRepoStateNote(injectedContent);
-    this.injectAutoResearchCapability(injectedContent);
+    // Repository state (git + cross-agent staleness) — every turn. (noTools: a text-only call carries none of this harness context.)
+    if (!options.noTools) {
+      this.injectRepoStateNote(injectedContent);
+      this.injectAutoResearchCapability(injectedContent);
+    }
 
     // 2. Create user message for history (use ORIGINAL content, not injected)
     // System-reminder tags are ephemeral and should NOT be saved to persistent storage
@@ -2585,7 +2595,7 @@ export class CortexOrchestrator {
     await this.historyStore.appendMessage(this.currentSessionId, userMessage);
 
     // 5a. Auto-generate session title on first turn (fire-and-forget)
-    if (this.turnNumber === 0 && this.helperMiddleware) {
+    if (this.turnNumber === 0 && this.helperMiddleware && !options.noTools) {
       this.generateAndSaveSessionTitle(userContent).catch(() => {});
     }
 
@@ -2723,6 +2733,7 @@ export class CortexOrchestrator {
     // thrashing model can call it without a SearchTools round-trip. Session-stable (gated
     // on mentorship-active, off by default), so the tool-prefix cache is not toggled mid-run.
     toolsToUse = this.ensureAskForAdviceTool(toolsToUse);
+    if (options.noTools) toolsToUse = toolsToUse.slice(0, 0);   // noTools: nothing is offered, whatever a lever appended above
     this.debugSentTools(toolsToUse);
 
     // Reset sequential call counter at start of each user turn

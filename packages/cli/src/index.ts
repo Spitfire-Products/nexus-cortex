@@ -600,14 +600,18 @@ program
 // Desktop surface (operator 2026-11-12): OFF by default; --virtual = a private X display; --real = the user's own screen, interactive confirm only.
 program
   .command('desktop [action]')
-  .description('Host-computer control (the desktop tool): status | install | enable [--virtual|--real] | disable. --real needs a typed confirmation in a terminal')
+  .description('Host-computer control (the desktop tool): status | doctor [--json] [--dialogs] | setup-permissions | install | enable [--virtual|--real] | disable. --real needs a typed confirmation in a terminal')
   .option('--virtual', 'enable: a private virtual display (Linux / containers) — never your screen')
   .option('--real', 'enable: YOUR screen, mouse and keyboard (interactive confirmation required)')
-  .option('-y, --yes', 'enable --virtual without prompts (refused for --real)')
-  .option('--json', 'status: machine-readable output')
-  .action(async (action: string | undefined, options: { virtual?: boolean; real?: boolean; yes?: boolean; json?: boolean }) => {
+  .option('-y, --yes', 'enable --virtual without prompts (refused for --real and for setup-permissions)')
+  .option('--json', 'status / doctor: machine-readable output')
+  .option('--dialogs', 'doctor: only say whether a macOS permission or authentication dialog is on screen')
+  .option('--targets <apps>', 'doctor / setup-permissions: also check or ask Automation for these apps (comma-separated)')
+  .option('--required-only', 'setup-permissions: skip the optional Automation questions')
+  .action(async (action: string | undefined, options: { virtual?: boolean; real?: boolean; yes?: boolean; json?: boolean; dialogs?: boolean; targets?: string; requiredOnly?: boolean }, command: Command) => {
     const { runDesktop } = await import('./commands/desktop/index.js');
-    process.exit(await runDesktop(action, options));
+    // the program also declares --json and gives it to the PROGRAM wherever it appears (see mergeAskOptions)
+    process.exit(await runDesktop(action, { ...options, ...((command.optsWithGlobals() as { json?: boolean }).json ? { json: true } : {}) }));
   });
 
 // Optional library / data surfaces for the AGENT (operator 2026-12-10), on the desktop pattern: OFF by default; enable = NEXUS_LIBRARIAN / NEXUS_ONTOLOGY=on.
@@ -631,6 +635,29 @@ program
   .action(async (action: string | undefined, args: string[], options: { json?: boolean }, command: Command) => {
     const { runSurface } = await import('./commands/surface/index.js');
     process.exit(await runSurface('ontology', action, { ...options, ...(command.optsWithGlobals().json ? { json: true } : {}) }, args));
+  });
+
+// One plain model answer for text on stdin (2026-12-16): for scripts and other programs. No tools, no session context.
+program
+  .command('complete')
+  .description('One plain answer from the model for text on stdin: no tools, no session context; for scripts and other programs')
+  .option('--json-in', 'stdin is a JSON object { "system"?: string, "prompt": string } instead of plain prompt text')
+  .option('-m, --model <id>', 'model id (default: the model this harness uses)')
+  .option('--max-tokens <n>', 'cap on the answer length in tokens')
+  .option('--timeout <ms>', 'give up after this many milliseconds')
+  .addHelpText('after', `
+The answer is written to stdout and nothing else; errors go to stderr with a non-zero exit.
+
+Examples:
+  echo "Name three primary colours." | cortex complete
+  echo '{"system":"Reply in JSON only.","prompt":"List two fruits as {\\"fruits\\":[...]}"}' | cortex complete --json-in -m deepseek-flash`)
+  .action(async (options: { jsonIn?: boolean; model?: string; maxTokens?: string; timeout?: string }) => {
+    const { runComplete } = await import('./commands/complete/index.js');
+    const code = await runComplete(options);
+    // a pipe reader must get everything before the process ends
+    await new Promise<void>((r) => process.stdout.write('', () => r()));
+    await new Promise<void>((r) => process.stderr.write('', () => r()));
+    process.exit(code);
   });
 
 // Ask the library (operator 2026-12-06): cited answers over a corpus via the optional @nexus-cortex/librarian package (thin wrapper).

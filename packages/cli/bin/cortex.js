@@ -140,6 +140,8 @@ const COMMANDER_SUBCOMMANDS = new Set([
   'ask', 'data',
   // optional library / data surfaces for the agent (2026-12-10)
   'librarian', 'ontology',
+  // one plain model answer for stdin (2026-12-16)
+  'complete',
 ]);
 // Skips the VALUE of the global `--server <url>` option (it used to be taken for the subcommand) — see bin/first-positional.js.
 const __positionals = positionalArgs(args);
