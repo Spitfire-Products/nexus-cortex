@@ -13,6 +13,7 @@
  *   - verified_how (strict) additionally against Bash commands run this turn (an executed check)
  */
 import { isNoOpFinish, noOpEvidence } from './noOpFinish.js';
+import { isRefusalToolResult, refusalReasonOf, refusalOwnsFinish } from './refusalPolicy.js';
 import { verifyCitationsGrounded } from './citationVerification.js';
 import {
   verifyRequirements,
@@ -95,6 +96,12 @@ export class TurnEvidence {
   endTurnCalled = false;
   /** CORTEX_NOOP_FINISH: this turn's finish says nothing was actionable (noOpFinish.ts): the gate stages and the judge stand aside. */
   noOpFinish = false;
+  /** The person refused an action this turn (refusalPolicy.ts): the reviewer is told so and never advises a retry. */
+  personRefused = false;
+  /** The refusal is OPEN: nothing was edited or run successfully after it. The finish is then owned by the refusal (accepted as written). */
+  refusalOpen = false;
+  /** The short reasons the person saw, for the reviewer's input. */
+  refusalReasons: string[] = [];
   effortTailBounced = false;
   /** Stage 4f: the requirement-coverage check fires at most once per turn. */
   reqCoverageNudged = false;
@@ -135,6 +142,12 @@ export class TurnEvidence {
       // was rejected as a fabrication, so the agent re-ran the action just to re-ground the quote. CORTEX_ENDTURN_CITE_ERRORS=true lets
       // error results ground citations (EndTurn's own rejections stay out). Unset = byte-identical (errors excluded).
       if (tr.tool_name === 'EndTurn') continue;
+      if (isRefusalToolResult(tr)) {
+        this.personRefused = true; this.refusalOpen = true;
+        const why = refusalReasonOf(tr.content); if (why && !this.refusalReasons.includes(why)) this.refusalReasons.push(why);
+        continue;   // a refusal is not an observation to quote
+      }
+      if (this.refusalOpen && !tr.is_error && MUTATING_TOOLS.includes(tr.tool_name)) this.refusalOpen = false;   // work followed: the finish is judged as before
       if (isDesktopTool(tr.tool_name) && tr.is_error && DESKTOP_USER_STOP.test(typeof tr.content === 'string' ? tr.content : JSON.stringify(tr.content ?? ''))) this.userHalted = true;
       if (tr.is_error && !/^(1|true|on|yes)$/i.test(String(process.env.CORTEX_ENDTURN_CITE_ERRORS ?? '').trim())) continue;
       const txt = typeof tr.content === 'string' ? tr.content : JSON.stringify(tr.content);
@@ -248,6 +261,14 @@ export function evaluateEndTurnGates(
     for (const tr of toolResults) {
       if (tr.tool_name !== 'EndTurn') continue;
       const etUse = toolUses.find((t) => t.name === 'EndTurn');
+      // The person refused an action and nothing was done since: the finish reports the refusal and asks what to do instead. It is complete
+      // as written (refusalPolicy.ts): no effort-tail bounce, no citation / requirement / integrity / scope stage that could say "re-run".
+      if (refusalOwnsFinish(ev)) {
+        deps.recordEvent('refusal_finish', { stage: 'endturn-gate', reasons: ev.refusalReasons.slice(0, 3) }, 'EndTurn');
+        if (deps.debug) log('[Orchestrator] EndTurn accepted: the person refused an action this turn and nothing was done since');
+        ev.endTurnCalled = true;
+        continue;
+      }
       // EFFORT TAIL (def-efdbb67fd8): bounce the FIRST EndTurn once, arm elevated effort for N continuations.
       if (env.CORTEX_EFFORT_TAIL === 'true' && !ev.effortTailBounced && deps.effortTail && deps.effortTail.remaining() <= 0) {
         ev.effortTailBounced = true;

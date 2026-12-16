@@ -50,7 +50,7 @@ import { getSuggestions, type FlatCommand } from './commands/slashCommands.js';
 import { InteractiveMenu } from '../commands/system-message/InteractiveMenu.js';
 import { SystemMessageStore } from '@nexus-cortex/core/system-messages/SystemMessageStore.js';
 import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@nexus-cortex/core';
-import { isModelFacingTool, modelFacingToolLine } from '@nexus-cortex/core';
+import { isModelFacingTool, modelFacingToolLine, TuiPresence } from '@nexus-cortex/core';
 import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
 import { decideMidTurn, midTurnHint, decideIdleCtrlC } from '@nexus-cortex/core';
@@ -1290,25 +1290,14 @@ interface SessionDisplayInfo {
   firstUserMessage?: string;
   title?: string;
   age: string;
-}
-
-/**
- * Format relative time for session display
- */
-function formatSessionAge(date: Date): string {
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffMins = Math.floor(diffMs / (1000 * 60));
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-
-  if (diffMins < 1) return 'Just now';
-  if (diffMins < 60) return `${diffMins}m ago`;
-  if (diffHours < 24) return `${diffHours}h ago`;
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays < 7) return `${diffDays}d ago`;
-  if (diffDays < 30) return `${Math.floor(diffDays / 7)}w ago`;
-  return date.toLocaleDateString();
+  /** Number across all pages (the one `/resume <n>` means). */
+  n?: number;
+  /** This window is in it. */
+  current?: boolean;
+  /** A scheduled job created it. */
+  scheduled?: boolean;
+  /** The folder it was started in (new sessions record it). */
+  folder?: string;
 }
 
 /**
@@ -1321,7 +1310,9 @@ const SessionPickerDialog: React.FC<{
   onSelect: (sessionId: string) => void;
   onCancel: () => void;
   loading?: boolean;
-}> = ({ sessions, onSelect, onCancel, loading = false }) => {
+  /** "page 1 of 3 · /continue 2 for the next" (empty for a single page). */
+  sessionPageHint?: string;
+}> = ({ sessions, onSelect, onCancel, loading = false, sessionPageHint }) => {
   const [selectedIndex, setSelectedIndex] = useState(0);
 
   // Memoize to prevent recalculation
@@ -1451,13 +1442,15 @@ const SessionPickerDialog: React.FC<{
                 <Text dimColor>{row.index + 1}. </Text>
                 <Text color={row.isSelected ? Colors.AccentCyan : Colors.AccentBlue}>
                   {row.session.title
-                    ? row.session.title.slice(0, 28).padEnd(28)
-                    : row.session.shortId.padEnd(28)}
+                    ? row.session.title.slice(0, 22).padEnd(22)
+                    : row.session.shortId.padEnd(22)}
                 </Text>
                 <Text dimColor> │ </Text>
                 <Text color={row.isSelected ? Colors.AccentCyan : undefined}>
                   {row.session.age.padEnd(9)}
                 </Text>
+                {row.session.current && <Text color={Colors.AccentGreen}> ●</Text>}
+                {row.session.scheduled && <Text color={Colors.AccentYellow}> ⏱</Text>}
               </Text>
             ))}
 
@@ -1487,6 +1480,10 @@ const SessionPickerDialog: React.FC<{
                   <Text><Text color={Colors.AccentCyan}>Last Active:</Text> {selectedSession.age}</Text>
                   <Text><Text color={Colors.AccentCyan}>Model:</Text> {(selectedSession.model || 'Unknown').slice(0, 24)}</Text>
                   <Text><Text color={Colors.AccentCyan}>Date:</Text> {selectedSession.lastModified.toLocaleDateString()}</Text>
+                  {selectedSession.folder && <Text wrap="truncate-start"><Text color={Colors.AccentCyan}>Folder:</Text> {selectedSession.folder}</Text>}
+                  {(selectedSession.current || selectedSession.scheduled) && (
+                    <Text color={Colors.AccentYellow}>{selectedSession.current ? '● this window is in this session' : ''}{selectedSession.current && selectedSession.scheduled ? ' · ' : ''}{selectedSession.scheduled ? '⏱ created by a scheduled job' : ''}</Text>
+                  )}
                   <Box marginTop={1} flexDirection="column">
                     <Text color={Colors.AccentCyan}>First Prompt:</Text>
                     <Text dimColor wrap="wrap">
@@ -1503,7 +1500,7 @@ const SessionPickerDialog: React.FC<{
       )}
 
       <Box marginTop={1}>
-        <Text dimColor>↑↓ navigate • 1-9 quick select • Enter resume • Esc cancel</Text>
+        <Text dimColor>↑↓ navigate • 1-9 quick select • Enter resume • Esc cancel{sessionPageHint ? ` • ${sessionPageHint}` : ''}</Text>
       </Box>
     </Box>
   );
@@ -1563,6 +1560,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   // Session picker state
   const [showSessionPicker, setShowSessionPicker] = useState(false);
   const [availableSessions, setAvailableSessions] = useState<SessionDisplayInfo[]>([]);
+  const [sessionPageHint, setSessionPageHint] = useState('');
   const [sessionsLoading, setSessionsLoading] = useState(false);
 
   // System message manager state
@@ -2316,56 +2314,34 @@ export const CortexApp: React.FC<CortexAppProps> = ({
           setSessionsLoading(true);
           setShowSessionPicker(true);
 
-          const { resolveContext, JSONLHistoryStore } = await import('@nexus-cortex/core');
+          // The list is decided in core (session/sessionListing.ts): this window's session and scheduled-job sessions are marked, the folder and
+          // first prompt come from the record when it has them, and `/continue 2` shows the next page of 20.
+          const { resolveContext, JSONLHistoryStore, loadSessionPage, sessionPageFooter } = await import('@nexus-cortex/core');
           const context = resolveContext({ cwd: projectPath || process.cwd() });
           const historyStore = new JSONLHistoryStore({ baseDir: context.sessionsDir });
-
-          const sessions = await historyStore.listSessions();
-
-          // Sort by most recent
-          sessions.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
-
-          // Fetch first user message for each session (for preview)
-          const sessionDisplayInfos: SessionDisplayInfo[] = await Promise.all(
-            sessions.slice(0, 50).map(async (s) => {
-              let firstUserMessage: string | undefined;
-              try {
-                const messages = await historyStore.loadSession(s.sessionId);
-                // Find first user message - messages have type: 'user'|'assistant'|etc and message object
-                const firstUser = messages.find((m: any) => m.type === 'user');
-                if (firstUser && (firstUser as any).message) {
-                  const msg = (firstUser as any).message;
-                  if (typeof msg.content === 'string') {
-                    firstUserMessage = msg.content.replace(/\n/g, ' ').trim();
-                  } else if (Array.isArray(msg.content)) {
-                    const textPart = msg.content.find((p: any) => p.type === 'text');
-                    if (textPart && textPart.text) {
-                      firstUserMessage = textPart.text.replace(/\n/g, ' ').trim();
-                    }
-                  }
-                }
-              } catch {
-                // Ignore errors loading individual sessions
-              }
-
-              return {
-                sessionId: s.sessionId,
-                shortId: s.sessionId.slice(0, 8),
-                lastModified: s.lastModified,
-                messageCount: s.messageCount,
-                model: s.metadata?.currentModel,
-                title: s.metadata?.title,
-                firstUserMessage,
-                age: formatSessionAge(s.lastModified),
-              };
-            })
-          );
+          const wantedPage = parseInt(String(raw.split(/\s+/)[1] ?? '1'), 10);
+          const pageData = await loadSessionPage(historyStore, { currentSessionId: client.getSessionId?.() ?? undefined, page: Number.isFinite(wantedPage) ? wantedPage : 1, home: process.env.HOME });
+          const sessionDisplayInfos: SessionDisplayInfo[] = pageData.rows.map((r) => ({
+            sessionId: r.sessionId,
+            shortId: r.shortId,
+            lastModified: r.lastModified,
+            messageCount: r.messages,
+            model: r.model,
+            title: r.title,
+            firstUserMessage: r.firstPrompt,
+            age: r.age,
+            n: r.n,
+            current: r.current,
+            scheduled: r.scheduled,
+            folder: r.folder,
+          }));
+          setSessionPageHint(pageData.pageCount > 1 ? sessionPageFooter(pageData) : '');
 
           setAvailableSessions(sessionDisplayInfos);
           setSessionsLoading(false);
 
           // Store sessions for /resume command (backwards compatibility)
-          (client as any)._cachedSessions = sessions.slice(0, 50);
+          (client as any)._cachedSessions = pageData.ids.map((sessionId) => ({ sessionId }));
         } catch (error: any) {
           setShowSessionPicker(false);
           setSessionsLoading(false);
@@ -3069,6 +3045,17 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   useEffect(() => { submitQueryRef.current = submitQuery; }, [submitQuery]);
   const clientRef = useRef(client);
   useEffect(() => { clientRef.current = client; }, [client]);
+  // A stable terminal title (neoncortex <session8>) and a state file `cortex sessions tui` reads: written at start and when the session changes,
+  // restored / removed on exit (core session/tuiPresence.ts decides everything; this only feeds it the session id).
+  useEffect(() => {
+    const presence = new TuiPresence({ bin: 'neoncortex', version: String((globalThis as any)[Symbol.for('nexus-cortex.runningVersion')] ?? 'unknown'), cwd: projectPath || process.cwd() });
+    presence.update(null);
+    const tick = setInterval(() => presence.update(clientRef.current?.getSessionId?.() ?? null), 1500);
+    tick.unref?.();
+    const onExit = () => presence.stop();
+    process.once('exit', onExit);
+    return () => { clearInterval(tick); presence.stop(); process.off('exit', onExit); };
+  }, [projectPath]);
   useEffect(() => {
     if (!initialized) return;
     const sched = new InSessionScheduler({
@@ -3319,6 +3306,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         {showSessionPicker && (
           <SessionPickerDialog
             sessions={availableSessions}
+            sessionPageHint={sessionPageHint}
             loading={sessionsLoading}
             onSelect={async (sessionId) => {
               await resumeStoredSession(sessionId);

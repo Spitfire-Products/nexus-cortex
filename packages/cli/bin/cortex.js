@@ -263,6 +263,12 @@ if (__agentMode) {
 // ── Help ──────────────────────────────────────────────────────────
 
 if (showHelp) {
+  // The model a request without --model runs on: the server's default (DEFAULT_MODEL_ID after the env bootstrap above, else the shipped
+  // fallback) — read from where it is resolved, never typed into this text.
+  let __defaultModel = 'the server default';
+  try {
+    __defaultModel = process.env.DEFAULT_MODEL_ID || (await import('../dist/themes/colors.js')).SHIPPED_FALLBACK_MODEL;
+  } catch { /* an unbuilt tree: the generic wording */ }
   console.log(`
 cortex — Natural language interface to the Nexus Cortex library
 
@@ -297,7 +303,7 @@ AGENT (autonomous one-shot):
 FLAGS:
   --help, -h          Show this help
   --version, -v       Print the cortex version and exit
-  --model, -m ID      Model to use (overrides server default)
+  --model, -m ID      Model to use (default: ${__defaultModel})
   --new               Start a fresh session before sending
   --resume ID         Resume a specific session by UUID
   --json              Output full JSON response (for scripting/agents)

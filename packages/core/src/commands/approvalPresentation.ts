@@ -35,6 +35,8 @@ export interface ApprovalPresentation {
   hiddenLines: number;
   /** Plain flags ("Flags: writes probe42.txt"), '' when none or not a shell command. */
   flagLine: string;
+  /** Flags left out of `flagLine` (capped per kind; `expanded` shows them all). */
+  hiddenFlags: number;
   flags: ShellFlag[];
   /** Full path of the file the action targets, '' when none. */
   path: string;
@@ -92,12 +94,12 @@ export function describeApproval(
     return {
       verb: 'run', subject: info.title, question: `Do you want to run ${info.title}?`,
       commandText: command, commandLines: wrapped.lines, hiddenLines: wrapped.hidden,
-      flagLine: info.flagLine, flags: info.flags, path, reason,
+      flagLine: opts.expanded === true ? info.flagLineFull : info.flagLine, hiddenFlags: opts.expanded === true ? 0 : info.hiddenFlags, flags: info.flags, path, reason,
     };
   }
   const subject = fileLabel(input) || 'operation';
   return {
     verb, subject, question: `Do you want to ${verb} ${subject}?`,
-    commandText: '', commandLines: [], hiddenLines: 0, flagLine: '', flags: [], path, reason,
+    commandText: '', commandLines: [], hiddenLines: 0, flagLine: '', hiddenFlags: 0, flags: [], path, reason,
   };
 }

@@ -270,6 +270,17 @@ sessions
   });
 
 sessions
+  .command('tui')
+  .description('Which version and session is the running fuzzycortex / neoncortex? (read from the state file each TUI writes under the cortex home; no server needed)')
+  .action(async () => {
+    const globalOpts = program.opts();
+    const { listPresence, presenceLines } = await import('@nexus-cortex/core');
+    const recs = listPresence();
+    if (globalOpts.json) { console.log(JSON.stringify(recs, null, 2)); return; }
+    for (const l of presenceLines(recs)) console.log(l);
+  });
+
+sessions
   .command('view <id>')
   .description('View session details')
   .action(async (id) => {
@@ -1436,7 +1447,7 @@ tools
     }
     // 2026-11-14 (m2): the harness finds these itself, but YOUR shell only does if ~/.cortex/bin is on PATH — say so instead of leaving
     // `sgrep: command not found` (and sgrep's own "ripgrep is required") for the user to work out.
-    const binDir = path.join(os.homedir(), '.cortex', 'bin');
+    const binDir = path.join((String(process.env.CORTEX_HOME ?? '').trim() || os.homedir()), '.cortex', 'bin');   // the same dir `cortex tools install` writes (CORTEX_HOME relocates it)
     if (results.some((r) => r.status === 'installed' || r.status === 'up-to-date')
         && !(process.env.PATH ?? '').split(path.delimiter).includes(binDir)) {
       const rc = process.platform === 'darwin' ? '~/.zshrc' : '~/.bashrc';

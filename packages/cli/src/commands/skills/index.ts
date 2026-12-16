@@ -16,7 +16,7 @@ export interface SkillDir { path: string; tier: SkillTier }
 export function skillDirs(cwd: string, home: string = homedir(), builtinRoot: string | undefined = process.env.CORTEX_ROOT): SkillDir[] {
   const all: SkillDir[] = [
     { path: join(cwd, '.agents', 'skills'), tier: 'project' }, { path: join(cwd, '.cortex', 'skills'), tier: 'project' },
-    { path: join(home, '.agents', 'skills'), tier: 'central' }, { path: join(home, '.cortex', 'skills'), tier: 'personal' },
+    { path: join(home, '.agents', 'skills'), tier: 'central' }, { path: join(String(process.env.CORTEX_HOME ?? '').trim() || home, '.cortex', 'skills'), tier: 'personal' },
     ...(builtinRoot ? [{ path: join(builtinRoot, '.cortex', 'skills'), tier: 'builtin' as const }] : []),
   ];
   // run from the home directory the project and personal folders are the same two paths: list each folder once (field report 2026-12-12)

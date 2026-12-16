@@ -21,7 +21,7 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
-import * as os from 'os';
+import { cortexUserConfigDir } from '../utils/cortexHome.js';
 
 /** serverUrl -> bearer token */
 type TokenMap = Record<string, string>;
@@ -32,8 +32,7 @@ type TokenMap = Record<string, string>;
  * a different cwd — share one token per server.
  */
 function getTokenStorePath(): string {
-  const home = os.homedir() || process.cwd();
-  return join(home, '.cortex', '.mcp-tokens.json');
+  return join(cortexUserConfigDir(), '.mcp-tokens.json');   // CORTEX_HOME relocates it (utils/cortexHome.ts)
 }
 
 function readAll(): TokenMap {

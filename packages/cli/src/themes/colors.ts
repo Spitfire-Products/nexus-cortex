@@ -180,7 +180,15 @@ export function loadPersistedModelForPlatform(platform: Platform): string | null
 export function resolveSessionModel(requested: string | null | undefined, platform: Platform): string {
   if (requested) return requested;
   const config = loadCortexConfig();
-  return getPlatformSettings(config, platform).defaultModel || config.defaultModel || process.env.DEFAULT_MODEL_ID || 'deepseek-flash';
+  return getPlatformSettings(config, platform).defaultModel || config.defaultModel || process.env.DEFAULT_MODEL_ID || SHIPPED_FALLBACK_MODEL;
+}
+
+/** The model of last resort (nothing persisted, DEFAULT_MODEL_ID unset). The shipped `.env.defaults` sets DEFAULT_MODEL_ID to the same id. */
+export const SHIPPED_FALLBACK_MODEL = 'deepseek-flash';
+
+/** What `--help` prints as "default": exactly the id a session on this surface would start with (the one resolver above; no id typed in help text). */
+export function defaultModelLabel(platform: Platform): string {
+  try { return resolveSessionModel(null, platform); } catch { return SHIPPED_FALLBACK_MODEL; }
 }
 
 /**

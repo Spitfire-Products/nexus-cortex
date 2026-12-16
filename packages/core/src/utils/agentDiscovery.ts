@@ -12,7 +12,7 @@ export function getAvailableAgents(): string[] {
     // Check multiple possible locations for agents
     const possiblePaths = [
       path.join(process.cwd(), '.cortex', 'agents'),
-      path.join(process.env.HOME || process.env.USERPROFILE || '', '.cortex', 'agents'),
+      path.join(String(process.env.CORTEX_HOME ?? '').trim() || process.env.HOME || process.env.USERPROFILE || '', '.cortex', 'agents'),
     ];
 
     for (const agentsPath of possiblePaths) {

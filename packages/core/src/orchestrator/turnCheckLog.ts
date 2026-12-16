@@ -35,6 +35,16 @@ export function summarizeTurnCheckLog(text: string): string | null | undefined {
   // the closing-message safety net (a loop that ended without text gets one tools-off request): engineering detail, not for the reader
   if (/^\[Orchestrator(?: Streaming)?\] R29a:/.test(t)) return null;
 
+  // the announce-then-stop guard's own state line: a finish it sends back is one muted line; a let-through or a pass is internal detail
+  const ann = t.match(/^\[Orchestrator\] announce_stop_guard fired=(true|false)\b/);
+  if (ann) return ann[1] === 'true' ? 'turn check: sent back (promised work not done)' : null;
+
+  // the other guards that send a finished turn back, and the retry lines of the empty-response nets
+  if (/^\[Orchestrator\] Surrender guard:/.test(t)) return 'turn check: sent back (steps left undone)';
+  if (/^\[Orchestrator\] Budget guard \(R151\):/.test(t)) return 'turn check: sent back (time remains)';
+  if (/^\[Orchestrator(?: Streaming)?\] Inaction guard:/.test(t)) return 'turn check: sent back (no action yet)';
+  if (/^\[Orchestrator Streaming\] HB-ENDTURN continue/.test(t)) return null;
+
   // the gate and its nudges
   const nudge = t.match(/^\[Orchestrator(?: Streaming)?\] EndTurn gate: [\w-]+ \(nudge (\d+)\/(\d+)/);
   if (nudge) return `turn check: sent back (${nudge[1]} of ${nudge[2]})`;

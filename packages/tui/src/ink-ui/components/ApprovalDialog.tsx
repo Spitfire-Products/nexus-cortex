@@ -44,7 +44,7 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
     () => describeApproval(request, { width: Math.max(20, cols - 8), expanded, maxLines: cap }),
     [request, cols, expanded, cap],
   );
-  const expandable = !expanded && present.hiddenLines > 0;
+  const expandable = !expanded && (present.hiddenLines > 0 || present.hiddenFlags > 0);
 
   // A load_session request asks the four-way question (once / session / always / no); everything else keeps the legacy three.
   const loadSession = isLoadSessionRequest(request);
@@ -180,7 +180,7 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
       {/* Hint */}
       <Box marginTop={1}>
         <Text dimColor italic={!stray} color={stray ? Colors.AccentYellow : undefined}>
-          {stray ? hint : loadSession ? 'Press 1-4, ↑/↓ + Enter, or Esc' : `Press 1/2/3, y/n, Enter, or Esc${expandable ? ' · e shows the whole command' : ''}`}
+          {stray ? hint : loadSession ? 'Press 1-4, ↑/↓ + Enter, or Esc' : `Press 1/2/3, y/n, Enter, or Esc${expandable ? (present.hiddenLines > 0 ? ' · e shows the whole command' : ' · e lists every flag') : ''}`}
         </Text>
       </Box>
     </Box>

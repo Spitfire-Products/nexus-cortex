@@ -76,3 +76,33 @@ describe('logTurnCheck', () => {
     expect(l.mock.calls[1]![0]).toBe('hello');
   });
 });
+
+describe('the guards\' own state lines (round 6, item 2)', () => {
+  const FIELD = '[Orchestrator] announce_stop_guard fired=false letThrough=false blockerStated=true turn=abc:1 phrase=«I will check»';
+  it('announce_stop_guard: a pass is hidden, a bounce is one muted line', () => {
+    expect(summarizeTurnCheckLog(FIELD)).toBeNull();
+    expect(summarizeTurnCheckLog(FIELD.replace('fired=false', 'fired=true'))).toBe('turn check: sent back (promised work not done)');
+  });
+  const table: Array<[string, string | null]> = [
+    ['[Orchestrator] Surrender guard: remaining-steps finish detected — execute-your-plan nudge.', 'turn check: sent back (steps left undone)'],
+    ['[Orchestrator] Budget guard (R151): open-items finish with 80% of the wall budget left — continue-with-budget nudge 1/1.', 'turn check: sent back (time remains)'],
+    ['[Orchestrator] Inaction guard: actless-verbose response (5000 chars, 0 tool calls). Injecting act-first nudge (single retry).', 'turn check: sent back (no action yet)'],
+    ['[Orchestrator Streaming] Inaction guard: actless-verbose response (5000 chars, 0 tool calls). Injecting act-first nudge (single retry).', 'turn check: sent back (no action yet)'],
+    ['[Orchestrator Streaming] HB-ENDTURN continue (truncated, iteration=3) — re-requesting with tools.', null],
+  ];
+  for (const [line, want] of table) it(`${line.slice(0, 60)}... -> ${want}`, () => expect(summarizeTurnCheckLog(line)).toBe(want));
+  it('in a terminal the writer prints no raw announce_stop_guard line; headless / DEBUG keep it whole', () => {
+    const w = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    (process.stdout as any).isTTY = true; delete process.env.DEBUG;
+    logTurnCheck(FIELD, 'warn');
+    expect(w).not.toHaveBeenCalled();
+    (process.stdout as any).isTTY = false;
+    logTurnCheck(FIELD, 'warn');
+    expect(w.mock.calls[0]![0]).toBe(FIELD);
+    (process.stdout as any).isTTY = true; process.env.DEBUG = 'true';
+    logTurnCheck(FIELD, 'warn');
+    expect(w.mock.calls[1]![0]).toBe(FIELD);
+    delete process.env.DEBUG;
+  });
+});
+

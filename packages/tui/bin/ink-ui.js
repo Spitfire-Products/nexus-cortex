@@ -42,15 +42,21 @@ const BIN = (() => {
   return b === 'ink-ui' || b === '' ? 'neoncortex' : b;
 })();
 
-// Show help (no heavy imports on this path)
+// Show help. The default model is read from where it is resolved (the shared session-model resolver after the env bootstrap), never typed here.
 if (args.includes('--help') || args.includes('-h')) {
+  let __defaultModel = 'from DEFAULT_MODEL_ID';
+  try {
+    const __root = join(dirname(realpathSync(fileURLToPath(import.meta.url))), '..', '..', '..');
+    (await import('@nexus-cortex/core')).bootstrapEnv(__root);
+    __defaultModel = (await import('@nexus-cortex/cli/dist/themes/colors.js')).defaultModelLabel('neoncortex');
+  } catch { /* unresolvable: the generic wording above */ }
   console.log(`
 ${BIN} - Nexus Cortex terminal UI
 
 Usage: ${BIN} [options]
 
 Options:
-  -m, --model <id>     Model ID to use (default: from env or grok-code-fast-1)
+  -m, --model <id>     Model ID to use (default: ${__defaultModel})
   -p, --project <path> Project path (default: current directory)
   -P, --prompt <text>  Send an initial prompt on startup
   -d, --debug          Enable debug logging

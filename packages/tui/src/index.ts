@@ -10,6 +10,7 @@
  *   (autoresearch, models, sessions, message, mcp, config, …)
  */
 import { Command } from 'commander';
+import { defaultModelLabel } from '@nexus-cortex/cli/dist/themes/colors.js';
 import { spawnSync } from 'child_process';
 import { createRequire } from 'module';
 import { interactiveChat } from './commands/chat/interactive.js';
@@ -55,7 +56,7 @@ program
 program
   .command('chat', { isDefault: true })
   .description('Start interactive chat (default command)')
-  .option('-m, --model <id>', 'Model ID to use')
+  .option('-m, --model <id>', `Model ID to use (default: ${defaultModelLabel('fuzzycortex')})`)
   .option('--system <message>', 'System message')
   .option('--max-tokens <number>', 'Maximum tokens', parseInt)
   .option('--temperature <number>', 'Temperature (0-2)', parseFloat)

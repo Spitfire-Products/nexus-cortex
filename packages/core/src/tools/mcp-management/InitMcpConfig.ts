@@ -152,7 +152,7 @@ export class InitMcpConfig {
     workingDir: string
   ): Promise<{ targetDir: string; scope: 'project' | 'global' }> {
     if (scopeInput === 'global') {
-      const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+      const homeDir = String(process.env.CORTEX_HOME ?? '').trim() || process.env.HOME || process.env.USERPROFILE || '';
       const globalDir = path.join(homeDir, '.cortex');
       await fs.mkdir(globalDir, { recursive: true });
       return { targetDir: globalDir, scope: 'global' };

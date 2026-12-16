@@ -38,9 +38,17 @@ export interface ShellCommandInfo {
   flags: ShellFlag[];
   /** The headline: what the whole command is ("a shell command (4 parts; writes a file)"), never just the first token. */
   title: string;
-  /** One line for the dialog: "Flags: writes probe42.txt, deletes (rm)"; '' when nothing is flagged. */
+  /** One line for the dialog: "Flags: writes probe42.txt, deletes (rm)"; '' when nothing is flagged. At most FLAGS_PER_KIND entries
+   *  per flag kind, then "+N more" (a 30-file command is one short line). */
   flagLine: string;
+  /** The same line with every flag (what the dialog shows after the person presses e). */
+  flagLineFull: string;
+  /** Flags left out of `flagLine` (0 = nothing hidden). */
+  hiddenFlags: number;
 }
+
+/** Entries of one flag kind shown before "+N more". */
+export const FLAGS_PER_KIND = 3;
 
 // ───────────────────────────── scanner ─────────────────────────────
 
@@ -453,7 +461,15 @@ export function describeShellCommand(command: unknown): ShellCommandInfo {
   const n = parts.length;
   const bits: string[] = [];
   if (n > 1) bits.push(`${n} parts`);
-  if (kinds.length > 0) bits.push(kinds.slice(0, 3).map((k) => KIND_SHORT[k]).join(', '));
+  // the count goes in the title once the flag line is capped: "writes 30 files", not "writes files"
+  const countOf = (k: ShellFlagKind): number => list.filter((f) => f.kind === k).length;
+  const shortOf = (k: ShellFlagKind): string => {
+    const c = countOf(k);
+    if (c > FLAGS_PER_KIND && k === 'write') return `writes ${c} files`;
+    if (c > FLAGS_PER_KIND && k === 'delete') return `deletes ${c} items`;
+    return KIND_SHORT[k];
+  };
+  if (kinds.length > 0) bits.push(kinds.slice(0, 3).map(shortOf).join(', '));
   const only = parts[0]?.text.replace(/\s+/g, ' ') ?? '';
   const title = n <= 1 && kinds.length === 0 && only
     ? clip(only, 60)
@@ -462,8 +478,21 @@ export function describeShellCommand(command: unknown): ShellCommandInfo {
     parts,
     flags: list,
     title,
-    flagLine: list.length > 0 ? `Flags: ${list.map((f) => f.label).join(' · ')}` : '',
+    ...cappedFlagLines(list),
   };
+}
+
+/** The dialog's flag line: per kind the first FLAGS_PER_KIND labels then "+N more"; the full line; and how many were left out. Pure. */
+export function cappedFlagLines(list: ShellFlag[]): { flagLine: string; flagLineFull: string; hiddenFlags: number } {
+  if (list.length === 0) return { flagLine: '', flagLineFull: '', hiddenFlags: 0 };
+  const shown: string[] = [];
+  let hidden = 0;
+  for (const kind of [...new Set(list.map((f) => f.kind))]) {
+    const ofKind = list.filter((f) => f.kind === kind);
+    for (const f of ofKind.slice(0, FLAGS_PER_KIND)) shown.push(f.label);
+    if (ofKind.length > FLAGS_PER_KIND) { shown.push(`+${ofKind.length - FLAGS_PER_KIND} more`); hidden += ofKind.length - FLAGS_PER_KIND; }
+  }
+  return { flagLine: `Flags: ${shown.join(' · ')}`, flagLineFull: `Flags: ${list.map((f) => f.label).join(' · ')}`, hiddenFlags: hidden };
 }
 
 /** The first part and a count, for a compact one-line form: `pwd` and 3 more. */

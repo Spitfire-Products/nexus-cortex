@@ -8,3 +8,5 @@ export * from './JSONLHistoryStore.js';
 export * from './SessionTimeline.js';
 export * from './CheckpointManager.js';
 export * from './CacheMetricsAccumulator.js';
+export * from './sessionListing.js';
+export * from './tuiPresence.js';

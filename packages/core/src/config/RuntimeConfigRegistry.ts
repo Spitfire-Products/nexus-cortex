@@ -40,6 +40,7 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   CORTEX_ENDTURN_GATE:        { tier: 'env' },
   CORTEX_ANNOUNCE_STOP_GUARD: { tier: 'env' },
   CORTEX_NOOP_FINISH:         { tier: 'env' },
+  CORTEX_TUI_TITLE:           { tier: 'env' },
   CORTEX_TOOL_PROFILE:        { tier: 'env' },
   XAI_API_MODE:                   { tier: 'env' },
   OPENAI_API_MODE:                { tier: 'env' },

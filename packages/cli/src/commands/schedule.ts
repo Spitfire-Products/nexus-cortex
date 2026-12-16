@@ -12,8 +12,10 @@ import { fileURLToPath } from 'url';
 import { acquireTickLock, dueJobs, jobInvocation, liveScheduleOwner, loadJobs, needsWhen, removeJob, saveJobs, scheduleGate, schedulesFile, systemBootMs, upsertJob, type ScheduleJob } from '../lifecycle/schedule.js';
 
 const CORTEX_JS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'cortex.js');
-const LOG = path.join(os.homedir(), '.cortex', 'schedule.log');
-const LOCK = path.join(os.homedir(), '.cortex', 'schedule-tick.lock');
+// The scheduler's own files live in the cortex home like core/config/schedule.ts (CORTEX_HOME relocates them; the OS plist / crontab stay where the OS reads them).
+const CORTEX_HOME_DIR = (): string => (String(process.env.CORTEX_HOME ?? '').trim() || os.homedir());
+const LOG = path.join(CORTEX_HOME_DIR(), '.cortex', 'schedule.log');
+const LOCK = path.join(CORTEX_HOME_DIR(), '.cortex', 'schedule-tick.lock');
 const PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', 'com.nexus-cortex.schedule.plist');
 const CRON_MARK = '# nexus-cortex schedule ticker';
 

@@ -552,8 +552,15 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
       renderSessionHistory(messages);
       console.log(theme.dimmed('─'.repeat(process.stdout.columns || 80)));
       console.log();
-      console.log(theme.dimmed('Initializing session state...'));
-      await client.resumeSession(sessionId);
+      console.log(theme.dimmed('Initializing session state... (keys you type now are kept)'));
+      // Keys typed while the session loads wait in the terminal's own buffer (the input stream is paused) and are read in order when it is
+      // ready; before this they went to a prompt that was not on screen and were lost (field list 12-15, item h).
+      rl.pause();
+      try {
+        await client.resumeSession(sessionId);
+      } finally {
+        rl.resume();
+      }
       console.log(theme.successMessage(`Session resumed (${sessionId.slice(0, 8)}) - Continue your conversation below`));
       console.log();
       settleSession('resumed');
@@ -1615,10 +1622,13 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             baseDir: context.sessionsDir
           });
 
-          // List all sessions
-          const sessions = await historyStore.listSessions();
+          // The list is decided in core (session/sessionListing.ts): which one this window is in, which a scheduled job created, the folder and the
+          // first prompt where the record has them, and pages of 20 (`/continue 2`).
+          const { loadSessionPage, formatSessionRowLines, sessionPageFooter } = await import('@nexus-cortex/core');
+          const wantedPage = parseInt(String(parsed.subcommand || parsed.args[0] || '1'), 10);
+          const pageData = await loadSessionPage(historyStore, { currentSessionId: client.getSessionId?.() ?? undefined, page: Number.isFinite(wantedPage) ? wantedPage : 1, home: process.env.HOME });
 
-          if (sessions.length === 0) {
+          if (pageData.total === 0) {
             console.log(theme.warningMessage('No previous sessions found'));
             console.log(theme.dimmed('[i] Start chatting to create a session'));
             console.log();
@@ -1626,32 +1636,17 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             return;
           }
 
-          // Sort by most recent first
-          sessions.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
-
-          // Display sessions as numbered list
           console.log();
           console.log(theme.colors.primary('Available Sessions:'));
           console.log(theme.dimmed('─'.repeat(80)));
-
-          const displaySessions = sessions.slice(0, 20);
-          displaySessions.forEach((session, index) => {
-            const sessionId = session.sessionId.slice(0, 8);
-            const date = session.lastModified.toLocaleDateString();
-            const time = session.lastModified.toLocaleTimeString();
-            const size = (session.fileSize / 1024).toFixed(1);
-            const messages = session.messageCount;
-
-            // Calculate days ago
-            const now = new Date();
-            const diffMs = now.getTime() - session.lastModified.getTime();
-            const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-            const ageStr = diffDays === 0 ? 'Today' : diffDays === 1 ? '1 day ago' : `${diffDays} days ago`;
-
-            console.log(` ${theme.colors.info((index + 1).toString().padStart(2))}. ${sessionId} - ${ageStr} (${messages} msgs, ${size} KB) - ${date} ${time}`);
-          });
-
+          const displaySessions = pageData.rows;
+          for (const row of displaySessions) {
+            const lines = formatSessionRowLines(row, Math.max(40, (process.stdout.columns || 80) - 2));
+            console.log(` ${theme.colors.info(lines[0]!.slice(0, 4))}${lines[0]!.slice(4)}`);
+            for (const extra of lines.slice(1)) console.log(theme.dimmed(extra));
+          }
           console.log(theme.dimmed('─'.repeat(80)));
+          console.log(theme.dimmed(sessionPageFooter(pageData)));
           console.log();
 
           // Use existing readline to avoid breaking it
@@ -1665,7 +1660,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             }
 
             const num = parseInt(choice, 10);
-            if (isNaN(num) || num < 1 || num > displaySessions.length) {
+            if (isNaN(num) || !displaySessions.some((r) => r.n === num)) {
               console.log();
               console.log(theme.errorMessage('Invalid selection'));
               console.log();
@@ -1673,7 +1668,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
               return;
             }
 
-            const selectedSession = displaySessions[num - 1];
+            const selectedSession = displaySessions.find((r) => r.n === num);
             if (!selectedSession) {
               console.log();
               console.log(theme.errorMessage('Invalid selection'));
@@ -2440,6 +2435,16 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
   settleSession = (how) => scheduler.settleSession(how);
   scheduler.start();
   process.on('exit', () => scheduler.stop());
+
+  // A stable terminal title (fuzzycortex <session8>) and the state file `cortex sessions tui` reads (core session/tuiPresence.ts).
+  {
+    const { TuiPresence } = await import('@nexus-cortex/core');
+    const presence = new TuiPresence({ bin: 'fuzzycortex', version: String((globalThis as any)[Symbol.for('nexus-cortex.runningVersion')] ?? (await import('@nexus-cortex/cli/dist/lifecycle/version.js').then((m) => m.getCurrentVersion()).catch(() => null)) ?? 'unknown') });
+    presence.update(client.getSessionId?.() ?? null);
+    const tick = setInterval(() => presence.update(client.getSessionId?.() ?? null), 1500);
+    tick.unref?.();
+    process.on('exit', () => presence.stop());
+  }
 
   prompt();
 }

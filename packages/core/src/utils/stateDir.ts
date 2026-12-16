@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, writeFileSync, unlinkSync, readFileSync, appendF
 import { join, relative, isAbsolute } from 'path';
 import { homedir, tmpdir } from 'os';
 import { createHash } from 'crypto';
+import { cortexHomeDir } from './cortexHome.js';
 
 export interface CortexStateDir {
   /** Absolute directory that plays the role of `<project>/.cortex` for runtime state. */
@@ -78,7 +79,7 @@ export function resolveCortexStateDir(projectPath?: string, env: NodeJS.ProcessE
   if (override) candidates.push({ dir: override, label: 'CORTEX_STATE_DIR' });
   if (!clean) candidates.push({ dir: join(project, '.cortex'), label: 'project' });
   const hash = hashProjectPath(project);
-  candidates.push({ dir: join(homedir() || tmpdir(), '.cortex', 'projects', hash), label: 'home' });
+  candidates.push({ dir: join(cortexHomeDir(env, homedir) || tmpdir(), '.cortex', 'projects', hash), label: 'home' });
   candidates.push({ dir: join(tmpdir(), 'nexus-cortex', hash), label: 'tmp' });
 
   let reason: string | undefined;

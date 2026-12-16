@@ -146,6 +146,8 @@ Set the keys for the providers you use; leave the rest blank. A model is only av
 |----------|---------|------------------------------|
 | `CORTEX_ENDTURN_GATE` | `false` | `true` = mandatory `EndTurn` self-audit + graded training records. Off = the tool is hidden. |
 | `CORTEX_ANNOUNCE_STOP_GUARD` | `off` (`on` in the `user-*` profiles and in scheduled runs) | `on` = a final message that ends by promising the agent's own future work ("I will start X") with no stated blocker (waiting for your answer, another agent, a scheduled time, a running job) is bounced once per turn: one short correction is appended and the turn continues. Never in a sub-agent. Logged as the `announce_stop_guard` decision event. |
+| `CORTEX_NOOP_FINISH` | `off` (`on` in the `user-*` profiles and in scheduled runs) | `on` = a SHORT final message that says nothing was actionable ("Same state - no mail, ending the turn", "Nothing actionable", "No new mail") ends the turn once: no EndTurn nudge, no citation / requirements / judge review of its EndTurn, no announce-then-stop correction, no surrender / budget nudge. Never after a file edit, a read / search / web turn, a message that reports an error, or in a sub-agent. Logged as the `noop_finish` decision event. |
+| `CORTEX_TUI_TITLE` | `on` (interactive TUIs, real terminals only) | The TUI sets a stable terminal title `neoncortex <session8>` / `fuzzycortex <session8>` (xterm OSC 0) at start and when the session changes, and restores the previous title on exit. `off` / `false` / `0` / `no` = no title sequence. Display only. `cortex sessions tui` lists the running TUIs (version, session, folder) from a small state file each TUI keeps under `<CORTEX_HOME or ~>/.cortex/tui/`. |
 
 #### Decision store (prior recall)
 

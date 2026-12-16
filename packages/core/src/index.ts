@@ -74,6 +74,9 @@ export type {
 // Note: CanonicalMessage conflict with adapters - both define it
 export { SessionTimeline, CheckpointManager, JSONLHistoryStore } from './session/index.js';
 export type { Message, UserMessage, AssistantMessage, SystemMessage } from './session/index.js';
+// The /continue list and the "which TUI is running" record (decided once, shared by both TUIs and `cortex sessions tui`)
+export * from './session/sessionListing.js';
+export * from './session/tuiPresence.js';
 
 // Tool definitions exports
 export * from './tools/index.js';

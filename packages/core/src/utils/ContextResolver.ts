@@ -13,6 +13,7 @@ import { join, dirname, resolve } from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { resolveCortexStateDir } from './stateDir.js';
+import { cortexHomeDir } from './cortexHome.js';
 
 /**
  * Storage configuration for a given context
@@ -261,7 +262,7 @@ export class ContextResolver {
    * @returns Global storage config
    */
   private createGlobalConfig(): StorageConfig {
-    const homeDir = homedir();
+    const homeDir = cortexHomeDir(process.env, homedir);   // CORTEX_HOME relocates the global store too (utils/cortexHome.ts)
     return {
       sessionsDir: join(homeDir, '.cortex', 'sessions'),
       systemMessagesDir: join(homeDir, '.cortex', 'system-messages'),

@@ -10,9 +10,9 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as os from 'os';
 import { EventEmitter } from 'events';
 import { resolveProjectAgentsDir } from './projectRoot.js';
+import { cortexUserConfigDir } from '../utils/cortexHome.js';
 import type {
   AgentDefinition,
   AgentPermissions,
@@ -99,7 +99,7 @@ export class AgentStore extends EventEmitter {
     // Walk up from cwd to the nearest project root containing .cortex/agents so
     // project agents resolve when launched from a subdirectory.
     this.projectDir = config.projectDir || resolveProjectAgentsDir(process.cwd());
-    this.personalDir = config.personalDir || path.join(os.homedir(), '.cortex', 'agents');
+    this.personalDir = config.personalDir || path.join(cortexUserConfigDir(), 'agents');
     // Built-in/shipped agents live under the install root ($CORTEX_ROOT). This
     // makes them discoverable from any cwd — without it, the agents that ship
     // with the install only appear when you happen to launch from the install
@@ -814,7 +814,7 @@ export function createAgentStore(
 ): AgentStore {
   return new AgentStore({
     projectDir: resolveProjectAgentsDir(projectRoot),
-    personalDir: path.join(os.homedir(), '.cortex', 'agents'),
+    personalDir: path.join(cortexUserConfigDir(), 'agents'),
     enableWatching: options.enableWatching,
     debug: options.debug,
   });

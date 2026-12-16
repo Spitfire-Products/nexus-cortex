@@ -4,6 +4,8 @@
  * Follows the same HTTP pattern as cortex.js.
  */
 
+import { SHIPPED_FALLBACK_MODEL } from '../../themes/colors.js';
+
 const BASE_URL = process.env.CORTEX_URL || `http://localhost:${process.env.PORT || '4000'}`;
 
 interface SingleMessageOptions {
@@ -38,7 +40,7 @@ export async function sendSingleMessage(prompt: string, options: SingleMessageOp
 
   // Build payload
   const payload: Record<string, any> = {
-    model: options.model || process.env.DEFAULT_MODEL_ID || 'grok-code-fast-1',
+    model: options.model || process.env.DEFAULT_MODEL_ID || SHIPPED_FALLBACK_MODEL,
     messages: [{ role: 'user', content: prompt }],
   };
   if (options.system) payload.system = options.system;

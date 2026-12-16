@@ -2376,6 +2376,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_TUI_TITLE": {
+      "defaultValue": "on",
+      "rules": [],
+      "meta": {
+        "what": "on (default) = the interactive TUIs set a stable terminal title \"neoncortex <session8>\" / \"fuzzycortex <session8>\" (OSC 0) and restore the previous one on exit; real terminals only. off = no title sequence. Display only: no request changes",
+        "group": "Guards (the protection stack — see CONFIG_AUDIT_2026-08-31)",
+        "kind": "value"
+      }
+    },
     "CORTEX_TURN_CONTRACT": {
       "defaultValue": "",
       "rules": [],

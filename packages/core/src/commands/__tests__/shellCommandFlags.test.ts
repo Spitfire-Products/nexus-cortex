@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeShellCommand, wrapCommandText, firstPartAndMore, type ShellFlagKind } from '../shellCommandFlags.js';
+import { describeShellCommand, wrapCommandText, firstPartAndMore, cappedFlagLines, FLAGS_PER_KIND, type ShellFlagKind } from '../shellCommandFlags.js';
 
 type Row = { cmd: string; kinds: ShellFlagKind[]; has?: string[]; parts?: number };
 
@@ -187,5 +187,41 @@ describe('wrapCommandText', () => {
   });
   it('tiny widths do not loop forever', () => {
     expect(wrapCommandText('abcdefghijklmnop', 1).lines.length).toBeGreaterThan(0);
+  });
+});
+
+describe('a many-file command: the flag line is capped per kind, the count is in the title (round 6, item 3)', () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `echo x > out${i + 1}.txt`).join(' && ');
+  const rows: Array<{ files: number; title: string; line: string; hidden: number }> = [
+    { files: 1, title: 'a shell command (writes files)', line: 'Flags: writes out1.txt', hidden: 0 },
+    { files: 3, title: 'a shell command (3 parts; writes files)', line: 'Flags: writes out1.txt · writes out2.txt · writes out3.txt', hidden: 0 },
+    { files: 4, title: 'a shell command (4 parts; writes 4 files)', line: 'Flags: writes out1.txt · writes out2.txt · writes out3.txt · +1 more', hidden: 1 },
+    { files: 30, title: 'a shell command (30 parts; writes 30 files)', line: 'Flags: writes out1.txt · writes out2.txt · writes out3.txt · +27 more', hidden: 27 },
+  ];
+  for (const r of rows) {
+    it(`${r.files} file(s): ${r.title}`, () => {
+      const info = describeShellCommand(many(r.files));
+      expect(info.title).toBe(r.title);
+      expect(info.flagLine).toBe(r.line);
+      expect(info.hiddenFlags).toBe(r.hidden);
+      expect(info.flagLineFull.split(' · ').length).toBe(r.files);   // expanded: every file named
+      expect(info.flags.length).toBe(r.files);
+    });
+  }
+  it('the cap is per kind: three writes and three network flags are all shown, a fourth of one kind is counted', () => {
+    const list = [
+      ...['a', 'b', 'c', 'd'].map((x) => ({ kind: 'write' as const, label: `writes ${x}` })),
+      { kind: 'network' as const, label: 'network (curl)' },
+    ];
+    const c = cappedFlagLines(list);
+    expect(c.flagLine).toBe('Flags: writes a · writes b · writes c · +1 more · network (curl)');
+    expect(c.hiddenFlags).toBe(1);
+    expect(FLAGS_PER_KIND).toBe(3);
+  });
+  it('no flags: nothing', () => {
+    expect(cappedFlagLines([])).toEqual({ flagLine: '', flagLineFull: '', hiddenFlags: 0 });
+  });
+  it('many deletes are counted in the title too', () => {
+    expect(describeShellCommand('rm a && rm b && rm c && rm d && rm e').title).toContain('deletes');
   });
 });

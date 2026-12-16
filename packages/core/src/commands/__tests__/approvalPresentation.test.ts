@@ -43,3 +43,21 @@ describe('describeApproval', () => {
     expect(describeApproval({ toolName: 'Mystery' }).question).toBe('Do you want to execute operation?');
   });
 });
+
+describe('describeApproval: a many-file command (round 6, item 3)', () => {
+  const cmd = Array.from({ length: 30 }, (_, i) => `echo x > f${i + 1}.txt`).join(' && ');
+  it('shows three names and "+27 more" with the count in the question; e shows all thirty', () => {
+    const p = describeApproval({ toolName: 'Bash', toolInput: { command: cmd } });
+    expect(p.question).toBe('Do you want to run a shell command (30 parts; writes 30 files)?');
+    expect(p.flagLine).toBe('Flags: writes f1.txt · writes f2.txt · writes f3.txt · +27 more');
+    expect(p.hiddenFlags).toBe(27);
+    const all = describeApproval({ toolName: 'Bash', toolInput: { command: cmd } }, { expanded: true });
+    expect(all.hiddenFlags).toBe(0);
+    expect(all.flagLine.split(' · ').length).toBe(30);
+    expect(all.flagLine).toContain('writes f30.txt');
+  });
+  it('a file tool has no flags', () => {
+    expect(describeApproval({ toolName: 'Write', toolInput: { file_path: '/x/y.txt' } }).hiddenFlags).toBe(0);
+  });
+});
+

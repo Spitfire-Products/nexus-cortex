@@ -150,7 +150,7 @@ import { applyImageTtlForRequest } from './imageTtl.js';
 import { decideAnnounceStop, resolveAnnounceStopGuard } from './announceStopGuard.js';
 import { isNoOpFinish, noOpEvidence } from './noOpFinish.js';
 import { logTurnCheck } from './turnCheckLog.js';
-import { RefusalCounter, UserRefusalError, isUserRefusalError, buildRefusalToolResult, refusalSynthesisReminder } from './refusalPolicy.js';
+import { RefusalCounter, UserRefusalError, isUserRefusalError, buildRefusalToolResult, refusalSynthesisReminder, refusalOwnsFinish, refusalReviewNote, refusalSafeVerdict, refusalAskReminderText } from './refusalPolicy.js';
 import { detectSurrenderText, resolveSurrenderNudgeMode, SURRENDER_REMINDER, detectOpenItemsText, buildBudgetContinueReminder } from './turnEndGuards.js';
 import { ModelRouterMatrix } from '../training/ModelRouterMatrix.js';
 import { classifyTask } from '../training/TaskClassifier.js';
@@ -1476,6 +1476,11 @@ export class CortexOrchestrator {
     if (!resolveEndTurnResolver(process.env, (model as { endTurnResolver?: boolean }).endTurnResolver)) return;
     if (ev.endTurnCalled !== true) return; // gate rejected (or no EndTurn) — the resolver only vetoes PASSES
     if (ev.noOpFinish) return; // CORTEX_NOOP_FINISH: a finish that says nothing was actionable has nothing for the judge to review
+    if (refusalOwnsFinish(ev)) { // the person refused an action and nothing was done since: the finish is complete, no second-model review (refusalPolicy.ts)
+      const refStore = this.getDecisionStore();
+      if (refStore) void refStore.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'endturn_resolver', toolName: 'EndTurn', detail: { skipped: 'person-refusal' } }).catch(() => {});
+      return;
+    }
     if (!this.helperMiddleware?.evaluateEndTurn) return;
     const task = this.lastRealUserText();
     const cfg = resolveEndTurnResolverConfig();
@@ -1523,7 +1528,8 @@ export class CortexOrchestrator {
       // exists, a real check result — the evidence the judge prompt already promises.
       const allOut = ((ev as { outputs?: string[] }).outputs ?? []).join('\n');
       const outputs = allOut.length > 4000 ? allOut.slice(-4000) : allOut;
-      const workProduct = `${this.lastAssistantText()}\n\n--- most recent checks / tool outputs this task ---\n${outputs}`.slice(0, 8000);
+      const refusalNote = ev.personRefused ? `${refusalReviewNote(ev.refusalReasons)}\n\n` : ''; // the reviewer is told the person refused (refusalPolicy.ts)
+      const workProduct = `${refusalNote}${this.lastAssistantText()}\n\n--- most recent checks / tool outputs this task ---\n${outputs}`.slice(0, 8000);
       const attestation = JSON.stringify(etInput).slice(0, 2000);
       const jcfg = resolveJudgeGroundingConfig();
       const judgeCwd = this.config.projectPath || process.cwd();
@@ -1668,6 +1674,7 @@ export class CortexOrchestrator {
         evidenceRounds.push(formatEvidenceRound(round, checkResults, readResults));
         logTurnCheck(`[EndTurnResolver] R170 ${autoLoop ? 'AUTO-LOOP' : 'INVESTIGATE'} round ${round}/${cfg.toolRounds} — ${checkResults.length} check(s), ${readResults.length} read(s)`);
       }
+      if (ev.personRefused) verdict = refusalSafeVerdict(verdict); // no advice to re-run the refused action reaches the writer (refusalPolicy.ts)
       // R166 HB-JUDGE-EVIDENCE-VETO: in evidence mode the checks THIS verdict names run now — a GAP without a failing
       // command is an opinion, and opinion no longer holds a finish (18 of 19 grader-accepted solutions were vetoed first).
       let namedRanNow = 0; let namedResultsNow = '';
@@ -3258,7 +3265,7 @@ export class CortexOrchestrator {
             const exhaustionLevel = this.armReasoningBackoffIfExhausted(emptyClass, options.parameters?.reasoningEffort ?? (effectiveModel as any)?.reasoning?.effort, toolCallIteration, (currentAssistantMessage as any)?.usage?.outputTokens, effectiveModel.provider);
             // HB-WALL-DROP (CORTEX_WALL_DROP, dark): drop the walled turn + carry the nudge on the newest tool_result (cache-preserving retry).
             const wallSummary = await this.summarizeWall(emptyClass, toolCallIteration, false); // HB-WALL-SUMMARY (dark); '' when off/failed
-            const wallNudge = `<system-reminder>${emptyResponseNudgeFor(emptyClass, exhaustionLevel, (effectiveModel as any)?.limits?.outputTokens)}${nudgeForbidsTools(emptyClass.kind) ? ' Do not call any more tools.' : ''}${wallSummary}</system-reminder>`;
+            const wallNudge = refusalOwnsFinish(ev) ? `<system-reminder>${refusalAskReminderText()}</system-reminder>` : `<system-reminder>${emptyResponseNudgeFor(emptyClass, exhaustionLevel, (effectiveModel as any)?.limits?.outputTokens)}${nudgeForbidsTools(emptyClass.kind) ? ' Do not call any more tools.' : ''}${wallSummary}</system-reminder>`; // after a refusal: ask the person, never carry on (refusalPolicy.ts)
             const wallDrop = this.applyWallDrop(emptyClass, wallNudge, toolCallIteration, false);
 
             // R26 (2026-05-15, surfaced by A/B benchmark): the empty assistant
@@ -3432,9 +3439,10 @@ export class CortexOrchestrator {
               })
             ) {
               inactionNudgeUsed = true;
-              console.warn(
+              logTurnCheck(
                 `[Orchestrator] Inaction guard: actless-verbose response (${responseChars} chars, 0 tool calls). ` +
                 `Injecting act-first nudge (single retry).`,
+                'warn', this.config.debug,
               );
               // Observability (backlog item 3): bank the event either way it
               // resolves — the distiller counts nudge→acted conversions.
@@ -3587,8 +3595,10 @@ export class CortexOrchestrator {
             ...noOpEvidence(ev), subAgent: agentDepth() > 0,
           });
           if (noOpOwnsFinish) this.gateDeps().recordEvent('noop_finish', { stage: 'final-message', streaming: false, usedTools: ev.usedTools, iteration: toolCallIteration });
+          const refusalFinish = refusalOwnsFinish(ev); // the person refused and nothing was done since: the finish stands (refusalPolicy.ts)
+          if (refusalFinish) this.gateDeps().recordEvent('refusal_finish', { stage: 'final-message', streaming: false, iteration: toolCallIteration, reasons: ev.refusalReasons.slice(0, 3) });
           const endTurnGateUnsatisfied =
-            endTurnGateEnabled && ev.usedTools && !noOpOwnsFinish && (!ev.endTurnCalled || stage3Violations.length > 0);
+            endTurnGateEnabled && ev.usedTools && !noOpOwnsFinish && !refusalFinish && (!ev.endTurnCalled || stage3Violations.length > 0);
           // Item 13b (surrender guard): honest capitulation-with-a-plan — the
           // final text enumerates remaining steps instead of executing them.
           // One nudge per turn, own flag, shares the continuation plumbing.
@@ -3602,7 +3612,7 @@ export class CortexOrchestrator {
           const judgeOwnsFinish = this.judgeAdjudicatedThisFinish && resolveEndTurnResolverConfig().semantic && !this.judgeAcceptedWithGap && !this.judgeMeetsUnevidenced; // R167: an accept-with-gap leaves the regex nudges live; R168: so does an unverified MEETS
           // 2026-11-13 (macbook T5 on 4.134.0): a USER-HALTED turn (desktop STOP refusal) ends as a report — the surrender and the
           // budget-continue nudges read its honest "not finished" text as an open-items finish and re-opened the turn for 89 s.
-          const userHaltOwnsFinish = (ev.userHalted && userHaltShortCircuit(process.env)) || noOpOwnsFinish;
+          const userHaltOwnsFinish = (ev.userHalted && userHaltShortCircuit(process.env)) || noOpOwnsFinish || refusalFinish;
           const surrenderUnsatisfied =
             !userHaltOwnsFinish && resolveSurrenderNudgeMode() && ev.usedTools && !surrenderNudgeUsed && !judgeOwnsFinish &&
             detectSurrenderText(surrenderDraftText);
@@ -3649,7 +3659,7 @@ export class CortexOrchestrator {
                   detail: { iteration: toolCallIteration, chars: surrenderDraftText.length },
                 }).catch(() => {});
               }
-              console.warn('[Orchestrator] Surrender guard: remaining-steps finish detected — execute-your-plan nudge.');
+              logTurnCheck('[Orchestrator] Surrender guard: remaining-steps finish detected — execute-your-plan nudge.', 'warn', this.config.debug);
             } else if (budgetContinueUnsatisfied) {
               budgetContinueNudges++;
               const store = this.getDecisionStore();
@@ -3660,7 +3670,7 @@ export class CortexOrchestrator {
                   detail: { iteration: toolCallIteration, remainingFrac: Number(budgetRemainingFrac.toFixed(3)), deadlineMs: TURN_DEADLINE_MS, chars: surrenderDraftText.length, nudge: budgetContinueNudges, maxNudges: BUDGET_CONTINUE_MAX_NUDGES },
                 }).catch(() => {});
               }
-              console.warn(`[Orchestrator] Budget guard (R151): open-items finish with ${Math.round(budgetRemainingFrac * 100)}% of the wall budget left — continue-with-budget nudge ${budgetContinueNudges}/${BUDGET_CONTINUE_MAX_NUDGES}.`);
+              logTurnCheck(`[Orchestrator] Budget guard (R151): open-items finish with ${Math.round(budgetRemainingFrac * 100)}% of the wall budget left — continue-with-budget nudge ${budgetContinueNudges}/${BUDGET_CONTINUE_MAX_NUDGES}.`, 'warn', this.config.debug);
             } else if (announceStopReminder === null) {
               endTurnNudges++;
             }
@@ -5779,7 +5789,7 @@ export class CortexOrchestrator {
           const exhaustionLevel = this.armReasoningBackoffIfExhausted(emptyClass, options.parameters?.reasoningEffort ?? (effectiveModel as any)?.reasoning?.effort, toolCallIteration, (this.messageHistory[this.messageHistory.length - 1] as any)?.usage?.outputTokens, effectiveModel.provider);
           // HB-WALL-DROP (streaming parity).
           const wallSummary = await this.summarizeWall(emptyClass, toolCallIteration, true);
-          const wallNudge = `<system-reminder>${emptyResponseNudgeFor(emptyClass, exhaustionLevel, (effectiveModel as any)?.limits?.outputTokens)}${nudgeForbidsTools(emptyClass.kind) ? ' Do not call any more tools.' : ''}${wallSummary}</system-reminder>`;
+          const wallNudge = refusalOwnsFinish(ev) ? `<system-reminder>${refusalAskReminderText()}</system-reminder>` : `<system-reminder>${emptyResponseNudgeFor(emptyClass, exhaustionLevel, (effectiveModel as any)?.limits?.outputTokens)}${nudgeForbidsTools(emptyClass.kind) ? ' Do not call any more tools.' : ''}${wallSummary}</system-reminder>`; // after a refusal: ask the person, never carry on (refusalPolicy.ts)
           const wallDrop = this.applyWallDrop(emptyClass, wallNudge, toolCallIteration, true);
 
           // R26 repair: ensure the empty assistant turn has content (xAI hard-400s on empty). Skipped when HB-WALL-DROP removed it.
@@ -5938,9 +5948,10 @@ export class CortexOrchestrator {
             })
           ) {
             inactionNudgeUsed = true;
-            console.warn(
+            logTurnCheck(
               `[Orchestrator Streaming] Inaction guard: actless-verbose response (${responseChars} chars, 0 tool calls). ` +
               `Injecting act-first nudge (single retry).`,
+              'warn', this.config.debug,
             );
             {
               const store = this.getDecisionStore();
@@ -6777,13 +6788,13 @@ export class CortexOrchestrator {
               uuid: uuidv4(),
               timestamp: new Date().toISOString(),
               type: 'user',
-              message: { role: 'user', content: [{ type: 'text', text: `<system-reminder>${emptyResponseNudge(c.kind)}</system-reminder>` }] },
+              message: { role: 'user', content: [{ type: 'text', text: `<system-reminder>${refusalOwnsFinish(ev) ? refusalAskReminderText() : emptyResponseNudge(c.kind)}</system-reminder>` }] },
               timeline: { sessionId: this.currentSessionId, conversationId: this.currentConversationId, turnNumber: this.turnNumber + 1 },
               model: { id: effectiveModel.id, provider: effectiveModel.provider, apiPattern: effectiveModel.api.pattern },
             } as any;
             this.messageHistory.push(contMsg);
             await this.historyStore.appendMessage(this.currentSessionId, contMsg);
-            console.warn(`[Orchestrator Streaming] HB-ENDTURN continue (${c.kind}, iteration=${toolCallIteration}) — re-requesting with tools.`);
+            logTurnCheck(`[Orchestrator Streaming] HB-ENDTURN continue (${c.kind}, iteration=${toolCallIteration}) — re-requesting with tools.`, 'warn', this.config.debug);
             pendingGateRequest = true;
             hasToolUse = true;
           }
@@ -6791,13 +6802,15 @@ export class CortexOrchestrator {
         // 4.91.0 Stage-1 for STREAMING: tools were used but no valid EndTurn yet → append the reminder and
         // run ONE more continuation with no tool batch (pendingGateRequest bypasses the empty-batch break
         // and the re-execution guard). Two nudges, then fallback-accept (parity with sendMessage).
-        const streamNoOpOwnsFinish = !hasToolUse && streamEndTurnGateEnabled && ev.usedTools && !ev.endTurnCalled && isNoOpFinish({
+        const streamRefusalFinish = !hasToolUse && streamEndTurnGateEnabled && ev.usedTools && !ev.endTurnCalled && refusalOwnsFinish(ev); // refusalPolicy.ts
+        if (streamRefusalFinish) this.gateDeps().recordEvent('refusal_finish', { stage: 'final-message', streaming: true, iteration: toolCallIteration, reasons: ev.refusalReasons.slice(0, 3) });
+        const streamNoOpOwnsFinish = streamRefusalFinish || (!hasToolUse && streamEndTurnGateEnabled && ev.usedTools && !ev.endTurnCalled && isNoOpFinish({
           text: Array.isArray(continuationAssistantCanonicalMessage.content)
             ? (continuationAssistantCanonicalMessage.content as any[]).filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('\n')
             : String(continuationAssistantCanonicalMessage.content ?? ''),
           ...noOpEvidence(ev), subAgent: agentDepth() > 0,
-        });
-        if (streamNoOpOwnsFinish) this.gateDeps().recordEvent('noop_finish', { stage: 'final-message', streaming: true, usedTools: ev.usedTools, iteration: toolCallIteration });
+        }));
+        if (streamNoOpOwnsFinish && !streamRefusalFinish) this.gateDeps().recordEvent('noop_finish', { stage: 'final-message', streaming: true, usedTools: ev.usedTools, iteration: toolCallIteration });
         if (!hasToolUse && streamEndTurnGateEnabled && ev.usedTools && !ev.endTurnCalled && !streamNoOpOwnsFinish) {
           if (streamEndTurnNudges < 2) {
             streamEndTurnNudges++;
@@ -7518,6 +7531,9 @@ export class CortexOrchestrator {
 
     // Store project path in config
     this.config.projectPath = projectPath;
+    // A NEW session records where it began and how (the /continue list shows the folder and "scheduled"); written with the first turn's metadata,
+    // never for a resumed session and never into an old file.
+    this.pendingSessionOrigin = { cwd: projectPath, origin: opts.source ?? (process.env.CORTEX_SESSION_SOURCE || 'new') };
     // SessionStart is deferred to the first turn (a TUI creates a session and may resume another right after: one start, as `resume`).
     this.hooks.sessionCreated(sessionId, opts.source ?? 'new');
 
@@ -7622,6 +7638,7 @@ export class CortexOrchestrator {
       throw new Error(`Session ${sessionId} not found`);
     }
     await this.hooks.endSession('resume'); // lifecycle hooks: the session being replaced ends
+    this.pendingSessionOrigin = null; // a resumed session keeps the folder / origin it was created with
 
     // Load persisted metadata (currentModel, cacheMetrics, responsesApiChain).
     // getSessionInfo() synthesises metadata from file stats only — it does not
@@ -8077,6 +8094,7 @@ export class CortexOrchestrator {
     const metrics = this.cacheMetricsAccumulator.toJSON();
     const recordedModelId = effectiveModelId || this.currentModelId;
     const metadataUpdate: any = {
+      ...(this.pendingSessionOrigin ? this.pendingSessionOrigin : {}),
       cacheMetrics: metrics,
       currentModel: recordedModelId,
       // Explicitly set responsesApiChain (null when reset) so saveMetadata's merge
@@ -8096,6 +8114,7 @@ export class CortexOrchestrator {
       metadataUpdate,
       this.config.projectPath
     );
+    this.pendingSessionOrigin = null;
   }
 
   // ============================================
@@ -8950,6 +8969,9 @@ export class CortexOrchestrator {
       detail: { tool, matchCount, iteration },
     }).catch(() => {});
   }
+
+  /** {cwd, origin} of a session created by THIS process, until its first metadata write (sessions/sessionListing.ts). Null for a resumed one. */
+  private pendingSessionOrigin: { cwd: string; origin: string } | null = null;
 
   /** Person refusals in the current turn; at REFUSALS_BEFORE_ASKING the loop stops and one question closes the turn (refusalPolicy.ts). */
   private readonly refusals = new RefusalCounter();
@@ -10857,7 +10879,7 @@ export class CortexOrchestrator {
    * is off, in a sub-agent (its final message is a report to its parent) and in a user-halted turn.
    */
   private announceStopCheck(content: unknown, ev: TurnEvidence, state: { fired: boolean }, streaming: boolean): string | null {
-    if (!resolveAnnounceStopGuard() || ev.userHalted) return null;
+    if (!resolveAnnounceStopGuard() || ev.userHalted || refusalOwnsFinish(ev)) return null;
     const text = Array.isArray(content)
       ? (content as any[]).filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('\n')
       : String(content ?? '');
@@ -10871,7 +10893,7 @@ export class CortexOrchestrator {
       turnId: `${this.currentSessionId ?? 'unknown'}:${this.turnNumber}`, turnNumber: this.turnNumber, toolsRan: ev.usedTools, streaming,
     };
     this.gateDeps().recordEvent('announce_stop_guard', detail);
-    console.warn(`[Orchestrator] announce_stop_guard fired=${fired} letThrough=${detail.letThrough} blockerStated=${d.blockerStated} turn=${detail.turnId} phrase=«${d.phrase.slice(0, 80)}»`);
+    logTurnCheck(`[Orchestrator] announce_stop_guard fired=${fired} letThrough=${detail.letThrough} blockerStated=${d.blockerStated} turn=${detail.turnId} phrase=«${d.phrase.slice(0, 80)}»`, 'warn', this.config.debug);
     if (!fired) return null;
     state.fired = true;
     return d.reminder;

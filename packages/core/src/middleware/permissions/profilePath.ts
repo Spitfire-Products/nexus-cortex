@@ -27,7 +27,7 @@ export function resolvePermissionProfilePath(
   if (fs.existsSync(sub)) return sub;
 
   // Global default (~/.cortex/)
-  const home = process.env.HOME || process.env.USERPROFILE || '';
+  const home = String(process.env.CORTEX_HOME ?? '').trim() || process.env.HOME || process.env.USERPROFILE || '';
   if (home) {
     const globalDotted = path.join(home, '.cortex', `permissions.${profile}.json`);
     if (fs.existsSync(globalDotted)) return globalDotted;
