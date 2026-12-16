@@ -40,6 +40,23 @@ export {
   type DrainHandlers,
 } from './midTurnInput.js';
 
+// Approval dialog key policy: only the dialog's own keys answer; stray text + Return decides nothing — shared by every TUI
+export {
+  decideApprovalKey,
+  initialApprovalInputState,
+  approvalStrayHint,
+  approvalHighlight,
+  APPROVAL_TYPEAHEAD_MS,
+  type ApprovalDecision,
+  type ApprovalKeyFlags,
+  type ApprovalInputState,
+  type ApprovalDialogMode,
+  type ApprovalKeyResult,
+} from './approvalInput.js';
+
+// Running vs installed version label ("nexus-cortex 4.141.40 (installed 4.141.41 — restart to update)") — shared by every TUI
+export { describeRunningVersion, createRunningVersionReporter, type RunningVersionReporter, type RunningVersionOptions } from './runningVersion.js';
+
 export { resolveSessionSelector, type SessionSelection } from './resolveSessionSelector.js';
 
 // Parser

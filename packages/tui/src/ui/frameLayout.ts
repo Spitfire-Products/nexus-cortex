@@ -41,3 +41,20 @@ export function liftForResize(frame: DrawnFrame, width: number): string {
   const up = rowsAboveCursor(frame, width);
   return '\r' + (up > 0 ? `\x1b[${up}A` : '') + '\x1b[J';
 }
+
+/**
+ * Width of the divider rules above and below the input line: the terminal's width, so a widened window widens them (they were capped at 70
+ * columns, which left the frame looking stuck at ~80 after a resize). Never less than 1.
+ */
+export function dividerWidth(termWidth: number): number {
+  return Math.max(1, Math.floor(termWidth) || 80);
+}
+
+/** The widest the '/' command menu box grows. Descriptions run to ~110 characters; at 100 columns all but the longest three read in full,
+ *  and a wider box would only add empty space to the right of one-line rows. Below that the box follows the window (width - 4). */
+export const MENU_BOX_MAX_WIDTH = 100;
+
+/** Width of the '/' command menu box: the window minus its margin, capped at MENU_BOX_MAX_WIDTH (never below 4). */
+export function menuBoxWidth(termWidth: number): number {
+  return Math.max(4, Math.min(MENU_BOX_MAX_WIDTH, Math.floor(termWidth) - 4));
+}

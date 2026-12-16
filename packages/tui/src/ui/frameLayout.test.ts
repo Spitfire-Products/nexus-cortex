@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rowsAt, frameRowsAt, rowsAboveCursor, liftForResize, type DrawnFrame } from './frameLayout.js';
+import { rowsAt, frameRowsAt, rowsAboveCursor, liftForResize, dividerWidth, menuBoxWidth, MENU_BOX_MAX_WIDTH, type DrawnFrame } from './frameLayout.js';
 import { stringCells } from './cellWidth.js';
 
 // a prompt frame drawn at 80: popup box 4 rows of 60, rule 70, input row, rule 70, shortcuts 79, status 79; cursor on the input row
@@ -42,5 +42,20 @@ describe('frame rows after a resize', () => {
   it('lift is carriage return, cursor up, erase down', () => {
     expect(liftForResize(frame, 50)).toBe('\r\x1b[10A\x1b[J');
     expect(liftForResize({ rowCells: [10], cursorRow: 0, cursorCells: 3 }, 50)).toBe('\r\x1b[J');
+  });
+});
+
+describe('widths follow the window', () => {
+  it('dividers are the terminal width at any size (no 70-column cap)', () => {
+    for (const w of [20, 50, 70, 80, 120, 200, 300]) expect(dividerWidth(w)).toBe(w);
+    expect(dividerWidth(0)).toBe(80); // unknown width falls back like the caller does
+  });
+  it('the menu box follows the window minus its margin, up to the cap', () => {
+    expect(menuBoxWidth(50)).toBe(46);
+    expect(menuBoxWidth(80)).toBe(76);   // was 60
+    expect(menuBoxWidth(104)).toBe(100);
+    expect(menuBoxWidth(120)).toBe(MENU_BOX_MAX_WIDTH);
+    expect(menuBoxWidth(300)).toBe(MENU_BOX_MAX_WIDTH);
+    expect(menuBoxWidth(3)).toBe(4);
   });
 });

@@ -42,14 +42,15 @@ export async function showApprovalDialog(
           unmount();
           resolve(result);
         }}
-      />
+      />,
+      // Ctrl+C must reach the dialog (the key policy answers it: deny). With Ink's default it tore the dialog down with no answer, and the
+      // turn waited on a promise nobody would resolve.
+      { exitOnCtrlC: false },
     );
     wakeStdinForInk();   // restart a stopped stdin handle (ui/inkStdin.ts)
 
-    waitUntilExit().catch(() => {
-      clear();
-      unmount();
-      resolve('deny');
-    });
+    // However the Ink app ends without an answer (error, forced exit), the answer is no.
+    const noAnswer = () => { clear(); unmount(); resolve('deny'); };
+    waitUntilExit().then(noAnswer, noAnswer);
   });
 }

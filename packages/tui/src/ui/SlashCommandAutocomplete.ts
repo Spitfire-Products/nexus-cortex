@@ -7,6 +7,7 @@
 
 import { ThemeManager } from '@nexus-cortex/cli/dist/themes/ThemeManager.js';
 import { stringCells } from './cellWidth.js';
+import { menuBoxWidth } from './frameLayout.js';
 import { moveSelection, windowOffset, visibleRowsFor } from './menuWindow.js';
 import {
   slashCommandRegistry,
@@ -255,7 +256,7 @@ export class SlashCommandAutocomplete {
     if (this.compact) return this.renderCompact(theme);
     const lines: string[] = [];
     const termWidth = process.stdout.columns || 80;
-    const boxWidth = Math.min(60, termWidth - 4);
+    const boxWidth = menuBoxWidth(termWidth);   // follows the window up to MENU_BOX_MAX_WIDTH (was capped at 60)
 
     // Calculate visible window
     const visibleSuggestions = this.state.suggestions.slice(

@@ -9,7 +9,7 @@ import { renderStatusLine, type StatusLineState } from './SplashScreen.js';
 import { slashCommandAutocomplete } from './SlashCommandAutocomplete.js';
 import { stringCells, truncateCells } from './cellWidth.js';
 import { syncFrame } from './syncOutput.js';
-import { liftForResize, type DrawnFrame } from './frameLayout.js';
+import { liftForResize, dividerWidth, type DrawnFrame } from './frameLayout.js';
 import { decideIdleCtrlC } from '@nexus-cortex/core';
 
 // ANSI escape codes
@@ -244,7 +244,7 @@ function drawInputFrame(
   const w = (text: string) => { parts.push(text); };
   if (lift) w(lift); // a resize lift rides in the SAME synchronized write as the redraw
   const termWidth = process.stdout.columns || 80;
-  const borderWidth = Math.min(70, termWidth);
+  const borderWidth = dividerWidth(termWidth);   // follows the window (was capped at 70)
   // Rows wider than the pane wrap, and the frame arithmetic counts one terminal row per frame row: cut them to the width.
   const statusLine = truncateCells(renderStatusLine(options.getStatusState()), Math.max(1, termWidth - 1));
   const shortcuts = truncateCells(' / commands • ←→↑↓ nav • ⌥←→ word • ⌥↑↓ 5 lines • ⌥⌫ del word', Math.max(1, termWidth - 1));

@@ -15,7 +15,7 @@ import { slashCommandRegistry } from '@nexus-cortex/cli/dist/commands/slash/Slas
 import { createSystemMessageCommand } from '../system-message/index.js';
 import { createAgentCommand, listAgents, showAgentInfo } from '../agent/index.js';
 import { renderCompactHeader, type StatusLineState } from '../../ui/SplashScreen.js';
-import { versionLabel } from '@nexus-cortex/cli/dist/lifecycle/version.js';
+import { runningVersionLabel } from '../../ui/runningVersion.js';
 import { rawQuestion, activeRawQuestion } from '../../ui/RawInput.js';
 import { aboutLines } from '../../ui/aboutLines.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
@@ -212,7 +212,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     // used the persisted last-used model, e.g. deepseek-flash above the input, grok-4-1-fast-non-reasoning below it).
     model: effectiveModelId,
     cwd: process.cwd(),
-    version: versionLabel(),
+    version: runningVersionLabel(),
   }));
 
   // L-05 first-run onboarding: one-time orientation block (core-owned content,
@@ -784,7 +784,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
       case 'about':
         console.log();
-        for (const l of aboutLines({ version: versionLabel(), model: client.getCurrentModel()?.id, sessionId: client.getSessionId?.() ?? undefined, cwd: process.cwd() })) console.log(theme.dimmed(l));
+        for (const l of aboutLines({ version: runningVersionLabel(true), model: client.getCurrentModel()?.id, sessionId: client.getSessionId?.() ?? undefined, cwd: process.cwd() })) console.log(theme.dimmed(l));
         console.log();
         prompt();
         return;

@@ -9,7 +9,8 @@
 import React from 'react';
 import { Box, Text, useInput } from 'ink';
 import type { PendingApproval } from '../hooks/useReactApprovalHandler.js';
-import { choicesForRequest, isLoadSessionRequest, reduceApprovalKey, initialChoiceState } from '../approvalChoices.js';
+import { choicesForRequest, isLoadSessionRequest } from '../approvalChoices.js';
+import { decideApprovalKey, initialApprovalInputState, approvalStrayHint, type ApprovalInputState } from '@nexus-cortex/core';
 import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
 
 export interface ApprovalDialogProps {
@@ -79,7 +80,18 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
   // A load_session request asks the four-way question (once / session / always / no); everything else keeps the legacy three.
   const loadSession = isLoadSessionRequest(request);
   const choices = choicesForRequest(request);
-  const [state, setState] = React.useState(() => initialChoiceState(choices.length));
+  // Key policy: the one pure decision in core (commands/approvalInput.ts). Only the dialog's own keys answer; text typed into it and a Return
+  // after that text decide nothing; keys in the first moments are type-ahead for the composer and are dropped; Esc / Ctrl+C always deny.
+  const mode = React.useMemo(() => (loadSession ? { listCount: choices.length } : {}), [loadSession, choices.length]);
+  const keyState = React.useRef<ApprovalInputState>(initialApprovalInputState(Date.now()));
+  const [view, setView] = React.useState<ApprovalInputState>(keyState.current);
+  const answered = React.useRef(false);
+  // A NEW request replaces this one without unmounting (React batches the null and the next request): it gets its own type-ahead window.
+  React.useEffect(() => {
+    keyState.current = initialApprovalInputState(Date.now());
+    answered.current = false;
+    setView(keyState.current);
+  }, [pendingApproval]);
 
   const pick = (index: number) => {
     const choice = choices[index];
@@ -88,48 +100,29 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
     // No onChoose wired: fall back to the legacy callbacks, which answer 'once' / 'no'.
     if (choice.value === 'no') onDeny(); else onApprove();
   };
+  /** A refusal in a list dialog: the entry that refuses, never the highlighted one. */
+  const refuse = () => {
+    const no = choices.findIndex((c) => c.value === 'no');
+    if (no >= 0 && onChoose) { onChoose(choices[no]!); return; }
+    onDeny();
+  };
 
-  // Handle keyboard input
   useInput((input, key) => {
-    if (loadSession) {
-      // arrows move, Enter commits, numbers pick, esc = no — the same reducer the pure tests exercise.
-      const raw = key.upArrow ? 'up' : key.downArrow ? 'down' : key.return ? 'enter' : key.escape ? 'escape' : input;
-      const next = reduceApprovalKey(state, raw, choices.length);
-      if (next.answer !== undefined) { pick(next.index); return; }
-      if (next.index !== state.index) setState(next);
-      return;
-    }
-
-    // 1 or y = approve
-    if (input === '1' || input === 'y' || input === 'Y') {
-      onApprove();
-      return;
-    }
-
-    // 2 or a = approve and enable YOLO
-    if (input === '2' || input === 'a' || input === 'A') {
-      onApproveAndYolo();
-      return;
-    }
-
-    // 3 or n or ESC = deny
-    if (input === '3' || input === 'n' || input === 'N' || key.escape) {
-      onDeny();
-      return;
-    }
-
-    // Shift+Tab = approve and toggle YOLO
-    if (key.tab && key.shift) {
-      onApproveAndYolo();
-      return;
-    }
-
-    // Enter = approve (default action)
-    if (key.return) {
-      onApprove();
-      return;
+    if (answered.current) return; // one answer per dialog, even if more keys arrive before it unmounts
+    const r = decideApprovalKey(keyState.current, input, key, Date.now(), mode);
+    keyState.current = r.state;
+    setView((v) => (v.typed === r.state.typed && v.strayed === r.state.strayed && v.index === r.state.index ? v : r.state));
+    switch (r.decision) {
+      case 'approve': answered.current = true; onApprove(); return;
+      case 'yolo': answered.current = true; onApproveAndYolo(); return;
+      case 'deny': answered.current = true; if (loadSession) refuse(); else onDeny(); return;
+      case 'choose': answered.current = true; pick(r.index ?? 0); return;
+      default: return;
     }
   });
+  const stray = view.strayed;
+  const hint = stray ? approvalStrayHint(mode, view.typed.length > 0) : '';
+  const cursor = loadSession ? view.index : stray ? 2 : 0;
 
   return (
     <Box
@@ -185,8 +178,8 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
           </Text>
           {choices.map((c, i) => (
             <Text key={`${c.value}-${i}`}>
-              <Text color={i === state.index ? Colors.AccentGreen : undefined} dimColor={i !== state.index}>
-                {i === state.index ? '❯ ' : '  '}{i + 1}.
+              <Text color={i === cursor ? Colors.AccentGreen : undefined} dimColor={i !== cursor}>
+                {i === cursor ? '❯ ' : '  '}{i + 1}.
               </Text>
               {' '}{c.label}
             </Text>
@@ -195,21 +188,21 @@ export const ApprovalDialog: React.FC<ApprovalDialogProps> = ({
       ) : (
         <Box flexDirection="column">
           <Text>
-            <Text color={Colors.AccentGreen}>❯ 1.</Text> Yes
+            <Text color={cursor === 0 ? Colors.AccentGreen : undefined} dimColor={cursor !== 0}>{cursor === 0 ? '❯ ' : '  '}1.</Text> Yes
           </Text>
           <Text>
             <Text dimColor>  2.</Text> {request.autoApproveOn ? 'Yes (auto-approve is already ON)' : 'Yes, and auto-approve this session (shift+tab)'}
           </Text>
           <Text>
-            <Text dimColor>  3.</Text> No, skip (esc)
+            <Text color={cursor === 2 ? Colors.AccentRed : undefined} dimColor={cursor !== 2}>{cursor === 2 ? '❯ ' : '  '}3.</Text> No, skip (esc)
           </Text>
         </Box>
       )}
 
       {/* Hint */}
       <Box marginTop={1}>
-        <Text dimColor italic>
-          {loadSession ? 'Press 1-4, ↑/↓ + Enter, or Esc' : 'Press 1/2/3, y/n, Enter, or Esc'}
+        <Text dimColor italic={!stray} color={stray ? Colors.AccentYellow : undefined}>
+          {stray ? hint : loadSession ? 'Press 1-4, ↑/↓ + Enter, or Esc' : 'Press 1/2/3, y/n, Enter, or Esc'}
         </Text>
       </Box>
     </Box>

@@ -30,7 +30,7 @@ import {
 } from 'ink';
 import { createInputBuffer, type InputBuffer } from './SimpleInputBuffer.js';
 import { OrchestratorClient, type ReasoningEffort } from '@nexus-cortex/cli/dist/orchestrator/OrchestratorClient.js';
-import { versionLabel } from '@nexus-cortex/cli/dist/lifecycle/version.js';
+import { runningVersionLabel } from '../ui/runningVersion.js';
 import { useCortexStream } from './hooks/useCortexStream.js';
 import { useTerminalSize } from './hooks/useTerminalSize.js';
 // useHistory hook removed - using orchestrator history directly
@@ -2732,7 +2732,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
       case 'about': {
         const { aboutLines } = await import('../ui/aboutLines.js');
-        addItem({ type: MessageType.Info, infoContent: aboutLines({ version: versionLabel(), model: currentModel, sessionId: client?.getSessionId?.() ?? undefined, cwd: projectPath || process.cwd() }).join('\n') }, Date.now());
+        addItem({ type: MessageType.Info, infoContent: aboutLines({ version: runningVersionLabel(true), model: currentModel, sessionId: client?.getSessionId?.() ?? undefined, cwd: projectPath || process.cwd() }).join('\n') }, Date.now());
         return { handled: true };
       }
 
@@ -3175,7 +3175,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     <Box flexDirection="column" width={terminalWidth}>
       {/* Compact header on first launch (full splash via /about) */}
       {history.length === 0 && streamingState === StreamingState.Idle && (
-        <CompactHeader model={currentModel} cwd={projectPath || process.cwd()} version={versionLabel()} />
+        <CompactHeader model={currentModel} cwd={projectPath || process.cwd()} version={runningVersionLabel()} />
       )}
 
       {/* Debug: show history count */}

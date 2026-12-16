@@ -5,6 +5,26 @@ import { stringCells } from './cellWidth.js';
 // eslint-disable-next-line no-control-regex
 const plain = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 
+describe('slash command popup width', () => {
+  const withColumns = async (cols: number) => {
+    const saved = Object.getOwnPropertyDescriptor(process.stdout, 'columns');
+    Object.defineProperty(process.stdout, 'columns', { value: cols, configurable: true });
+    try {
+      const ac = new SlashCommandAutocomplete(8);
+      await ac.update('/');
+      ac.setLayout(50, 5);
+      return Math.max(...ac.render().map((l) => stringCells(plain(l))));
+    } finally {
+      if (saved) Object.defineProperty(process.stdout, 'columns', saved); else delete (process.stdout as { columns?: number }).columns;
+    }
+  };
+  it('grows with the window past 80 columns (was stuck at 60) and stops at 100', async () => {
+    expect(await withColumns(80)).toBe(76);
+    expect(await withColumns(120)).toBe(100);
+    expect(await withColumns(200)).toBe(100);
+  });
+});
+
 describe('slash command popup', () => {
   it('every row has the same width, so the right border lines up', async () => {
     const ac = new SlashCommandAutocomplete(8);

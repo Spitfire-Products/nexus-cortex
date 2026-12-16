@@ -69,10 +69,20 @@ Commands (type in chat):
 
 // FIRST PAINT — before any heavy import (L-11: chrome <150ms, then fill).
 console.clear();
-// the installed version, from the one lookup `cortex --version` shares (a tiny module; no heavy import) — never blocks the first paint
+// The version THIS PROCESS starts on, from the one lookup `cortex --version` shares (a tiny module; no heavy import) — never blocks the first
+// paint. It is left on a global so the TUI's running-vs-installed label (dist/ui/runningVersion.js) reports what this process started on.
 let __versionLabel = '';
-try { __versionLabel = (await import('@nexus-cortex/cli/dist/lifecycle/version.js')).versionLabel(); } catch { /* unknown version: say nothing */ }
-process.stdout.write(`\x1b[2m CORTEX${__versionLabel ? ` · ${__versionLabel}` : ''} — starting…\x1b[0m\n`);
+try {
+  const __v = await import('@nexus-cortex/cli/dist/lifecycle/version.js');
+  const __running = __v.getCurrentVersion();
+  if (__running) globalThis[Symbol.for('nexus-cortex.runningVersion')] = __running;
+  __versionLabel = __v.versionLabel(__running);
+} catch { /* unknown version: say nothing */ }
+// The plain line has no newline and is cleared (same row) just before anything else prints or Ink draws its first frame, so it never stays
+// above the banner. An unbuilt tree falls back to a line that stays.
+let __clearStartLine = () => {};
+try { __clearStartLine = (await import('../dist/ink-ui/startLine.js')).paintStartLine(__versionLabel); }
+catch { process.stdout.write(`\x1b[2m CORTEX${__versionLabel ? ` · ${__versionLabel}` : ''} — starting…\x1b[0m\n`); }
 // Keys typed from now until the input box exists are kept (raw mode: no echo into the start-up screen) and put into the box. Ctrl+C quits.
 try { (await import('../dist/ink-ui/earlyInput.js')).startEarlyInput(); } catch { /* an unbuilt tree: type after the box appears */ }
 
@@ -109,6 +119,8 @@ const React = (await import('react')).default;
 const { render } = await import('ink');
 const { CortexApp } = await import('../dist/ink-ui/CortexApp.js');
 const { tuiRenderOptions } = await import('../dist/ink-ui/renderOptions.js');
+
+__clearStartLine();   // before onboarding prints and before Ink's first frame (one spinner row takes this row)
 
 // L-05 first-run onboarding: one-time orientation block, printed above the
 // Ink root (content + key hints are core-owned — TUI_KEYMAP truth table).
