@@ -7,6 +7,7 @@
  * @module CommandPalette
  */
 
+import { keyHelpFor } from '@nexus-cortex/core';
 import { ThemeManager } from '../../themes/ThemeManager.js';
 import { slashCommandRegistry, type CommandDefinition } from './SlashCommandRegistry.js';
 
@@ -389,55 +390,27 @@ export class CommandPalette {
     lines.push(doubleLine);
     lines.push('');
 
-    const shortcuts = [
-      // Navigation
-      { key: 'Enter', desc: 'Send message / Execute command' },
-      { key: 'Ctrl+C', desc: 'Clear the line; on an empty line press it twice to quit (mid-turn: interrupt)' },
-      { key: 'Ctrl+D', desc: 'Delete forward; on an empty line press it twice to quit' },
-      { key: 'Esc', desc: 'Interrupt a running turn / close a menu; with text, press twice to clear' },
-      { key: 'Ctrl+L', desc: 'Clear the screen and redraw the box' },
-      { key: '', desc: '' }, // Separator
-
-      // Input editing
-      { key: '←/→', desc: 'Move cursor left/right' },
-      { key: '↑/↓', desc: 'Navigate autocomplete / History / Multiline' },
-      { key: 'Alt+←/→', desc: 'Jump through words (also Alt+B / Alt+F, Ctrl+←/→)' },
-      { key: 'Alt+↑/↓', desc: 'Jump 5 lines up/down' },
-      { key: 'Alt+Backspace', desc: 'Delete previous word' },
-      { key: 'Ctrl+W', desc: 'Delete previous word (bash-style)' },
-      { key: '', desc: '' }, // Separator
-
-      // Line editing
-      { key: 'Ctrl+A', desc: 'Move to start of line' },
-      { key: 'Home', desc: 'Move to start of line' },
-      { key: 'End', desc: 'Move to end of line' },
-      { key: 'Ctrl+E', desc: 'Move to end of line' },
-      { key: 'Ctrl+K', desc: 'Delete to end of line' },
-      { key: 'Ctrl+U', desc: 'Delete to start of line' },
-      { key: 'Ctrl+Y', desc: 'Put back what Ctrl+U / K / W deleted' },
-      { key: 'Ctrl+J', desc: 'New line (also Alt+Enter, or a backslash before Enter)' },
-      { key: 'Paste', desc: 'More than 10 lines becomes [Pasted text #n +N lines], sent in full' },
-      { key: '', desc: '' }, // Separator
-
-      // Toggles
-      { key: 'Tab', desc: 'Accept autocomplete / Toggle thinking mode' },
-      { key: 'Shift+Tab', desc: 'Toggle auto-approve mode' },
-      { key: 'Ctrl+O', desc: 'Toggle document expand/collapse' },
-      { key: '', desc: '' }, // Separator
-
-      // Slash command shortcuts
-      { key: '/', desc: 'Open slash command menu' },
-    ];
+    // The key list is core's (config/tuiKeyHelp.ts): one set of words for every TUI, including what the terminal itself decides
+    // (Shift+Enter, the Option key, Home / End).
+    const shortcuts = keyHelpFor('chalk').map((e) => (e ? { key: e.key, desc: e.desc } : { key: '', desc: '' }));
 
     shortcuts.forEach(({ key, desc }) => {
       if (!key) {
         // Empty line separator
         lines.push('');
       } else {
-        lines.push(
-          ` ${this.theme.colors.highlight(key.padEnd(18))} ` +
-          this.theme.dimmed(desc)
-        );
+        // The description wraps at words under itself (the terminal's own wrap would cut it mid-word at column 0)
+        const room = Math.max(30, (process.stdout.columns || 100) - 22);
+        const words = desc.split(' ');
+        const rows: string[] = [];
+        let cur = '';
+        for (const w of words) {
+          if (cur && (cur + ' ' + w).length > room) { rows.push(cur); cur = w; } else cur = cur ? cur + ' ' + w : w;
+        }
+        if (cur) rows.push(cur);
+        rows.forEach((row, i) => {
+          lines.push(` ${i === 0 ? this.theme.colors.highlight(key.padEnd(18)) : ' '.repeat(18)} ` + this.theme.dimmed(row));
+        });
       }
     });
 

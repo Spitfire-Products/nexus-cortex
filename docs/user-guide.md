@@ -90,6 +90,14 @@ file that comes with a cloned repo) is **never** honoured for this key; cortex p
 lifts the safety floors (screen/app automation, keys written into files, saved browser sign-ins): those are refused at once
 when nobody is asked.
 
+### Keys and terminal setup
+
+`/help` in either TUI lists the keys. **`Ctrl+J` is the new-line key** (works everywhere; `Shift+Enter` only where the terminal sends it,
+which Terminal.app and a default iTerm2 profile do not). `Alt+B` / `Alt+F` need Option sent as Escape (Terminal.app "Use Option as Meta
+key", iTerm2 Left Option key = "Esc+"). `Home` / `End` are never sent by Terminal.app: use `Ctrl+A` / `Ctrl+E`. `Ctrl+O` expands a
+collapsed long paste in the box (again: collapses it), and otherwise toggles the document previews. Details:
+[packages/tui/README.md](../packages/tui/README.md#keys-and-terminal-setup).
+
 ### Saved browser sign-ins
 
 `cortex browser-secrets import` saves your session for chosen sites from Chrome, Brave, Edge, Arc or Chromium into an encrypted vault; the

@@ -12,7 +12,7 @@ import { syncFrame } from './syncOutput.js';
 import { liftForResize, dividerWidth, type DrawnFrame } from './frameLayout.js';
 import {
   decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, decideIdleEsc, rightAlignedHint, ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS,
-  KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms,
+  KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel,
   type InputEvent, type KeyEvent, type EditState, type IdleExitArm,
 } from '@nexus-cortex/core';
 import { layoutComposer, composerCap, COMPOSER_INDENT } from './composerLayout.js';
@@ -46,6 +46,11 @@ export interface RawInputOptions {
   onEscape?: () => void;
   /** Text already in the input line when it opens, cursor at its end (what was typed during the turn that just ended). */
   initialValue?: string;
+  /**
+   * Raw bytes typed before this box existed (the start-up): replayed through the key handler once the box is up, as if they were typed
+   * into it (ui/earlyKeys.ts). Return sends, an arrow moves, a long paste collapses.
+   */
+  initialKeys?: string;
 }
 
 // Track frame state for redraws
@@ -58,6 +63,8 @@ let lastDrawn: DrawnFrame | null = null;
 // shortcuts row for a moment ("esc again to clear").
 let composerTop = 0;
 let transientHint: string | null = null;
+// What Ctrl+O would do right now (core PasteStore.ctrlOTarget): set by the open question before each draw
+let ctrlOWords = 'documents';
 const plainCells = (line: string): number => stringCells(line.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, ''));
 
 // Module-level history that persists across rawQuestion calls
@@ -73,9 +80,9 @@ let activeQuestion: ActiveRawQuestion | null = null;
 export const activeRawQuestion = (): ActiveRawQuestion | null => activeQuestion;
 
 /** The row under the box: the shortcut list, or for a moment the hint of the last key (right-aligned). */
-function hintRow(termWidth: number): string {
+function hintRow(termWidth: number, ctrlO: string = 'documents'): string {
   if (transientHint) return rightAlignedHint(transientHint, termWidth - 1);
-  return truncateCells(' / commands • Ctrl+J new line • ⌥←→ word • ⌥⌫ del word • Ctrl+O documents', Math.max(1, termWidth - 1));
+  return truncateCells(` / commands • Ctrl+J new line • ⌥←→ word • ⌥⌫ del word • Ctrl+O ${ctrlO}`, Math.max(1, termWidth - 1));
 }
 
 /**
@@ -99,7 +106,7 @@ function drawInputFrame(
   const borderWidth = dividerWidth(termWidth);   // follows the window (was capped at 70)
   // Rows wider than the pane wrap, and the frame arithmetic counts one terminal row per frame row: cut them to the width.
   const statusLine = truncateCells(renderStatusLine(options.getStatusState()), Math.max(1, termWidth - 1));
-  const shortcuts = hintRow(termWidth);
+  const shortcuts = hintRow(termWidth, ctrlOWords);
 
   const prefix = theme.colors.info(' > ');
   const indent = ' '.repeat(COMPOSER_INDENT);
@@ -256,6 +263,8 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
     let lastEscHintMs = 0;
     const pastes = new PasteStore();
     const editOpts = { atoms: pasteAtoms };
+    // every draw of this question names what Ctrl+O would do right now (collapse / expand a paste, or the documents)
+    const draw = (lift: string = ''): void => { ctrlOWords = ctrlOLabel(pastes.ctrlOTarget(input)); drawInputFrame(input, cursorPos, options, lift); };
 
     // Reset frame position for new input session
     resetFramePosition();
@@ -267,17 +276,17 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
         clearTimeout(drawTimeout);
       }
       drawTimeout = setTimeout(() => {
-        drawInputFrame(input, cursorPos, options);
+        draw();
         drawTimeout = null;
       }, 16);  // ~60fps max
     };
     const redraw = () => {
       if (drawTimeout) { clearTimeout(drawTimeout); drawTimeout = null; }
-      drawInputFrame(input, cursorPos, options);
+      draw();
     };
 
     // Initial draw
-    drawInputFrame(input, cursorPos, options);
+    draw();
 
     // SIGWINCH: the chalk stack had NO resize handling at all — narrowing the
     // terminal re-wrapped the frame into orphaned border rules that never
@@ -298,7 +307,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
         lastFrameTotalLines = 0;
         lastCursorRowInFrame = 0;
         lastDrawn = null;
-        drawInputFrame(input, cursorPos, options, lift);
+        draw(lift);
       }, 50);
     };
     process.stdout.on('resize', handleResize);
@@ -478,7 +487,10 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
         return;
       }
       if (ev.ctrl && !ev.alt && k === 'o') {
-        // Ctrl+O - expand / collapse document previews (was Ctrl+E, which is now "end of line" like everywhere else)
+        // Ctrl+O (core PasteStore.toggleAt): a collapsed paste in the box is expanded, an expanded one collapsed again; with no pasted block in
+        // the box the key is the document previews' (was Ctrl+E, which is now "end of line" like everywhere else)
+        const r = pastes.toggleAt(input, cursorPos);
+        if (r) { input = r.text; cursorPos = r.cursor; historyIndex = -1; redraw(); return; }
         if (options.onToggleDocuments) { options.onToggleDocuments(); redraw(); }
         return;
       }
@@ -560,6 +572,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
     };
     activeQuestion = me;
     process.stdin.on('data', handleData);
+    if (options.initialKeys) handleData(options.initialKeys);
   });
 }
 

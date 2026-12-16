@@ -45,6 +45,13 @@ function __resolveCortexRoot(pkgRoot) {
 }
 process.env.CORTEX_ROOT = process.env.CORTEX_ROOT || __resolveCortexRoot(PKG_ROOT);
 
+// Keys typed from the very first moment are kept: raw mode now (the terminal stops echoing them into the screen and a Return stays a Return),
+// nothing reads them here; the chat process reads and replays them into its first input box (dist/ui/earlyKeys.js). Only for a launch that
+// starts the composer (no subcommand, no one-shot prompt, no --help). An unbuilt tree simply has no such file.
+let __earlyKeys = null;
+try { __earlyKeys = await import('../dist/ui/earlyKeys.js'); __earlyKeys.holdKeysForTui(process.argv.slice(2)); } catch { /* an unbuilt tree: nothing is held */ }
+process.on('exit', () => { try { __earlyKeys?.releaseHeldKeys(); } catch { /* terminal gone */ } });
+
 // FIRST PAINT (L-11): the fuzzycortex blank was launcher import cost + the
 // spawned child's own import graph (~3s of empty screen). Put chrome up
 // before the heavy core import; the child's console.clear() replaces it.

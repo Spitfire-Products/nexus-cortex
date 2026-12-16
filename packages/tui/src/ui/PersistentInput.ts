@@ -375,6 +375,9 @@ export class PersistentInput {
 
     // Ctrl+O - toggle document expand/collapse (was Ctrl+E: Ctrl+E is "end of line" in every composer now)
     if (ev.ctrl && !ev.alt && k === 'o') {
+      // the same rule as the idle box (core PasteStore.toggleAt): a collapsed paste in the typed line first, the documents otherwise
+      const r = this.pastes.toggleAt(this.currentInput, this.currentInput.length);
+      if (r) { this.currentInput = r.text; this.refreshInputRow(); return; }
       this.options.onToggleDocuments?.();
       return;
     }

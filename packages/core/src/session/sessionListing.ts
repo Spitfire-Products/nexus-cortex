@@ -166,6 +166,16 @@ export function buildSessionPage(
   return { rows, page, pageCount, total, pageSize, ids: items.map((i) => i.sessionId), windowSessionListed };
 }
 
+/** What the model column shows for a session whose record carries no model (sessions made before the model was recorded). */
+export const NO_MODEL_TEXT = '—';
+
+/** The model of a session as a person reads it: the id the record holds, cut with an ellipsis when long, or "—" when it holds none. Same words in every TUI. */
+export function sessionModelText(model: string | undefined | null, max = 26): string {
+  const m = typeof model === 'string' ? model.trim() : '';
+  if (!m) return NO_MODEL_TEXT;
+  return m.length > max ? m.slice(0, max - 1) + '…' : m;
+}
+
 /** The tags a row shows after its id: "this window", "scheduled". */
 export function rowTags(r: Pick<SessionRow, 'current' | 'scheduled'>): string[] {
   return [...(r.current ? ['this window'] : []), ...(r.scheduled ? ['scheduled'] : [])];
@@ -174,7 +184,7 @@ export function rowTags(r: Pick<SessionRow, 'current' | 'scheduled'>): string[] 
 /** The plain-text lines of one row (2 lines at most): the facts, then the folder and the first prompt when the record has them. */
 export function formatSessionRowLines(r: SessionRow, width = 100): string[] {
   const tags = rowTags(r);
-  const head = `${String(r.n).padStart(3)}. ${r.shortId}  ${r.age.padEnd(10)} ${String(r.messages).padStart(4)} msgs ${r.sizeKb.padStart(7)} KB${tags.length ? '  [' + tags.join(', ') + ']' : ''}`;
+  const head = `${String(r.n).padStart(3)}. ${r.shortId}  ${r.age.padEnd(10)} ${String(r.messages).padStart(4)} msgs ${r.sizeKb.padStart(7)} KB  ${sessionModelText(r.model)}${tags.length ? '  [' + tags.join(', ') + ']' : ''}`;
   const detail = [r.folder, r.firstPrompt ? `“${r.firstPrompt}”` : undefined].filter(Boolean).join('  ');
   const out = [head.length > width ? head.slice(0, width - 1) + '…' : head];
   if (detail) { const d = '       ' + detail; out.push(d.length > width ? d.slice(0, width - 1) + '…' : d); }

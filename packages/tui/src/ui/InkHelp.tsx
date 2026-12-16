@@ -8,7 +8,7 @@
  */
 
 import React from 'react';
-import { keymapKey } from '@nexus-cortex/core';
+import { keyHelpFor } from '@nexus-cortex/core';
 import { render, Box, Text, useInput } from 'ink';
 import { slashCommandRegistry } from '@nexus-cortex/core';
 import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
@@ -90,25 +90,11 @@ const HelpDisplay: React.FC<HelpDisplayProps> = ({ onClose }) => {
         );
       })}
 
-      {/* Keyboard shortcuts */}
+      {/* Keyboard shortcuts: the one list (core config/tuiKeyHelp.ts) */}
       <Text bold color={Colors.AccentYellow}>Keyboard Shortcuts:</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Enter</Text>       Send message / Execute command</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Tab</Text>         Toggle thinking display</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Shift+Tab</Text>   Toggle auto-approve (YOLO)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Ctrl+O</Text>      Expand/collapse documents</Text>
-      <Text>  <Text color={Colors.AccentCyan}>ESC</Text>         Interrupt a turn / Close a menu (with text: twice to clear)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Ctrl+C</Text>      Clear the line; on an empty line press twice to exit (mid-turn: interrupt)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Ctrl+D</Text>      Delete forward; on an empty line press twice to exit</Text>
-      <Text></Text>
-
-      <Text bold color={Colors.AccentYellow}>Input Features:</Text>
-      <Text>  <Text color={Colors.AccentCyan}>↑/↓</Text>         Navigate history / autocomplete</Text>
-      <Text>  <Text color={Colors.AccentCyan}>{keymapKey('ink-chat', 'newline') ?? 'Shift+Enter'}</Text> Multi-line input (terminal-dependent; plain terminals send Enter)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Ctrl+J</Text>      New line (also Alt+Enter, or a backslash before Enter)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Ctrl+A/E</Text>    Start / end of line  (Home / End too)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Ctrl+U/K/W</Text>  Delete to start / to end / previous word (Ctrl+Y puts it back)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>Alt+B/F</Text>     Word left / right (Ctrl+← / Ctrl+→ too)</Text>
-      <Text>  <Text color={Colors.AccentCyan}>/</Text>           Open command palette</Text>
+      {keyHelpFor('chalk').map((e, i) => e === null
+        ? <Text key={i}> </Text>
+        : <Box key={i}><Box width={18} flexShrink={0}><Text color={Colors.AccentCyan}>  {e.key}</Text></Box><Box flexGrow={1} flexShrink={1}><Text>{e.desc}</Text></Box></Box>)}
       <Text></Text>
 
       <Text dimColor>Press ESC, Enter, or 'q' to close</Text>

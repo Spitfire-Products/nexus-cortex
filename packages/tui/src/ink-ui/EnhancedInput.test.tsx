@@ -5,7 +5,7 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render } from 'ink-testing-library';
-import { EnhancedInput } from './CortexApp.js';
+import { EnhancedInput, composerBridge } from './CortexApp.js';
 
 const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 const frameText = (f: string | undefined) => (f ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');   // eslint-disable-line no-control-regex
@@ -149,5 +149,30 @@ describe('EnhancedInput: the "/" menu', () => {
   it('no message while arguments are typed', async () => {
     const m = await mount(); await m.send('/model gpt');
     expect(m.frame()).not.toContain('No commands match');
+  });
+});
+
+describe('EnhancedInput: Ctrl+O is the pasted block first (the app-level key calls composerBridge.togglePaste), the documents second', () => {
+  const body = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n');
+  const paste = `\x1b[200~${body}\x1b[201~`;
+  it('plain text: the key is not for the paste (the app then toggles the documents) and the footer says documents', async () => {
+    const m = await mount(); await m.send('abc');
+    expect(m.frame()).toContain('Ctrl+O documents');
+    expect(composerBridge.togglePaste()).toBe(false);
+  });
+  it('a collapsed paste is expanded, then collapsed again; the footer names each; the message is the whole text either way', async () => {
+    const m = await mount(); await m.send(paste);
+    expect(m.frame()).toContain('[Pasted text #1 +39 lines]'); expect(m.frame()).toContain('Ctrl+O expand paste');
+    expect(composerBridge.togglePaste()).toBe(true); await tick();
+    expect(m.frame()).not.toContain('[Pasted text'); expect(m.frame()).toContain('Ctrl+O collapse paste');
+    expect(composerBridge.togglePaste()).toBe(true); await tick();
+    expect(m.frame()).toContain('[Pasted text #1 +39 lines]'); expect(m.frame()).toContain('Ctrl+O expand paste');
+    await m.send('\r');
+    expect(m.sent).toEqual([body]);
+  });
+  it('the idle footer fits one row at 80 columns with the Ctrl+O words', async () => {
+    const m = await mount(); await m.send('abc');
+    const row = m.frame().split('\n').find((l) => l.includes('Ctrl+J new line'))!;
+    expect([...row.trim()].length).toBeLessThanOrEqual(78);
   });
 });

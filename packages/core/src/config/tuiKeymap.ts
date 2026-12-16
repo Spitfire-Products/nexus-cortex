@@ -60,9 +60,18 @@ export const TUI_KEYMAP: Record<TuiSurface, KeyBinding[]> = {
   ],
 };
 
-/** Footer-style one-line hint: "/ commands • ↑↓ history • ..." */
-export function keymapFooterHint(surface: TuiSurface): string {
-  return TUI_KEYMAP[surface].map((b) => b.hint).join(' • ');
+/**
+ * Footer-style one-line hint: "/ commands • ↑↓ history • ...".
+ * With `ctrlO` (the words after "Ctrl+O": see `ctrlOLabel` in commands/pasteCollapse) the line names what Ctrl+O would do right now and drops the
+ * self-evident "←→ cursor" to make room (the footer must stay one row at 80 columns).
+ */
+export function keymapFooterHint(surface: TuiSurface, opts: { ctrlO?: string } = {}): string {
+  const parts = TUI_KEYMAP[surface].filter((b) => !(opts.ctrlO && b.action === 'cursor')).map((b) => b.hint);
+  if (opts.ctrlO) {
+    const at = parts.length - 1;   // before "Enter send"
+    parts.splice(Math.max(0, at), 0, `Ctrl+O ${opts.ctrlO}`);
+  }
+  return parts.join(' • ');
 }
 
 /** Help-screen rows: [key label, description(+caveat)]. */

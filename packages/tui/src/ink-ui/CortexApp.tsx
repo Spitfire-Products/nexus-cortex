@@ -51,7 +51,7 @@ import { InteractiveMenu } from '../commands/system-message/InteractiveMenu.js';
 import { SystemMessageStore } from '@nexus-cortex/core/system-messages/SystemMessageStore.js';
 import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine, TuiPresence } from '@nexus-cortex/core';
-import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey, askAnything, askDataFromText } from '@nexus-cortex/core';
+import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, askAnything, askDataFromText, ctrlOLabel, keyHelpFor, sessionModelText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
 import { decideMidTurn, midTurnHint, decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, installInternalLogFilter, type IdleExitArm } from '@nexus-cortex/core';
 import {
@@ -103,7 +103,7 @@ export interface CortexAppProps {
 /** True while the "/" command menu is open: Tab belongs to the menu (complete), never to the reasoning toggle. */
 const slashMenuOpen = { current: false };
 /** The input box tells the app whether it holds text (Ctrl+C at an idle prompt clears it first) and how to clear it. */
-const composerBridge: { hasText: boolean; clear: () => void; showHint: (text: string | null) => void } = { hasText: false, clear: () => {}, showHint: () => {} };
+export const composerBridge: { hasText: boolean; clear: () => void; showHint: (text: string | null) => void; togglePaste: () => boolean } = { hasText: false, clear: () => {}, showHint: () => {}, togglePaste: () => false };
 /** Ink paints at most every 50 ms (20 fps) and a throttled frame can still be queued: wait this long so a frame drawn after a state change has reached the terminal. */
 const FRAME_SETTLE_MS = 110;
 const settleFrame = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, FRAME_SETTLE_MS));
@@ -653,6 +653,14 @@ export const EnhancedInput: React.FC<{
   composerBridge.hasText = text.length > 0;
   composerBridge.showHint = (t) => setExitHintText(t);
   composerBridge.clear = () => { buffer.setText(''); pastes.clear(); setSuggestions([]); setSuggestionIndex(0); setHistoryIndex(-1); setOriginalValue(''); triggerUpdate(); };
+  // Ctrl+O (app-level key handler): a collapsed paste in the box is expanded (an expanded one collapsed again) before the key means documents (core PasteStore.toggleAt)
+  composerBridge.togglePaste = () => {
+    const r = pastes.toggleAt(buffer.text, buffer.cursorIndex());
+    if (!r) return false;
+    buffer.replace(r.text, r.cursor);
+    triggerUpdate();
+    return true;
+  };
   const noMatchLine = !isMultiLine && text.startsWith('/') && text.length > 1 && !/\s/.test(text) && suggestions.length === 0 ? noSlashMatchLine(text) : null;
   slashMenuOpen.current = showSuggestions; // the app-level Tab (extended reasoning) must not fire while Tab completes a command here
 
@@ -1011,12 +1019,12 @@ export const EnhancedInput: React.FC<{
         )}
         {!showSuggestions && !exitHintText && !noMatchLine && !escHint && isMultiLine && historyIndex === -1 && (
           <Text dimColor>
-            {lineCount} lines • line {cursorRow + 1}{lineCount > capLines ? ` (showing ${topLineRef.current + 1}-${Math.min(lineCount, topLineRef.current + capLines)})` : ''} • ←→↑↓ cursor • Ctrl+A/E start/end • Enter send
+            {lineCount} lines • line {cursorRow + 1}{lineCount > capLines ? ` (showing ${topLineRef.current + 1}-${Math.min(lineCount, topLineRef.current + capLines)})` : ''} • {pastes.ctrlOTarget(text) === 'documents' ? '←→↑↓ cursor • Ctrl+A/E start/end' : `Ctrl+O ${ctrlOLabel(pastes.ctrlOTarget(text))}`} • Enter send
           </Text>
         )}
         {!showSuggestions && !exitHintText && !noMatchLine && !escHint && !isMultiLine && historyIndex === -1 && !ghostText && (
           <Text dimColor>
-            {keymapFooterHint('ink-app')}
+            {keymapFooterHint('ink-app', { ctrlO: ctrlOLabel(pastes.ctrlOTarget(text)) })}
           </Text>
         )}
         {ghostText && !showSuggestions && historyIndex === -1 && (
@@ -1384,7 +1392,7 @@ const SessionPickerDialog: React.FC<{
                   <Text><Text color={Colors.AccentCyan}>ID:</Text> {selectedSession.shortId}</Text>
                   <Text><Text color={Colors.AccentCyan}>Messages:</Text> {selectedSession.messageCount}</Text>
                   <Text><Text color={Colors.AccentCyan}>Last Active:</Text> {selectedSession.age}</Text>
-                  <Text><Text color={Colors.AccentCyan}>Model:</Text> {(selectedSession.model || 'Unknown').slice(0, 24)}</Text>
+                  <Text><Text color={Colors.AccentCyan}>Model:</Text> {sessionModelText(selectedSession.model, 24)}</Text>
                   <Text><Text color={Colors.AccentCyan}>Date:</Text> {selectedSession.lastModified.toLocaleDateString()}</Text>
                   {selectedSession.folder && <Text wrap="truncate-start"><Text color={Colors.AccentCyan}>Folder:</Text> {selectedSession.folder}</Text>}
                   {(selectedSession.current || selectedSession.scheduled) && (
@@ -1611,6 +1619,8 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
   // Document preview expansion state (for collapsible document previews)
   const [expandedDocuments, setExpandedDocuments] = useState<Set<string>>(new Set());
+  // Ctrl+L: bumping this changes the transcript's <Static> key, which prints the whole transcript again after the screen was cleared
+  const [redrawNonce, setRedrawNonce] = useState(0);
   const [documentContents, setDocumentContents] = useState<Map<string, string | null>>(new Map());
 
   const clearHistory = useCallback(() => {
@@ -2806,8 +2816,18 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       return;
     }
 
+    // Ctrl+L - clear the screen and draw the conversation and the box again (as Claude Code does; it was a no-op). Idle only: a streaming
+    // turn owns the screen. The transcript is printed again by bumping the <Static> key; Ink paints the live region on the next frame.
+    if (key.ctrl && input === 'l' && streamingState === StreamingState.Idle) {
+      process.stdout.write('\x1b[2J\x1b[3J\x1b[H');
+      setRedrawNonce((n) => n + 1);
+      return;
+    }
+
     // Ctrl+O - toggle document previews (expand/collapse). Was Ctrl+E, which is "end of line" in the composer (and in fuzzycortex) now.
     if (key.ctrl && input === 'o' && streamingState === StreamingState.Idle) {
+      // One key, one rule (core PasteStore.ctrlOTarget): a pasted block in the box first; the document previews only when the box holds none
+      if (composerBridge.togglePaste()) return;
       // Collect all document IDs from history
       const allDocIds: Array<{id: string, filePath: string}> = [];
       orchestratorHistory.forEach((msg: any) => {
@@ -3050,17 +3070,10 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         })}
 
         <Text bold color={Colors.AccentYellow}>Keyboard Shortcuts:</Text>
-        <Text>  Tab             Toggle thinking display</Text>
-        <Text>  Shift+Tab       Toggle auto-approve (YOLO)</Text>
-        <Text>  Ctrl+O          Expand/collapse document previews</Text>
-        <Text>  ESC             Cancel streaming / Close dialogs</Text>
-        <Text>  Ctrl+C          Exit</Text>
-        <Text></Text>
-        <Text bold color={Colors.AccentYellow}>Input Features:</Text>
-        <Text>  ↑/↓             Navigate message history</Text>
-        <Text>  {(keymapKey('ink-app', 'newline') ?? 'Ctrl+J').padEnd(15)} Multi-line input (new line)</Text>
-        <Text>  Enter           Submit message</Text>
-        <Text>  ESC             Clear input / Cancel history</Text>
+        {/* the one key list (core config/tuiKeyHelp.ts): the same words in every TUI */}
+        {keyHelpFor('ink-app').map((e, i) => e === null
+          ? <Text key={i}> </Text>
+          : <Box key={i}><Box width={18} flexShrink={0}><Text color={Colors.AccentCyan}>  {e.key}</Text></Box><Box flexGrow={1} flexShrink={1}><Text>{e.desc}</Text></Box></Box>)}
         <Text></Text>
         <Text dimColor>Press ESC to close</Text>
       </Box>
@@ -3097,7 +3110,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
           1. Document expansion toggles (expandedDocuments changes)
           2. Document content finishes loading (documentContents changes)
           This causes a full re-render of history, but these events are infrequent. */}
-      <HistoryStatic key={`history-exp-${expandedDocuments.size}-content-${documentContents.size}`} ledgerKey={`history-exp-${expandedDocuments.size}-content-${documentContents.size}`} ledgerRef={printedLedgerRef} items={staticItems}>
+      <HistoryStatic key={`history-exp-${expandedDocuments.size}-content-${documentContents.size}-r${redrawNonce}`} ledgerKey={`history-exp-${expandedDocuments.size}-content-${documentContents.size}-r${redrawNonce}`} ledgerRef={printedLedgerRef} items={staticItems}>
         {(item) => (
           <MessageDisplay
             key={item.id}

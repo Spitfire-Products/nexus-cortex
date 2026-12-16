@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   SESSION_PAGE_SIZE, sessionAge, isScheduledOrigin, displayFolder, promptPreview, firstPromptOfLines, readFirstPrompt,
-  buildSessionPage, formatSessionRowLines, sessionPageFooter, loadSessionPage, rowTags, sessionListHeader, type SessionListItem,
+  buildSessionPage, formatSessionRowLines, sessionPageFooter, loadSessionPage, rowTags, sessionListHeader, sessionModelText, NO_MODEL_TEXT, type SessionListItem,
 } from '../sessionListing.js';
 import { JSONLHistoryStore } from '../JSONLHistoryStore.js';
 
@@ -174,5 +174,26 @@ describe('folder and model of a session written by the orchestrator (workspace f
     writeSession();
     const page = await loadSessionPage(new JSONLHistoryStore({ baseDir: dir }), { now: NOW });
     expect(page.rows[0]!.folder).toBeUndefined();
+  });
+});
+
+describe('the model of a session (one wording for every TUI)', () => {
+  it('shows the id the record holds, a dash when it holds none, an ellipsis when long', () => {
+    expect(NO_MODEL_TEXT).toBe('—');
+    const table: Array<[string, string | undefined | null, string]> = [
+      ['recorded', 'deepseek-v4-flash', 'deepseek-v4-flash'],
+      ['not recorded', undefined, '—'],
+      ['null', null, '—'],
+      ['blank', '   ', '—'],
+      ['padded', ' gpt-4o ', 'gpt-4o'],
+      ['long', 'a-very-long-model-identifier-from-some-provider', 'a-very-long-model-identif…'],
+    ];
+    for (const [name, m, want] of table) expect(sessionModelText(m), name).toBe(want);
+  });
+  it('the list row carries the model column, "—" for an older record, and still fits the width', () => {
+    const p = buildSessionPage([mk(0, { meta: { currentModel: 'deepseek-v4-flash' } }), mk(1)], { now: NOW });
+    expect(formatSessionRowLines(p.rows[0]!)[0]).toContain('deepseek-v4-flash');
+    expect(formatSessionRowLines(p.rows[1]!)[0]).toMatch(/KB  —$/);
+    for (const w of [60, 78]) for (const l of formatSessionRowLines(p.rows[0]!, w)) expect(l.length).toBeLessThanOrEqual(w);
   });
 });

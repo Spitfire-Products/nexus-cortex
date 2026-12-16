@@ -17,12 +17,14 @@ import { createAgentCommand, listAgents, showAgentInfo } from '../agent/index.js
 import { renderCompactHeader, type StatusLineState } from '../../ui/SplashScreen.js';
 import { runningVersionLabel } from '../../ui/runningVersion.js';
 import { rawQuestion, activeRawQuestion } from '../../ui/RawInput.js';
+import { startEarlyKeys, takeEarlyKeys } from '../../ui/earlyKeys.js';
 import { aboutLines } from '../../ui/aboutLines.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
 import { drainAfterTurn } from '../../ui/turnQueue.js';
 import { runThemePicker } from '../../ui/ChalkThemePicker.js';
 import { inOverlayScreen as rawOverlayScreen } from '../../ui/overlayScreen.js';
 import { showModelPicker } from '../../ui/InkModelPicker.js';
+import { showHelpOverlay } from '../../ui/InkHelpOverlay.js';
 import type { ModelDisplayInfo } from '@nexus-cortex/core';
 import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
 import { InSessionScheduler, installInternalLogFilter, INTERRUPTED_LINE } from '@nexus-cortex/core';
@@ -59,13 +61,16 @@ function generateDiffPreview(oldString: string, newString: string, filePath: str
 }
 
 export async function interactiveChat(options: ChatOptions): Promise<void> {
+  // Keys typed from now until the first composer exists are kept (raw mode: no echo into the banner) and replayed into it.
+  const keepingEarlyKeys = startEarlyKeys();
   // Internal log lines ("[INIT] ...", a failed optional auto-connect) stay off the screen in a terminal; full text with DEBUG=true.
   installInternalLogFilter();
   /**
    * Startup cleanup - reset terminal in case previous session crashed
    * This ensures we start with a clean terminal state
    */
-  if (process.stdin.isTTY) {
+  // (Not while the early-key capture runs: raw mode is what keeps the typed keys from being echoed into the banner.)
+  if (!keepingEarlyKeys && process.stdin.isTTY) {
     try {
       process.stdin.setRawMode(false);
     } catch {
@@ -240,6 +245,8 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     input: process.stdin,
     output: process.stdout,
   });
+  // readline also reads the early keys and would echo them into the screen being built; the first composer takes its output over (`prompt`).
+  if (keepingEarlyKeys) (rl as any).output = { write: () => true };
   // An overlay (config, model, theme, secrets, palette) reads the keyboard itself, but readline still sees every key and would echo it onto the
   // overlay's screen (typing in /config printed the letter after the hint line): its output is switched off while an overlay is open.
   const inOverlayScreen = <T,>(run: () => Promise<T>): Promise<T> => {
@@ -720,6 +727,14 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
           // the live readline session — closing it tore down stdin raw mode
           // and ended the session ("/help was a trapdoor"). Inline output also
           // scrolls natively in the terminal (L-06) and can't swallow keys (L-07).
+          // 2026-12-16: on a terminal, an idle /help is a scrollable overlay on the alternate screen like /config and /model (the scrollback is not
+          // touched, Esc leaves the conversation as it was). The earlier overlay was a SECOND Ink root over the live prompt; now it runs
+          // through inOverlayScreen like every other menu. Mid-turn (the composer owns the keys) and without a terminal it stays inline.
+          if (process.stdout.isTTY && !persistentInput.isCapturing()) {
+            await inOverlayScreen(() => showHelpOverlay());
+            prompt();
+            return;
+          }
           console.log();
           console.log(commandPalette.renderFullHelp());
           console.log();
@@ -1885,6 +1900,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         onToggleDocuments,
         onEscape,
         initialValue: carriedInput,
+        initialKeys: takeEarlyKeys(),   // '' after the first prompt
       });
     } finally {
       (rl as any).output = process.stdout;

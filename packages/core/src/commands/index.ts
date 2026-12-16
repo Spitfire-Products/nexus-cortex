@@ -158,6 +158,7 @@ export {
   type EditState, type EditOptions, type EditResult as LineEditResult,
 } from './lineEditor.js';
 export { decideIdleEsc, rightAlignedHint, ESC_CLEAR_WINDOW_MS, ESC_CLEAR_HINT, INTERRUPTED_LINE, type IdleEscAction, type IdleEscState } from './idleKeys.js';
-export { PasteStore, shouldCollapsePaste, pasteAtoms, PASTE_COLLAPSE_LINES, PASTE_COLLAPSE_CHARS } from './pasteCollapse.js';
+export { PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel, PASTE_COLLAPSE_LINES, PASTE_COLLAPSE_CHARS, type CtrlOTarget } from './pasteCollapse.js';
 export { rankSlashEntries, scoreSlashEntry, noSlashMatchLine, ellipsize, type SlashEntry } from './slashRanking.js';
 export { filterModels, isPickable } from './modelFilter.js';
+export { buildHelpDocument, helpWindow, helpScrollTarget, wrapWords, type HelpRow, type HelpRowKind, type HelpDocumentOptions } from './helpDocument.js';

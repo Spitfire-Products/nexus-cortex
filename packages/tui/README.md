@@ -8,6 +8,23 @@ Part of **[Nexus Cortex](https://github.com/Spitfire-Products/nexus-cortex)** â€
 npm install @nexus-cortex/tui
 ```
 
+## Keys and terminal setup
+
+`/help` lists every key. Three facts depend on your terminal, not on Cortex:
+
+1. **New line: use `Ctrl+J`** (also `Alt+Enter`, or a backslash before Enter). It works in every terminal. `Shift+Enter` only works where
+   the terminal sends something other than a plain Return for it; **Terminal.app and a default iTerm2 profile send a plain Return**, so
+   `Shift+Enter` sends the line there.
+2. **Word moves with `Alt+B` / `Alt+F` and `Alt+Backspace` need Option to be sent as Escape.** Terminal.app: Settings > Profiles > Keyboard >
+   "Use Option as Meta key". iTerm2: Settings > Profiles > Keys > "Left Option key" = "Esc+". Without it Option types a character
+   (`Ctrl+Left` / `Ctrl+Right` work with no setting).
+3. **`Home` / `End` never reach the program in Terminal.app** (it keeps them for its own scrolling). Use `Ctrl+A` / `Ctrl+E`; they work
+   everywhere.
+
+`Ctrl+O` acts on a long paste first: more than 10 lines are shown as `[Pasted text #1 +199 lines]` (and sent in full); `Ctrl+O` swaps that
+placeholder for the text and, pressed again, back. With no pasted block in the box it expands / collapses the document previews. The
+footer says which one it will do. Keys typed while the terminal UI is still starting are kept and appear in the box.
+
 See the [main README](https://github.com/Spitfire-Products/nexus-cortex#readme) for usage, architecture, and the full package list.
 
 Apache-2.0 Â© Spitfire-Products

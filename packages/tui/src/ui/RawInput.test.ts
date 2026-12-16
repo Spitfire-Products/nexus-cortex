@@ -339,3 +339,62 @@ describe('rawQuestion: Esc, Tab, Shift+Tab, Ctrl+O', () => {
     expect(r.result).toBe('abc');
   });
 });
+
+describe('rawQuestion: Ctrl+O is the pasted block first, the documents second (one rule, core PasteStore)', () => {
+  const body = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n');
+  const paste = `\x1b[200~${body}\x1b[201~`;
+  it('Ctrl+O on a collapsed paste expands it and does not touch the documents', async () => {
+    const t = setup(); const docs = vi.fn();
+    const r = await typeInto(t, [paste, '\x0f'], { onToggleDocuments: docs });
+    expect(docs).not.toHaveBeenCalled();
+    expect(r.out).toContain('line 40');                 // the end of the text is in view in the capped box
+    expect(r.result).toBe(body);                        // and the message is the same whole text either way
+  });
+  it('a second Ctrl+O collapses it again; the box then holds the placeholder', async () => {
+    const t = setup(); const docs = vi.fn();
+    const r = await typeInto(t, [paste, '\x0f', 'x', '\x0f'], { onToggleDocuments: docs });
+    expect(docs).not.toHaveBeenCalled();
+    expect(r.out).toContain('Ctrl+O expand paste');       // collapsed again: the placeholder is back (and the typed x sits after it)
+    expect(r.result).toBe(`${body}x`);
+  });
+  it('with no pasted block in the box Ctrl+O is the documents key', async () => {
+    const t = setup(); const docs = vi.fn();
+    await typeInto(t, ['abc', '\x0f'], { onToggleDocuments: docs });
+    expect(docs).toHaveBeenCalledTimes(1);
+  });
+  it('the hint row names what Ctrl+O does now: documents, expand paste, collapse paste', async () => {
+    const t = setup();
+    const e = await typeInto(t, ['abc']);
+    expect(e.out).toContain('Ctrl+O documents');
+    const t2 = setup();
+    const a = await typeInto(t2, [paste]);
+    expect(a.out).toContain('Ctrl+O expand paste');
+    const t3 = setup();
+    const b = await typeInto(t3, [paste, '\x0f']);
+    expect(b.out).toContain('Ctrl+O collapse paste');
+  });
+});
+
+describe('rawQuestion: keys typed before the box existed (initialKeys) are replayed as if typed into it', () => {
+  it('text is kept and typing goes on after it', async () => {
+    const t = setup();
+    const r = await typeInto(t, [' there'], { initialKeys: 'hi' });
+    expect(r.result).toBe('hi there');
+  });
+  it('Return in the early keys sends', async () => {
+    setup();
+    const p = rawQuestion({ ...options(), initialKeys: '/continue\r' });
+    expect(await p).toBe('/continue');
+  });
+  it('an arrow and text in the early keys work like typed keys', async () => {
+    const t = setup();
+    expect((await typeInto(t, [], { initialKeys: 'ab\x1b[Dc' })).result).toBe('acb');
+  });
+  it('a long early paste collapses and is sent in full', async () => {
+    const t = setup();
+    const body = Array.from({ length: 30 }, (_, i) => `l${i}`).join('\n');
+    const r = await typeInto(t, [], { initialKeys: `\x1b[200~${body}\x1b[201~` });
+    expect(r.out).toContain('[Pasted text #1 +29 lines]');
+    expect(r.result).toBe(body);
+  });
+});
