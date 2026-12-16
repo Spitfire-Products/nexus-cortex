@@ -187,3 +187,5 @@ export type { OntologySurface } from './config/localOntology.js';
 export { activeOptionalSurfaceServers } from './config/optionalSurfaces.js';
 export { SURFACE_SPECS, resolveSurface, surfaceStatusLines } from './config/surfaceAdmin.js';
 export type { SurfaceKind, SurfaceSpec } from './config/surfaceAdmin.js';
+export { HOME_NOT_SCANNED, planScan, isHomeOrAbove, findPruneArgs, findPruneShell, scanHomeAllowed, type ScanPlan } from './utils/scanExclusions.js';
+export { runBoundedSync, type BoundedResult } from './utils/boundedExec.js';

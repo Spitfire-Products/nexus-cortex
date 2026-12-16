@@ -2,7 +2,7 @@
  * A slash command typed while a turn is running is never delivered to the model as chat.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { classifySubmittedLine, decideMidTurn, decideIdleCtrlC, drainQueuedInput, midTurnHint, MID_TURN_POLICY } from '../midTurnInput.js';
+import { classifySubmittedLine, decideMidTurn, decideIdleCtrlC, decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, type IdleExitArm, drainQueuedInput, midTurnHint, MID_TURN_POLICY } from '../midTurnInput.js';
 import { slashCommandRegistry } from '../SlashCommandRegistry.js';
 
 describe('classifySubmittedLine', () => {
@@ -127,15 +127,47 @@ describe('midTurnHint (the composer hint comes from the policy table)', () => {
   });
 });
 
-describe('decideIdleCtrlC', () => {
-  it('clears a line that holds text on the first press', () => {
+describe('idle Ctrl+C / Ctrl+D: the two-press exit (owner decision 12-16)', () => {
+  const W = CTRL_C_EXIT_WINDOW_MS;
+  const table: Array<[string, Parameters<typeof decideIdleExit>, string]> = [
+    ['Ctrl+C with text clears', ['c', true, null, 5000], 'clear'],
+    ['Ctrl+C with text clears even right after an armed press', ['c', true, { key: 'c', ms: 4900 }, 5000], 'clear'],
+    ['Ctrl+D with text deletes forward', ['d', true, null, 5000], 'delete'],
+    ['first Ctrl+C on an empty box only arms', ['c', false, null, 5000], 'arm'],
+    ['second Ctrl+C inside the window exits', ['c', false, { key: 'c', ms: 5000 }, 5000 + W - 1], 'exit'],
+    ['second Ctrl+C right away exits', ['c', false, { key: 'c', ms: 5000 }, 5001], 'exit'],
+    ['second Ctrl+C after the window arms again (the first hint ran out)', ['c', false, { key: 'c', ms: 5000 }, 5000 + W], 'arm'],
+    ['first Ctrl+D on an empty box only arms', ['d', false, null, 5000], 'arm'],
+    ['second Ctrl+D inside the window exits', ['d', false, { key: 'd', ms: 5000 }, 5500], 'exit'],
+    ['Ctrl+D after an armed Ctrl+C is a new first press (arms)', ['d', false, { key: 'c', ms: 5000 }, 5500], 'arm'],
+    ['Ctrl+C after an armed Ctrl+D is a new first press (arms)', ['c', false, { key: 'd', ms: 5000 }, 5500], 'arm'],
+    ['a clock of 0 never counts as armed', ['c', false, { key: 'c', ms: 0 }, 100], 'arm'],
+  ];
+  for (const [name, args, want] of table) it(name, () => expect(decideIdleExit(...args)).toBe(want));
+
+  it('the sequence with an injected clock: text, clear, arm, exit', () => {
+    let now = 10_000; let armed: IdleExitArm | null = null; let text = true; const log: string[] = [];
+    const press = (key: 'c' | 'd') => {
+      const r = decideIdleExit(key, text, armed, now);
+      log.push(r);
+      if (r === 'clear') { text = false; armed = null; }
+      else if (r === 'arm') armed = { key, ms: now };
+      else armed = null;
+      now += 500;
+    };
+    press('c'); press('c'); press('c');
+    expect(log).toEqual(['clear', 'arm', 'exit']);
+  });
+  it('the sequence where the hint runs out', () => {
+    let now = 10_000; let armed: IdleExitArm | null = null; const log: string[] = [];
+    for (const dt of [0, W + 100, 300]) { now += dt; const r = decideIdleExit('c', false, armed, now); log.push(r); armed = r === 'arm' ? { key: 'c', ms: now } : null; }
+    expect(log).toEqual(['arm', 'arm', 'exit']);
+  });
+  it('decideIdleCtrlC is the same decision for Ctrl+C', () => {
     expect(decideIdleCtrlC(true, 0, 5000)).toBe('clear');
+    expect(decideIdleCtrlC(false, 0, 5000)).toBe('arm');
+    expect(decideIdleCtrlC(false, 4500, 5000)).toBe('exit');
+    expect(decideIdleCtrlC(false, 5000 - W, 5000)).toBe('arm');
   });
-  it('exits at an empty line', () => {
-    expect(decideIdleCtrlC(false, 0, 5000)).toBe('exit');
-  });
-  it('exits on a second press within one second, clears again after it', () => {
-    expect(decideIdleCtrlC(true, 4500, 5000)).toBe('exit');
-    expect(decideIdleCtrlC(true, 3000, 5000)).toBe('clear');
-  });
+  it('the hint names the key', () => { expect(idleExitHint('c')).toBe('Press Ctrl+C again to exit'); expect(idleExitHint('d')).toBe('Press Ctrl+D again to exit'); });
 });

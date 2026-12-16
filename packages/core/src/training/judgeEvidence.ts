@@ -21,6 +21,8 @@ import { execSync, spawnSync } from 'child_process';
 import { existsSync, readFileSync, statSync, readdirSync } from 'fs';
 import { join, resolve, sep } from 'path';
 import { resolveDeltaMaxChars } from './steerInputs.js';
+import { HOME_NOT_SCANNED, planScan, findPruneShell } from '../utils/scanExclusions.js';
+import { runBoundedSync } from '../utils/boundedExec.js';
 
 export interface JudgeGroundingConfig {
   /** CORTEX_JUDGE_DELTA: hand the judges the workspace delta (files changed this task + heads). Default on. */
@@ -118,6 +120,10 @@ export function formatWorkspaceDelta(
  */
 export function collectWorkspaceDelta(cwd: string, sinceMs: number, cfg: JudgeGroundingConfig = resolveJudgeGroundingConfig()): string {
   if (!cfg.delta || !cwd || !existsSync(cwd)) return '';
+  // The home folder (or above) is never walked: on macOS that reaches other apps' data (~/Library/Containers) and the system asks the person
+  // for permission. The judge is told so instead of seeing a silent blank. (utils/scanExclusions.ts; CORTEX_SCAN_HOME=1 allows a pruned, capped scan)
+  const plan = planScan(cwd);
+  if (plan.skip) return `WORKSPACE DELTA: ${HOME_NOT_SCANNED}`;
   const inRepo = sh('git rev-parse --is-inside-work-tree 2>/dev/null', cwd, 3000).trim() === 'true';
   let summary = '';
   let candidates: string[] = [];
@@ -132,7 +138,9 @@ export function collectWorkspaceDelta(cwd: string, sinceMs: number, cfg: JudgeGr
       .map((p) => (p.includes(' -> ') ? p.split(' -> ').pop()!.trim() : p)));
   } else {
     const epoch = Math.max(0, Math.floor(sinceMs / 1000) - 1);
-    const found = sh(`find . -type f -newermt @${epoch} 2>/dev/null | grep -v -E '${SKIP_DIRS_GREP}' | head -400`, cwd, 8000);
+    const prune = findPruneShell(plan);   // '' for every ordinary folder: the command line is unchanged
+    // a hard limit that also kills the pipeline (execSync's timeout killed only the shell and left `find` behind: utils/boundedExec.ts)
+    const found = runBoundedSync(`find .${prune ? ' ' + prune : ''} -type f -newermt @${epoch}${prune ? ' -print' : ''} 2>/dev/null | grep -v -E '${SKIP_DIRS_GREP}' | head -400`, { cwd, timeoutMs: plan.timeoutMs || 8000 }).stdout;
     const list = found.split('\n').map((l) => l.replace(/^\.\//, '').trim()).filter(Boolean);
     if (list.length === 0) return '';
     const ordered = prioritizeDeltaCandidates(list);

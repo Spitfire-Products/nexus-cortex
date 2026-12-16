@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { resolveTuiTitle, titleText, setTitleSequence, TuiPresence, listPresence, presenceLines, presenceDir, PUSH_TITLE, POP_TITLE } from '../tuiPresence.js';
+import { resolveTuiTitle, titleText, setTitleSequence, TuiPresence, listPresence, presenceLines, presenceDir, PUSH_TITLE, POP_TITLE, CLEAR_TITLE } from '../tuiPresence.js';
 
 describe('title', () => {
   it('lever: on for a terminal, off when not a TTY or switched off', () => {
@@ -42,8 +42,8 @@ describe('TuiPresence', () => {
     p.update('abcdef12-0000-0000-0000-000000000000');   // unchanged: nothing written
     expect(out.length).toBe(n);
     p.stop(); p.stop();
-    expect(out[out.length - 1]).toBe(POP_TITLE);
-    expect(out.filter((s) => s === POP_TITLE).length).toBe(1);
+    expect(out[out.length - 1]).toBe(CLEAR_TITLE + POP_TITLE);   // an empty title first (Terminal.app ignores the stack), then the pop
+    expect(out.filter((s) => s.endsWith(POP_TITLE)).length).toBe(1);
     expect(fs.existsSync(file())).toBe(false);
   });
   it('not a TTY: no escape sequence at all, the state file is still written', () => {
@@ -77,5 +77,57 @@ describe('TuiPresence', () => {
   });
   it('an empty or missing directory lists nothing', () => {
     expect(listPresence({ CORTEX_HOME: home } as any)).toEqual([]);
+  });
+});
+
+describe('title on every exit path', () => {
+  it('CLEAR_TITLE sets an empty title with OSC 0 and OSC 2', () => expect(CLEAR_TITLE).toBe('\x1b]0;\x07\x1b]2;\x07'));
+  const fakeProc = () => {
+    const handlers = new Map<string, Array<() => void>>(); const killed: Array<[number, string]> = [];
+    return {
+      handlers, killed,
+      proc: {
+        pid: 1,
+        once: (sig: string, fn: () => void) => { handlers.set(sig, [...(handlers.get(sig) ?? []), fn]); return process; },
+        removeListener: (sig: string, fn: () => void) => { handlers.set(sig, (handlers.get(sig) ?? []).filter((f) => f !== fn)); return process; },
+        listenerCount: (sig: string) => (handlers.get(sig) ?? []).length,
+        kill: (pid: number, sig: string) => { killed.push([pid, sig]); return true; },
+      } as any,
+    };
+  };
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    it(`${sig}: the title is put back, then the signal runs its default action`, () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'presence-')); const out: string[] = []; const f = fakeProc();
+      const p = new TuiPresence({ bin: 'fuzzycortex', version: '9', env: { CORTEX_HOME: home } as any, isTTY: true, write: (s) => out.push(s), pid: 7, proc: f.proc });
+      p.update('abcdef12-0');
+      expect(f.handlers.get(sig)).toHaveLength(1);
+      f.handlers.get(sig)![0]!();
+      expect(out[out.length - 1]).toBe(CLEAR_TITLE + POP_TITLE);
+      expect(f.killed).toEqual([[1, sig]]);
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+  }
+  it('when something else handles the signal, it is not sent again', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'presence-')); const f = fakeProc();
+    const p = new TuiPresence({ bin: 'fuzzycortex', version: '9', env: { CORTEX_HOME: home } as any, isTTY: true, write: () => {}, pid: 7, proc: f.proc });
+    p.update(null);
+    f.handlers.set('SIGTERM', [...f.handlers.get('SIGTERM')!, () => {}]);
+    f.handlers.get('SIGTERM')![0]!();
+    expect(f.killed).toEqual([]);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  it('a normal stop removes the signal handlers', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'presence-')); const f = fakeProc();
+    const p = new TuiPresence({ bin: 'fuzzycortex', version: '9', env: { CORTEX_HOME: home } as any, isTTY: true, write: () => {}, pid: 7, proc: f.proc });
+    p.update(null); p.stop();
+    expect(f.proc.listenerCount('SIGINT')).toBe(0);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  it('not a terminal: nothing is written and no handler is installed', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'presence-')); const f = fakeProc(); const out: string[] = [];
+    const p = new TuiPresence({ bin: 'fuzzycortex', version: '9', env: { CORTEX_HOME: home } as any, isTTY: false, write: (s) => out.push(s), pid: 7, proc: f.proc });
+    p.update(null); p.stop();
+    expect(out).toEqual([]); expect(f.proc.listenerCount('SIGINT')).toBe(0);
+    fs.rmSync(home, { recursive: true, force: true });
   });
 });

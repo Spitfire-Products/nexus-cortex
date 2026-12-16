@@ -52,10 +52,10 @@ export const TUI_KEYMAP: Record<TuiSurface, KeyBinding[]> = {
     },
     { action: 'submit', key: 'Enter', hint: 'Enter send' },
   ],
-  // The chalk RawInput stack has NO newline-insert: '\n' (Ctrl+J) submits,
-  // same as Enter. Do not advertise multiline here until a handler exists.
+  // The chalk RawInput stack (since round 8): Ctrl+J, Alt+Enter and a backslash before Enter insert a new line (core line editor).
   'chalk': [
     ...COMMON,
+    { action: 'newline', key: 'Ctrl+J', hint: 'Ctrl+J new line' },
     { action: 'submit', key: 'Enter', hint: 'Enter send' },
   ],
 };

@@ -30,7 +30,10 @@ export {
   decideMidTurn,
   midTurnHint,
   decideIdleCtrlC,
+  decideIdleExit,
+  idleExitHint,
   CTRL_C_EXIT_WINDOW_MS,
+  type IdleExitArm,
   drainQueuedInput,
   MID_TURN_POLICY,
   type MidTurnPolicy,
@@ -144,3 +147,17 @@ export {
   type AskAnythingOptions,
   type AskAnythingResult,
 } from './askAnything.js';
+
+// Terminal input tokenizer (bytes -> keys / text / paste), the composer's line editor, the idle Esc rule, long-paste collapse and the "/" menu ranking — shared by every TUI
+export {
+  KeyTokenizer, tokenizeKeys, BRACKETED_PASTE_ON, BRACKETED_PASTE_OFF,
+  type InputEvent, type KeyEvent, type TextEvent, type PasteEvent, type KeyTokenizerOptions,
+} from './keyTokenizer.js';
+export {
+  applyEditKey, insertAt, moveVertical, wordLeft, wordRight, prevIndex, nextIndex,
+  type EditState, type EditOptions, type EditResult as LineEditResult,
+} from './lineEditor.js';
+export { decideIdleEsc, rightAlignedHint, ESC_CLEAR_WINDOW_MS, ESC_CLEAR_HINT, INTERRUPTED_LINE, type IdleEscAction, type IdleEscState } from './idleKeys.js';
+export { PasteStore, shouldCollapsePaste, pasteAtoms, PASTE_COLLAPSE_LINES, PASTE_COLLAPSE_CHARS } from './pasteCollapse.js';
+export { rankSlashEntries, scoreSlashEntry, noSlashMatchLine, ellipsize, type SlashEntry } from './slashRanking.js';
+export { filterModels, isPickable } from './modelFilter.js';

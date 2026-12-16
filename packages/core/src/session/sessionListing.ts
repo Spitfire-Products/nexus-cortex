@@ -62,6 +62,8 @@ export interface SessionPage {
   pageSize: number;
   /** Every session id of the list, newest first (a number typed after the list means ids[n - 1], whatever page was shown). */
   ids: string[];
+  /** False when a current session id was given and it has no row (this window's new session has no file until its first turn). */
+  windowSessionListed: boolean;
 }
 
 /** Short relative age: "just now", "5m ago", "3h ago", "yesterday", "4d ago", "2w ago", else the date. Pure given `now`. */
@@ -160,7 +162,8 @@ export function buildSessionPage(
     title: it.meta?.title,
     model: it.meta?.currentModel,
   }));
-  return { rows, page, pageCount, total, pageSize, ids: items.map((i) => i.sessionId) };
+  const windowSessionListed = !opts.currentSessionId || items.some((i) => i.sessionId === opts.currentSessionId);
+  return { rows, page, pageCount, total, pageSize, ids: items.map((i) => i.sessionId), windowSessionListed };
 }
 
 /** The tags a row shows after its id: "this window", "scheduled". */
@@ -178,6 +181,11 @@ export function formatSessionRowLines(r: SessionRow, width = 100): string[] {
   return out;
 }
 
+/** Said at the top of the list when this window's own session has no row yet (a new session has no file until its first turn). '' otherwise. */
+export function sessionListHeader(p: Pick<SessionPage, 'windowSessionListed'>): string {
+  return p.windowSessionListed ? '' : 'this window: new session, nothing saved yet';
+}
+
 /** The footer under a page: where it is and how to see the others. */
 export function sessionPageFooter(p: Pick<SessionPage, 'page' | 'pageCount' | 'total'>): string {
   if (p.total === 0) return 'No previous sessions.';
@@ -190,6 +198,8 @@ export function sessionPageFooter(p: Pick<SessionPage, 'page' | 'pageCount' | 't
 export interface SessionListingStore {
   listSessions(): Promise<Array<{ sessionId: string; filePath: string; messageCount: number; fileSize: number; lastModified: Date }>>;
   loadMetadata(sessionId: string): Promise<unknown>;
+  /** Optional: the flat and the workspace metadata files together (JSONLHistoryStore.loadMetadataMerged). */
+  loadMetadataMerged?(sessionId: string): Promise<unknown>;
 }
 
 /**
@@ -206,7 +216,7 @@ export async function loadSessionPage(
   const byId = new Map(all.map((s) => [s.sessionId, s]));
   await Promise.all(first.rows.map(async (row, i) => {
     const item = bare[row.n - 1]!;
-    try { item.meta = (await store.loadMetadata(row.sessionId)) as SessionMetaExtras | null; } catch { /* no meta */ }
+    try { item.meta = (await (store.loadMetadataMerged ? store.loadMetadataMerged(row.sessionId) : store.loadMetadata(row.sessionId))) as SessionMetaExtras | null; } catch { /* no meta */ }
     const file = byId.get(row.sessionId)?.filePath;
     if (file) item.firstPrompt = await readFirstPrompt(file);
     void i;

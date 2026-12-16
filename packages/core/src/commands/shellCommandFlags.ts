@@ -50,6 +50,9 @@ export interface ShellCommandInfo {
 /** Entries of one flag kind shown before "+N more". */
 export const FLAGS_PER_KIND = 3;
 
+/** Operands of one command that get a flag each (a command with more is still counted up to this many). */
+const MAX_TARGETS = 500;
+
 // ───────────────────────────── scanner ─────────────────────────────
 
 interface Word { text: string; quoted: boolean }
@@ -379,7 +382,10 @@ function analyseWords(seg: Segment, flags: FlagSet, depth: number, pipedInto: bo
   if (cmd === 'python' || cmd === 'python3' || cmd === 'node' || cmd === 'perl' || cmd === 'ruby' || cmd === 'php' || cmd === 'deno' || cmd === 'bun') {
     if (pipedInto) flags.add('pipe-shell', `pipes into an interpreter (${cmd})`);
   }
-  if (DELETERS.has(cmd)) flags.add('delete', `deletes (${cmd}${operands.length ? ' ' + clip(operands.slice(0, 2).join(' '), 30) : ''})`);
+  if (DELETERS.has(cmd)) {
+    if (operands.length === 0) flags.add('delete', `deletes (${cmd})`);
+    else for (const t of operands.slice(0, MAX_TARGETS)) flags.add('delete', `deletes (${cmd} ${clip(t, 30)})`);   // one flag per target, as for writes
+  }
   if (cmd === 'find' && args.some((a) => a === '-delete' || a === '-exec' || a === '-execdir' || a === '-ok')) {
     if (args.includes('-delete')) flags.add('delete', 'deletes (find -delete)');
     const ei = args.findIndex((a) => a === '-exec' || a === '-execdir' || a === '-ok');
@@ -406,7 +412,9 @@ function analyseWords(seg: Segment, flags: FlagSet, depth: number, pipedInto: bo
     const targets = cmd === 'chmod' || cmd === 'chown' || cmd === 'chgrp' ? operands.slice(1) : operands;
     const named = (cmd === 'cp' || cmd === 'mv' || cmd === 'ln' || cmd === 'install') && targets.length > 1 ? [targets[targets.length - 1]!] : targets;
     const verb = cmd === 'tee' ? 'writes' : cmd === 'mv' ? 'moves to' : cmd === 'cp' ? 'copies to' : cmd === 'chmod' || cmd === 'chown' || cmd === 'chgrp' ? 'changes permissions of' : cmd === 'mkdir' ? 'creates' : cmd === 'touch' ? 'creates / touches' : `writes (${cmd})`;
-    if (named.length > 0) flags.add('write', `${verb} ${clip(named.slice(0, 3).join(' '), 50)}`);
+    // one flag per target: a command with 30 operands has 30 things to name, so the dialog can count them ("writes 30 files"), cap the line
+    // ("+27 more") and offer `e` to list them all (one flag for the whole operand list hid the count and the key)
+    if (named.length > 0) for (const t of named.slice(0, MAX_TARGETS)) flags.add('write', `${verb} ${clip(t, 50)}`);
     else flags.add('write', `${verb} files`);
     if (cmd === 'mv') flags.add('delete', `moves away (${clip(operands[0] ?? '?', 30)})`);
   }

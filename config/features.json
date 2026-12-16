@@ -1971,6 +1971,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_SCAN_HOME": {
+      "defaultValue": "off",
+      "rules": [],
+      "meta": {
+        "what": "1 = a TUI started in the HOME folder may scan it (pruned: Library on macOS, caches, other users; depth 4, 8 s). Default off: the judge delta, environment recon, snapshot and git note say the home folder was not scanned",
+        "group": "Guards (the protection stack — see CONFIG_AUDIT_2026-08-31)",
+        "kind": "value"
+      }
+    },
     "CORTEX_SCOPE_CHECK": {
       "defaultValue": "on",
       "rules": [],

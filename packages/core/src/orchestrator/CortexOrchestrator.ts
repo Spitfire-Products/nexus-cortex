@@ -37,7 +37,8 @@ import { buildRouterSample, appendJsonlRotating } from './cortexTrainingRecord.j
 import { join as pathJoin } from 'path';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { execSync } from 'node:child_process';
-import { ENV_RECON_COMMAND, resolveLiftPlanConfig, parsePlannerResponse, bankPlanText } from '../training/liftPlanner.js';
+import { runBoundedSync } from '../utils/boundedExec.js';
+import { envReconCommand, resolveLiftPlanConfig, parsePlannerResponse, bankPlanText } from '../training/liftPlanner.js';
 import { resolveLiftToolSurface, collectLiftToolSurface, buildPlannerToolSection, buildLiftToolNote, planNamesAnyTool, type LiftToolSurface } from '../training/liftToolSurface.js'; // CORTEX_LIFT_TOOL_SURFACE (dark)
 import { clipIn, FULL_CAPS, HINTS, resolveInventory, resolveInventoryPath } from '../training/steerInputs.js';
 import { resolveEndTurnResolverConfig, parseResolverVerdict, effectiveMaxRejects, budgetFloorActive, applyBudgetFloor, flooredEvidenceCap, budgetedVetoEscalation, decideVetoAction, type VetoAction, shouldFinishConfirm, webTurnEvidenced, webFinishStands, resolverWebRuleEnabled, buildFinishConfirmMessage, buildMeetsConfirmMessage, gapHoldable, parseSpecChecks, groundSpecCheck, specFailFraction, applyVetoFloor, holdProgressed, planSimilarity, specCheckEvidence, specBlockForJudge, dropSpecEchoes, specBlockForWriter, vetoMessageLead, RESOLVER_SCALE_CLAUSE } from '../training/endTurnResolver.js';
@@ -149,7 +150,7 @@ import { shouldNudgeInaction, formatInactionNudge } from './inactionGuard.js';
 import { applyImageTtlForRequest } from './imageTtl.js';
 import { decideAnnounceStop, resolveAnnounceStopGuard } from './announceStopGuard.js';
 import { isNoOpFinish, noOpEvidence } from './noOpFinish.js';
-import { logTurnCheck } from './turnCheckLog.js';
+import { logTurnCheck, logInternal } from './turnCheckLog.js';
 import { RefusalCounter, UserRefusalError, isUserRefusalError, buildRefusalToolResult, refusalSynthesisReminder, refusalOwnsFinish, refusalReviewNote, refusalSafeVerdict, refusalAskReminderText } from './refusalPolicy.js';
 import { detectSurrenderText, resolveSurrenderNudgeMode, SURRENDER_REMINDER, detectOpenItemsText, buildBudgetContinueReminder } from './turnEndGuards.js';
 import { ModelRouterMatrix } from '../training/ModelRouterMatrix.js';
@@ -1239,16 +1240,10 @@ export class CortexOrchestrator {
     if (!opts.fresh && this.cachedEnvReport !== undefined) return this.cachedEnvReport;
     let r = '';
     try {
-      r = String(
-        execSync(ENV_RECON_COMMAND, {
-          cwd: this.config.projectPath || process.cwd(),
-          timeout: resolveLiftPlanConfig().reconTimeoutMs,
-          encoding: 'utf8',
-          maxBuffer: 512 * 1024,
-          stdio: ['ignore', 'pipe', 'ignore'],
-          shell: '/bin/sh',
-        }),
-      );
+      // hard limit that also kills the pipeline / `find` the shell started (execSync's timeout killed only the shell: a `find` blocked on a macOS
+      // permission dialog stayed alive after the turn, orphaned — utils/boundedExec.ts)
+      const reconCwd = this.config.projectPath || process.cwd();
+      r = runBoundedSync(envReconCommand(reconCwd), { cwd: reconCwd, timeoutMs: resolveLiftPlanConfig().reconTimeoutMs, maxBuffer: 512 * 1024 }).stdout;
     } catch (re: any) {
       r = String(re?.stdout ?? '');
     }
@@ -8114,6 +8109,12 @@ export class CortexOrchestrator {
       metadataUpdate,
       this.config.projectPath
     );
+    // The /continue list reads the flat `<id>.meta.json` (where the title is): the folder, origin and model go there too (they were only in the
+    // workspace file, so the list showed no folder and "Model: Unknown").
+    if (this.config.projectPath) {
+      const { cwd, origin } = this.pendingSessionOrigin ?? ({} as { cwd?: string; origin?: string });
+      await this.historyStore.saveMetadata(this.currentSessionId, { ...(cwd ? { cwd } : {}), ...(origin ? { origin } : {}), currentModel: recordedModelId } as any).catch(() => {});
+    }
     this.pendingSessionOrigin = null;
   }
 
@@ -8821,7 +8822,9 @@ export class CortexOrchestrator {
             console.log(`[${name}] ${quota} — its tools are off for this session.${name === 'nexus-browser' ? ' Upgrade at https://spitfire-products.com or use the local browser (NEXUS_BROWSER_MODE=local).' : ''}`);
             continue;
           }
-          console.error(`[Orchestrator Phase 2.5] Failed to auto-connect ${name}:`, error.message);
+          // A failed optional connection is not for the first screen of a terminal (it stays in full for headless runs, server logs and
+          // DEBUG=true; `/mcp status` shows the state): the same switch as the end-of-turn lines.
+          logInternal(`[Orchestrator Phase 2.5] Failed to auto-connect ${name}: ${error.message}`, 'error', this.config.debug);
           // Continue with other servers
         }
       }

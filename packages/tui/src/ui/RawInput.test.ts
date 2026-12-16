@@ -75,28 +75,267 @@ describe('rawQuestion resize', () => {
   });
 });
 
-describe('rawQuestion Ctrl+C at the idle prompt', () => {
-  it('clears typed text and stays; an empty line, or a second press, exits', async () => {
-    vi.useFakeTimers();
-    const t = fakeTty(80); restoreFn = t.restore;
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
-    let settled = false;
-    const p = rawQuestion(options()).then((v) => { settled = true; return v; });
-    process.stdin.emit('data', Buffer.from('h'));
-    process.stdin.emit('data', Buffer.from('i'));
-    vi.advanceTimersByTime(30);
+describe('rawQuestion Ctrl+C / Ctrl+D at the idle prompt: the two-press exit', () => {
+  const setupExit = () => { vi.useFakeTimers(); vi.setSystemTime(100000); const t = fakeTty(80); restoreFn = t.restore; const kill = vi.spyOn(process, 'kill').mockImplementation(() => true); return { t, kill }; };
+  const key = (s: string) => { process.stdin.emit('data', Buffer.from(s)); vi.advanceTimersByTime(20); };
+
+  it('text: the first Ctrl+C clears it and stays; the next Ctrl+C on the empty box only shows the hint; the one after exits', async () => {
+    const { t, kill } = setupExit();
+    const p = rawQuestion(options());
+    key('h'); key('i');
     expect(plain(t.written.join(''))).toContain(' > hi');
     t.written.length = 0;
-    process.stdin.emit('data', Buffer.from('\x03'));
-    expect(kill).not.toHaveBeenCalled(); // text typed: the first press only clears the line
-    const afterClear = plain(t.written.join(''));
-    expect(afterClear).toContain(' > ');
-    expect(afterClear).not.toContain('hi');
-    process.stdin.emit('data', Buffer.from('\x03'));
-    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGINT'); // empty line: exit
-    expect(settled).toBe(false);
-    // the prompt is left pending by the (mocked) exit; end it
+    key('\x03');
+    expect(kill).not.toHaveBeenCalled();
+    expect(plain(t.written.join(''))).not.toContain('hi');
+    t.written.length = 0;
+    key('\x03');                                   // empty box: arm, do not exit
+    expect(kill).not.toHaveBeenCalled();
+    expect(plain(t.written.join(''))).toContain('Press Ctrl+C again to exit');
+    key('\x03');                                   // second press inside the window: exit
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGINT');
+    key('\r'); await p;
+  });
+  it('empty box: one Ctrl+C does not exit; the hint goes after 2 s and then a Ctrl+C is a first press again', async () => {
+    const { t, kill } = setupExit();
+    const p = rawQuestion(options());
+    key('\x03');
+    expect(kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2100);
+    expect(plain(t.written.join(''))).toContain('Press Ctrl+C again to exit');
+    t.written.length = 0;
+    vi.advanceTimersByTime(10);
+    key('\x03');
+    expect(kill).not.toHaveBeenCalled();
+    key('\x03');
+    expect(kill).toHaveBeenCalledTimes(1);
+    key('\r'); await p;
+  });
+  it('any other key cancels the pending exit', async () => {
+    const { kill } = setupExit();
+    const p = rawQuestion(options());
+    key('\x03'); key('x'); key('\x7f'); key('\x03');
+    expect(kill).not.toHaveBeenCalled();             // the second Ctrl+C is a first press again
+    key('\r'); await p;
+  });
+  it('Ctrl+D on an empty box follows the same rule; with text it deletes forward', async () => {
+    const { t, kill } = setupExit();
+    const p = rawQuestion(options());
+    key('a'); key('b'); key('\x01'); key('\x04');
+    key('\x05');
+    expect(kill).not.toHaveBeenCalled();
+    key('\x7f');
+    t.written.length = 0;
+    key('\x04');
+    expect(plain(t.written.join(''))).toContain('Press Ctrl+D again to exit');
+    key('\x04');
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGINT');
+    key('\r'); await p;
+  });
+  it('Ctrl+C after an armed Ctrl+D is a first press', async () => {
+    const { kill } = setupExit();
+    const p = rawQuestion(options());
+    key('\x04'); key('\x03');
+    expect(kill).not.toHaveBeenCalled();
+    key('\r'); await p;
+  });
+});
+
+/** feed bytes the way a terminal does (one read each) and finish with Enter; resolves with what the prompt returns */
+async function typeInto(t: ReturnType<typeof fakeTty>, reads: Array<string | Buffer>, opts: Record<string, unknown> = {}, gapMs = 40): Promise<{ result: string; out: string }> {
+  const p = rawQuestion({ ...options(), ...opts });
+  for (const r of reads) { process.stdin.emit('data', typeof r === 'string' ? Buffer.from(r) : r); vi.advanceTimersByTime(gapMs); }
+  vi.advanceTimersByTime(40);
+  const out = plain(t.written.join(''));
+  process.stdin.emit('data', Buffer.from('\r'));
+  return { result: await p, out };
+}
+const setup = () => { vi.useFakeTimers(); const t = fakeTty(120); restoreFn = t.restore; return t; };
+
+describe('rawQuestion: new lines', () => {
+  it('Ctrl+J inserts a line break and does not send', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['one', '\n', 'two']);
+    expect(r.result).toBe('one\ntwo');
+  });
+  it('a backslash before Enter makes a line break (the backslash goes)', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['two\\', '\r', 'three']);
+    expect(r.result).toBe('two\nthree');
+  });
+  it('Alt+Enter inserts a line break', async () => {
+    const t = setup();
+    expect((await typeInto(t, ['a', '\x1b\r', 'b'])).result).toBe('a\nb');
+  });
+  it('Up / Down move inside the text before they reach the history', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['one', '\n', 'two', '\x1b[A', 'X']);
+    expect(r.result).toBe('oneX\ntwo');
+  });
+  it('the frame is capped and scrolls inside the cap: a 40-line text draws at most the capped rows', async () => {
+    const t = setup();
+    const lines = Array.from({ length: 40 }, (_, i) => `row ${i + 1}`).join('\n');
+    const p = rawQuestion(options());
+    process.stdin.emit('data', Buffer.from(`\x1b[200~${lines}\x1b[201~`));  // bracketed: but it is 40 lines -> collapsed; use typed lines instead
+    vi.advanceTimersByTime(40);
+    process.stdin.emit('data', Buffer.from('\x15'));
+    for (let i = 1; i <= 20; i++) { process.stdin.emit('data', Buffer.from(`r${i}`)); process.stdin.emit('data', Buffer.from('\n')); }
+    vi.advanceTimersByTime(40);
+    const last = t.written[t.written.length - 1]!;
+    const rowsDrawn = plain(last).split('\n').filter(l => /r\d+/.test(l)).length;
+    expect(rowsDrawn).toBeLessThanOrEqual(10);
     process.stdin.emit('data', Buffer.from('\r'));
     await p;
+  });
+});
+
+describe('rawQuestion: keys that arrive together are keys', () => {
+  it('four left arrows in one read then a character: the character is typed 4 to the left, no "[D" text', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['alpha beta gamma delta', '\x1b[D\x1b[D\x1b[D\x1b[D_']);
+    expect(r.result).toBe('alpha beta gamma d_elta');
+  });
+  it('ctrl+left twice in one read', async () => {
+    const t = setup();
+    expect((await typeInto(t, ['alpha beta gamma', '\x1b[1;5D\x1b[1;5D%'])).result).toBe('alpha %beta gamma');
+  });
+  it('text, an arrow and text in one read', async () => {
+    const t = setup();
+    expect((await typeInto(t, ['ab\x1b[Dc'])).result).toBe('acb');
+  });
+  it('an arrow cut across two reads is still the arrow', async () => {
+    const t = setup();
+    expect((await typeInto(t, ['ab', '\x1b', '[Dc'], {}, 5)).result).toBe('acb');   // the rest arrives inside the 30 ms hold
+  });
+  it('a character cut across two reads (UTF-8 bytes) is one character', async () => {
+    const t = setup();
+    const b = Buffer.from('a日b');
+    expect((await typeInto(t, [b.subarray(0, 2), b.subarray(2)])).result).toBe('a日b');
+  });
+});
+
+describe('rawQuestion: bracketed paste', () => {
+  it('a pasted block is inserted as text, never sent line by line', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['\x1b[200~one\rtwo\rthree\x1b[201~']);
+    expect(r.result).toBe('one\ntwo\nthree');
+  });
+  it('a paste cut across reads is one paste', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['\x1b[200~one\ntw', 'o\nthree\x1b[20', '1~']);
+    expect(r.result).toBe('one\ntwo\nthree');
+  });
+  it('a paste without markers (text, newline, text in one read) is not sent line by line either', async () => {
+    const t = setup();
+    expect((await typeInto(t, ['one\rtwo'])).result).toBe('one\ntwo');
+  });
+  it('turns bracketed paste on while it reads and off when it is done', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['x']);
+    expect(t.written.join('')).toContain('\x1b[?2004h');
+    expect(t.written.join('')).toContain('\x1b[?2004l');
+    expect(r.result).toBe('x');
+  });
+});
+
+describe('rawQuestion: a long paste is one placeholder, sent in full', () => {
+  const body = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n');
+  it('the box holds the placeholder; the result is the whole text', async () => {
+    const t = setup();
+    const r = await typeInto(t, [`before \x1b[200~${body}\x1b[201~`]);
+    expect(r.out).toContain('[Pasted text #1 +199 lines]');
+    expect(r.out).not.toContain('line 150');
+    expect(r.result).toBe(`before ${body}`);
+  });
+  it('Backspace removes the placeholder as one unit', async () => {
+    const t = setup();
+    const r = await typeInto(t, [`\x1b[200~${body}\x1b[201~`, '\x7f', 'ok']);
+    expect(r.result).toBe('ok');
+  });
+  it('a short paste (3 lines) is shown whole', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['\x1b[200~a\nb\nc\x1b[201~']);
+    expect(r.out).not.toContain('Pasted text');
+    expect(r.result).toBe('a\nb\nc');
+  });
+});
+
+describe('rawQuestion: line editing keys', () => {
+  const table: Array<[string, string[], string]> = [
+    ['Ctrl+A / Home to the start', ['alpha beta', '\x01', 'X'], 'Xalpha beta'],
+    ['Home', ['alpha beta', '\x1b[H', 'X'], 'Xalpha beta'],
+    ['Ctrl+E to the end', ['alpha beta', '\x01', '\x05', 'X'], 'alpha betaX'],
+    ['End', ['alpha beta', '\x01', '\x1b[F', 'X'], 'alpha betaX'],
+    ['Ctrl+U kills before the cursor only', ['alpha beta gamma', '\x1b[1;5D', '\x15'], 'gamma'],
+    ['Ctrl+K kills to the end of the line', ['alpha beta gamma', '\x01', '\x1b[1;5C', '\x0b'], 'alpha'],
+    ['Ctrl+W deletes a word', ['alpha beta gamma', '\x17'], 'alpha beta '],
+    ['Alt+B / Alt+F', ['alpha beta gamma', '\x1bb', 'X', '\x1bf', 'Y'], 'alpha beta XgammaY'],
+    ['Ctrl+Left / Ctrl+Right', ['alpha beta', '\x1b[1;5D', 'X', '\x1b[1;5C', 'Y'], 'alpha XbetaY'],
+    ['Ctrl+Y yanks the last kill', ['alpha beta', '\x17', '\x19'], 'alpha beta'],
+    ['Delete key', ['abc', '\x1b[D', '\x1b[3~'], 'ab'],
+  ];
+  for (const [name, reads, want] of table) {
+    it(name, async () => { const t = setup(); expect((await typeInto(t, reads)).result).toBe(want); });
+  }
+});
+
+describe('rawQuestion: Esc, Tab, Shift+Tab, Ctrl+O', () => {
+  it('Esc with text keeps the text and says "esc again to clear"; a second Esc within a second clears it', async () => {
+    const t = setup();
+    vi.setSystemTime(100000);
+    const p = rawQuestion(options());
+    process.stdin.emit('data', Buffer.from('abc'));
+    vi.advanceTimersByTime(40);
+    t.written.length = 0;
+    process.stdin.emit('data', Buffer.from('\x1b')); vi.advanceTimersByTime(40);
+    expect(plain(t.written.join(''))).toContain('esc again to clear');
+    process.stdin.emit('data', Buffer.from('\x1b')); vi.advanceTimersByTime(40);
+    process.stdin.emit('data', Buffer.from('\r'));
+    expect(await p).toBe('');
+  });
+  it('Esc, then typing: the text is still there (the first Esc cost nothing)', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['abc', '\x1b', 'd']);
+    expect(r.result).toBe('abcd');
+  });
+  it('Esc after the hint has run out only shows the hint again', async () => {
+    const t = setup();
+    const p = rawQuestion(options());
+    process.stdin.emit('data', Buffer.from('abc')); vi.advanceTimersByTime(40);
+    process.stdin.emit('data', Buffer.from('\x1b')); vi.advanceTimersByTime(1500);
+    process.stdin.emit('data', Buffer.from('\x1b')); vi.advanceTimersByTime(40);
+    process.stdin.emit('data', Buffer.from('\r'));
+    expect(await p).toBe('abc');
+  });
+  it('Esc with the "/" menu open closes the menu and keeps the text', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['/he', '\x1b']);
+    expect(r.result).toBe('/he');
+  });
+  it('Esc after Tab-completing a command keeps the text (bug B04)', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['/hel', '\t', '\x1b']);
+    expect(r.result.startsWith('/help')).toBe(true);
+  });
+  it('Shift+Tab does one thing: auto-approve, not thinking', async () => {
+    const t = setup(); const thinking = vi.fn(); const approve = vi.fn();
+    await typeInto(t, ['\x1b[Z'], { onToggleThinking: thinking, onToggleAutoApprove: approve });
+    expect(approve).toHaveBeenCalledTimes(1); expect(thinking).not.toHaveBeenCalled();
+  });
+  it('Tab toggles thinking when no menu is open', async () => {
+    const t = setup(); const thinking = vi.fn(); const approve = vi.fn();
+    await typeInto(t, ['\t'], { onToggleThinking: thinking, onToggleAutoApprove: approve });
+    expect(thinking).toHaveBeenCalledTimes(1); expect(approve).not.toHaveBeenCalled();
+  });
+  it('Ctrl+O toggles documents; Ctrl+E does not (it is end of line)', async () => {
+    const t = setup(); const docs = vi.fn();
+    await typeInto(t, ['\x0f', '\x05'], { onToggleDocuments: docs });
+    expect(docs).toHaveBeenCalledTimes(1);
+  });
+  it('Ctrl+L clears the screen and draws the box again', async () => {
+    const t = setup();
+    const r = await typeInto(t, ['abc', '\x0c']);
+    expect(t.written.join('')).toContain('\x1b[H\x1b[2J');
+    expect(r.result).toBe('abc');
   });
 });

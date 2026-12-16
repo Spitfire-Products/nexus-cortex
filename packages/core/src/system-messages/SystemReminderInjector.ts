@@ -7,6 +7,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import { execFileSync } from 'child_process';
+import { HOME_NOT_SCANNED, planScan } from '../utils/scanExclusions.js';
 
 /**
  * Todo list item
@@ -102,8 +103,12 @@ export class SystemReminderInjector {
 
       // Scope status to the project subtree (`-- .`) so a noisy monorepo root
       // doesn't flood the note with unrelated changes.
-      const status = git(['status', '--short', '--', '.']);
-      if (status) {
+      // a home folder that is itself a git repo (dotfiles): `git status` would walk it, ~/Library included (utils/scanExclusions.ts)
+      const homeRoot = planScan(projectPath).skip;
+      const status = homeRoot ? null : git(['status', '--short', '--', '.']);
+      if (homeRoot) {
+        sections.push(`Uncommitted changes: ${HOME_NOT_SCANNED}.`);
+      } else if (status) {
         const lines = status.split('\n');
         const MAX = 25;
         const shown = lines.slice(0, MAX).join('\n');

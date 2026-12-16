@@ -27,7 +27,8 @@ export default defineConfig({
       }
     },
     // Test file patterns
-    include: ['tests/**/*.test.ts'],
+    // src/ tests too (agentSystemPrompt.test.ts sat next to its source and was never collected)
+    include: ['tests/**/*.test.ts', 'src/**/*.test.ts'],
     // Timeout for async tests
     testTimeout: 10000
   },

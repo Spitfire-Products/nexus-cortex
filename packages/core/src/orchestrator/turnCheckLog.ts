@@ -67,3 +67,55 @@ export function logTurnCheck(text: string, level: 'warn' | 'log' = 'warn', debug
   }
   console[level](text);
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// Internal log lines in a terminal
+// ---------------------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Lines the harness prints for its own sake that a person at a terminal should not see on the first screen or in the transcript:
+ * the artifact registry's first-run notice (`[INIT] Created new artifact registry at ...`, printed from a package this module does not own, and
+ * printed even with DEBUG=false because that package only tests the variable for being set) and a failed optional auto-connect
+ * (`[Orchestrator Phase 2.5] Failed to auto-connect nexus-browser: ...`; `/mcp status` shows the state).
+ */
+const INTERNAL_LINES: readonly RegExp[] = [
+  /^\[INIT\]/,
+  /^\[Orchestrator Phase 2\.5\] Failed to auto-connect /,
+];
+
+/** True when this line is internal detail (see INTERNAL_LINES). Only the text of the first argument is looked at. */
+export function isInternalLogLine(text: unknown): boolean {
+  const t = String(text ?? '').trim();
+  return t !== '' && INTERNAL_LINES.some(re => re.test(t));
+}
+
+/** Debug switch as the TUIs read it: `DEBUG=true` (a value of `false` / `0` / empty is OFF). */
+function debugOn(): boolean {
+  const v = String(process.env.DEBUG ?? '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
+}
+
+/**
+ * Hide the internal lines above from `console.log / info / warn / error` while this process owns a terminal. Full text with DEBUG=true or
+ * when stdout is not a terminal (server, headless, logs). Returns the function that puts the original methods back. Call it AFTER Ink has
+ * patched the console (Ink replaces the methods when it renders): it wraps whatever is installed at that moment.
+ */
+export function installInternalLogFilter(options: { isTty?: boolean; debug?: boolean } = {}): () => void {
+  const tty = options.isTty ?? Boolean(process.stdout.isTTY);
+  const debug = options.debug ?? debugOn();
+  if (!tty || debug) return () => {};
+  const names = ['log', 'info', 'warn', 'error'] as const;
+  const originals = new Map<string, (...a: any[]) => void>();
+  for (const n of names) {
+    const orig = console[n].bind(console) as (...a: any[]) => void;
+    originals.set(n, console[n] as any);
+    (console as any)[n] = (...args: any[]) => { if (isInternalLogLine(args[0])) return; orig(...args); };
+  }
+  return () => { for (const n of names) (console as any)[n] = originals.get(n); };
+}
+
+/** Print an internal line: in full for headless / debug, nothing in a terminal (see INTERNAL_LINES for what counts). */
+export function logInternal(text: string, level: 'warn' | 'log' | 'error' = 'log', debug?: boolean): void {
+  if (!turnCheckVerbose(debug)) return;
+  console[level](text);
+}

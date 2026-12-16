@@ -16,6 +16,7 @@
     "@nexus-cortex/browser",
     "@nexus-cortex/desktop",
     "@nexus-cortex/librarian",
-    "@nexus-cortex/ontology"
+    "@nexus-cortex/ontology",
+    "@nexus-cortex/genie"
   ]
 }

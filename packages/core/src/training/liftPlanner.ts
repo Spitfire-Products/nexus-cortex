@@ -17,6 +17,7 @@
  */
 import { clipIn, FULL_CAPS, HINTS } from './steerInputs.js';
 import { resolveWorkspaceClean } from '../utils/stateDir.js';
+import { planScan } from '../utils/scanExclusions.js';
 import { resolveTaskRules, taskRulesPlanBlock } from './taskRules.js'; // R211–R214
 import { buildPlannerToolSection, LIFT_TOOL_SURFACE_CLAUSE, type LiftToolSurface } from './liftToolSurface.js'; // CORTEX_LIFT_TOOL_SURFACE (dark)
 
@@ -101,6 +102,21 @@ export const ENV_RECON_COMMAND =
   '\\( -name "*.py" -o -name "*.sh" \\) 2>/dev/null | grep -v node_modules | head -6); do echo "-- $f"; ' +
   '{ grep -n -m4 -iE "usage|^ *Run:|add_argument|sys\\.argv|getopts" "$f" 2>/dev/null; sed -n "1,30p" "$f" 2>/dev/null | grep -iE -m3 "(python3?|bash|sh) +[^ ]*(check|verif|validat|grade)"; } | head -6 | cut -c1-160; done; ' +
   'echo "== WORKSPACE =="; ls -1A 2>/dev/null | head -30';
+
+/**
+ * The recon command for a folder. For the home folder (or above) its two `find .` probes are pointed at /dev/null so nothing is walked
+ * (on macOS a walk of home reaches other apps' data and the system asks the person for permission); `ls -1A` (one level) stays. On macOS any
+ * other folder gets `-path ./Library -prune -o` in front of the tests of both probes. Elsewhere: ENV_RECON_COMMAND byte for byte.
+ */
+export function envReconCommand(cwd: string, platform: string = process.platform): string {
+  const plan = planScan(cwd, process.env.HOME, platform);
+  if (plan.skip) return ENV_RECON_COMMAND.split('find . ').join('find /dev/null ');
+  if (platform !== 'darwin') return ENV_RECON_COMMAND;
+  // macOS: `-path ./Library -prune -o` in front of the tests (an explicit -print then replaces the implicit one)
+  return ENV_RECON_COMMAND
+    .replace(/find \. -maxdepth (\d) \\\( /g, 'find . -maxdepth $1 -path ./Library -prune -o \\( ')
+    .replace(/ 2>\/dev\/null \| grep -v node_modules/g, ' -print 2>/dev/null | grep -v node_modules');
+}
 
 /**
  * The planner system prompt — the 3-part adversarial-planner role (spec §2.3). HINTS the junior

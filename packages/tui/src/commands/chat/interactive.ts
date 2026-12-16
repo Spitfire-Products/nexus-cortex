@@ -21,17 +21,18 @@ import { aboutLines } from '../../ui/aboutLines.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
 import { drainAfterTurn } from '../../ui/turnQueue.js';
 import { runThemePicker } from '../../ui/ChalkThemePicker.js';
-import { inOverlayScreen } from '../../ui/overlayScreen.js';
+import { inOverlayScreen as rawOverlayScreen } from '../../ui/overlayScreen.js';
 import { showModelPicker } from '../../ui/InkModelPicker.js';
 import type { ModelDisplayInfo } from '@nexus-cortex/core';
 import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
-import { InSessionScheduler } from '@nexus-cortex/core';
+import { InSessionScheduler, installInternalLogFilter, INTERRUPTED_LINE } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine, modelFacingToolUseIds, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { resolveSessionModel, type Platform } from '@nexus-cortex/cli/dist/themes/colors.js';
 import { showInteractiveMenu } from '../../ui/InkMenuPicker.js';
 import { showCommandPalette } from '../../ui/InkCommandPalette.js';
 import { showApprovalDialog } from '../../ui/InkApprovalDialog.js';
 import * as readline from 'readline';
+import { StreamWrap } from '../../ui/streamWrap.js';
 
 // Platform identifier for fuzzycortex CLI
 const PLATFORM: Platform = 'fuzzycortex';
@@ -58,6 +59,8 @@ function generateDiffPreview(oldString: string, newString: string, filePath: str
 }
 
 export async function interactiveChat(options: ChatOptions): Promise<void> {
+  // Internal log lines ("[INIT] ...", a failed optional auto-connect) stay off the screen in a terminal; full text with DEBUG=true.
+  installInternalLogFilter();
   /**
    * Startup cleanup - reset terminal in case previous session crashed
    * This ensures we start with a clean terminal state
@@ -237,6 +240,12 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     input: process.stdin,
     output: process.stdout,
   });
+  // An overlay (config, model, theme, secrets, palette) reads the keyboard itself, but readline still sees every key and would echo it onto the
+  // overlay's screen (typing in /config printed the letter after the hint line): its output is switched off while an overlay is open.
+  const inOverlayScreen = <T,>(run: () => Promise<T>): Promise<T> => {
+    (rl as any).output = { write: () => true };
+    return rawOverlayScreen(run).finally(() => { (rl as any).output = process.stdout; });
+  };
   // readline sees the same Ctrl+C byte as the prompt. With no 'SIGINT' listener it CLOSES itself, which paused stdin and ended the whole REPL
   // on the first press even at a prompt that holds text (the prompt's own rule: clear the line first). While the raw prompt or the turn
   // composer is up they decide; a sub-prompt that only readline owns (session pick) keeps the old behaviour: Ctrl+C exits.
@@ -420,14 +429,14 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
                     console.log(
                       theme.colors.success('+ ') + chalk.bold(docPreview.filePath) +
                       theme.dimmed(` (${docPreview.lineCount} lines, ${docPreview.wordCount} words)`) +
-                      theme.colors.info(' [Ctrl+E to expand]')
+                      theme.colors.info(' [Ctrl+O to expand]')
                     );
                   } else {
                     // Expanded view
                     console.log(
                       theme.colors.success('- ') + chalk.bold(docPreview.filePath) +
                       theme.dimmed(` (${docPreview.lineCount} lines, ${docPreview.wordCount} words)`) +
-                      theme.colors.info(' [Ctrl+E to collapse]')
+                      theme.colors.info(' [Ctrl+O to collapse]')
                     );
                     const absolutePath = path.isAbsolute(docPreview.filePath)
                       ? docPreview.filePath
@@ -555,10 +564,14 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
       console.log(theme.dimmed('Initializing session state... (keys you type now are kept)'));
       // Keys typed while the session loads wait in the terminal's own buffer (the input stream is paused) and are read in order when it is
       // ready; before this they went to a prompt that was not on screen and were lost (field list 12-15, item h).
+      // The terminal itself echoes keys while the program is not reading (cooked mode): that echo landed glued to the next banner line. Raw mode
+      // switches the echo off; the keys stay in the terminal's buffer for the prompt.
       rl.pause();
+      if (process.stdin.isTTY) { try { process.stdin.setRawMode(true); } catch { /* not switchable */ } }
       try {
         await client.resumeSession(sessionId);
       } finally {
+        if (process.stdin.isTTY) { try { process.stdin.setRawMode(false); } catch { /* closed */ } }
         rl.resume();
       }
       console.log(theme.successMessage(`Session resumed (${sessionId.slice(0, 8)}) - Continue your conversation below`));
@@ -1624,7 +1637,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
           // The list is decided in core (session/sessionListing.ts): which one this window is in, which a scheduled job created, the folder and the
           // first prompt where the record has them, and pages of 20 (`/continue 2`).
-          const { loadSessionPage, formatSessionRowLines, sessionPageFooter } = await import('@nexus-cortex/core');
+          const { loadSessionPage, formatSessionRowLines, sessionPageFooter, sessionListHeader } = await import('@nexus-cortex/core');
           const wantedPage = parseInt(String(parsed.subcommand || parsed.args[0] || '1'), 10);
           const pageData = await loadSessionPage(historyStore, { currentSessionId: client.getSessionId?.() ?? undefined, page: Number.isFinite(wantedPage) ? wantedPage : 1, home: process.env.HOME });
 
@@ -1638,6 +1651,8 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
           console.log();
           console.log(theme.colors.primary('Available Sessions:'));
+          const windowNote = sessionListHeader(pageData);   // "this window: new session, nothing saved yet" while this window's own session has no row
+          if (windowNote) console.log(theme.dimmed(` ${windowNote}`));
           console.log(theme.dimmed('─'.repeat(80)));
           const displaySessions = pageData.rows;
           for (const row of displaySessions) {
@@ -1857,15 +1872,24 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
   let carriedInput = '';
   const prompt = async () => {
     // Use raw terminal input with persistent status line below
-    const userInput = (await rawQuestion({
-      getStatusState,
-      theme,
-      onToggleThinking,
-      onToggleAutoApprove,
-      onToggleDocuments,
-      onEscape,
-      initialValue: carriedInput,
-    })).trim();
+    // readline shares stdin with the raw prompt and echoed the Enter key as a line break BEFORE the prompt erased its frame: the cursor sat one row
+    // too low, and the row the "/" menu's top border had occupied stayed above the echoed command (B05). Its output is off while the prompt reads.
+    (rl as any).output = { write: () => true };
+    let rawText: string;
+    try {
+      rawText = await rawQuestion({
+        getStatusState,
+        theme,
+        onToggleThinking,
+        onToggleAutoApprove,
+        onToggleDocuments,
+        onEscape,
+        initialValue: carriedInput,
+      });
+    } finally {
+      (rl as any).output = process.stdout;
+    }
+    const userInput = rawText.trim();
     carriedInput = '';
 
     // Handle empty input - just reprompt
@@ -1974,6 +1998,10 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
       let fullTextContent = '';
       const toolsUsed: any[] = [];
       let hasStartedThinking = false;  // Track if we've shown thinking header
+      // Reasoning text is word-wrapped at the window width as it streams (it was written raw: the terminal cut lines inside words)
+      const thinkWrap = new StreamWrap(() => process.stdout.columns || 80);
+      const writeThinking = (t: string) => { const w = thinkWrap.push(t); if (w) persistentInput.writeOutput(chalk.dim(chalk.italic(w))); };
+      const endThinkingText = () => { const rest = thinkWrap.flush(); if (rest) persistentInput.writeOutput(chalk.dim(chalk.italic(rest))); };
       let turnUsageData: { inputTokens: number; outputTokens: number } | null = null;
       let turnDurationMs: number | null = null;
 
@@ -2034,7 +2062,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
                 persistentInput.printLine(chalk.dim('[Thinking]'));
                 hasStartedThinking = true;
               }
-              persistentInput.writeOutput(chalk.dim(chalk.italic(thinkingText)));
+              writeThinking(thinkingText);
             }
             continue;
           }
@@ -2060,7 +2088,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             }
             const thinkingText = chunk.delta || '';
             if (thinkingText) {
-              persistentInput.writeOutput(chalk.dim(chalk.italic(thinkingText)));
+              writeThinking(thinkingText);
             }
           }
           continue;
@@ -2078,6 +2106,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
           // Reset thinking header flag when text starts (allows multiple thinking blocks)
           if (hasStartedThinking && chunk.delta) {
+            endThinkingText();
             persistentInput.printLine();  // Add newline after thinking
             hasStartedThinking = false;
           }
@@ -2156,6 +2185,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
             // round, instead of letting it pile up and come out glued to the final answer (operator 11-14 "squashed … at the end").
             { const pending = markdownRenderer.flush(); if (pending) persistentInput.writeOutput(pending); }
             // A tool call ends the current thinking block: the NEXT reasoning gets its own [Thinking] header (it ran on unlabelled).
+            if (hasStartedThinking) endThinkingText();
             hasStartedThinking = false;
             persistentInput.setPhase(`Running ${toolUse.name}`);
             // Store for summary (backward compat)
@@ -2184,7 +2214,7 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
           const toolResult = chunk.toolResult;
           const facingLine = toolResult ? modelFacingToolLine(toolResult.tool_name, Boolean(toolResult.is_error)) : undefined;
           if (facingLine) {
-            if (hasStartedThinking) { persistentInput.printLine(); hasStartedThinking = false; } // end the thinking line first
+            if (hasStartedThinking) { endThinkingText(); persistentInput.printLine(); hasStartedThinking = false; } // end the thinking line first
             persistentInput.printLine(theme.dimmed(`  · ${facingLine}`));
             continue;
           }
@@ -2343,21 +2373,14 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         // Clear the busy spinner BEFORE printing, so the feedback lines don't
         // re-render a duplicate spinner row (P0-1)
         persistentInput.clearThinking();
-        if (interruptedByCtrlC) {
-          persistentInput.printLine(theme.colors.warning('Interrupted'));
-        } else {
-          persistentInput.printLine();
-          persistentInput.printLine(theme.colors.warning('Operation was halted. Please provide feedback:'));
-          persistentInput.printLine(theme.dimmed(' • Why did you halt the operation?'));
-          persistentInput.printLine(theme.dimmed(' • What would you like me to do instead?'));
-          persistentInput.printLine(theme.dimmed(' • Is the investigation going off track?'));
-          persistentInput.printLine();
-        }
+        // One line for both Esc and Ctrl+C (core INTERRUPTED_LINE; was five lines of questions for Esc and a bare word for Ctrl+C)
+        persistentInput.printLine(theme.colors.warning(INTERRUPTED_LINE));
         interruptedByCtrlC = false;
         escPressed = false;
         isAborting = false;
       }
 
+      if (hasStartedThinking) endThinkingText();   // a reasoning block that ended the turn: its held last word
       // Turn summary line — CC-style: "duration · input/output tokens · tools"
       const elapsedMs = turnDurationMs || persistentInput.getElapsed();
       const parts: string[] = [];

@@ -478,6 +478,31 @@ export class JSONLHistoryStore {
   }
 
   /**
+   * Metadata as the session LIST reads it: the flat file (`<id>.meta.json`: title) together with the workspace file
+   * (`<workspace>/<id>.meta.json`: folder, origin, model, cache metrics), which is where the orchestrator wrote them before 4.141.45. The flat file
+   * wins for a field both have. Without this the /continue list never showed a folder or a model for a session created on 4.141.44.
+   */
+  async loadMetadataMerged(sessionId: string): Promise<SessionMetadata | null> {
+    const flat = await this.loadMetadata(sessionId);
+    if (flat && (flat as any).cwd && (flat as any).currentModel) return flat;
+    let merged: any = flat ? { ...flat } : null;
+    try {
+      const entries = await fs.readdir(this.config.baseDir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isDirectory() || !e.name.startsWith('-')) continue;
+        try {
+          const ws = JSON.parse(await fs.readFile(path.join(this.config.baseDir, e.name, `${sessionId}.meta.json`), 'utf-8'));
+          merged = { ...ws, ...(merged ?? {}) };
+          // the fields only the workspace file has must not be hidden by blanks in the flat one
+          for (const k of ['cwd', 'origin', 'currentModel']) if (ws[k] !== undefined && (merged[k] === undefined || merged[k] === null)) merged[k] = ws[k];
+          break;
+        } catch { /* not in this workspace */ }
+      }
+    } catch { /* no base directory */ }
+    return merged as SessionMetadata | null;
+  }
+
+  /**
    * Get storage statistics
    */
   async getStorageStats(workspacePath?: string): Promise<{

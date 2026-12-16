@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // every test file gets its own HOME / CORTEX_HOME (nothing may write into the real ~/.cortex)
+    setupFiles: ['./vitest.setup.ts'],
     // 4.133.0: the shipped default is user-hybrid (browser MCP auto-connect); tests pin the pre-4.133 profile (same as publish.yml).
     env: { CORTEX_PROFILE: 'standard', CORTEX_TOOL_PARENT_DEPTH: '' },   // tests run from an agent's Bash must not inherit the nesting marker
     coverage: {

@@ -75,3 +75,4 @@ export type {
   IPCPermissionRequestMessage,
   IPCPermissionResponseMessage,
 } from './SubAgentIPC.js';
+export { installInternalLogFilter, isInternalLogLine, logInternal, summarizeTurnCheckLog, turnCheckVerbose } from './turnCheckLog.js';

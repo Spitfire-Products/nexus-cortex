@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { summarizeTurnCheckLog, logTurnCheck, turnCheckVerbose } from '../turnCheckLog.js';
+import { summarizeTurnCheckLog, logTurnCheck, turnCheckVerbose, isInternalLogLine, installInternalLogFilter, logInternal } from '../turnCheckLog.js';
 
 // The exact lines of the field report, plus the other verdict lines.
 const CASES: Array<[string, string | null | undefined]> = [
@@ -106,3 +106,39 @@ describe('the guards\' own state lines (round 6, item 2)', () => {
   });
 });
 
+
+describe('internal log lines in a terminal', () => {
+  const HIDDEN = [
+    '[INIT] Created new artifact registry at /state/artifacts/registry.json',
+    "[Orchestrator Phase 2.5] Failed to auto-connect nexus-browser: Failed to connect to MCP server 'nexus-browser': fetch failed",
+  ];
+  const SHOWN = ['[Orchestrator Phase 2.5] Unknown tool: Endturn. Did you mean: EndTurn?', 'Tool execution failed: boom', '[Thinking]', ''];
+  for (const l of HIDDEN) it(`internal: ${l.slice(0, 50)}`, () => expect(isInternalLogLine(l)).toBe(true));
+  for (const l of SHOWN) it(`not internal: ${l.slice(0, 50) || '(empty)'}`, () => expect(isInternalLogLine(l)).toBe(false));
+
+  it('the filter hides them in a terminal, keeps everything else, and puts the console back', () => {
+    const seen: string[] = [];
+    const orig = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+    console.log = (...a: any[]) => { seen.push(String(a[0])); };
+    console.error = (...a: any[]) => { seen.push(String(a[0])); };
+    try {
+      const restore = installInternalLogFilter({ isTty: true, debug: false });
+      console.error(HIDDEN[0]); console.log(HIDDEN[1]); console.log('plain line'); console.error('Tool execution failed: boom');
+      restore();
+      console.log(HIDDEN[0]);
+    } finally { console.log = orig.log; console.error = orig.error; console.warn = orig.warn; console.info = orig.info; }
+    expect(seen).toEqual(['plain line', 'Tool execution failed: boom', HIDDEN[0]]);
+  });
+  it('no terminal, or DEBUG: nothing is hidden (the filter is not installed)', () => {
+    const before = console.log;
+    const r1 = installInternalLogFilter({ isTty: false, debug: false }); expect(console.log).toBe(before); r1();
+    const r2 = installInternalLogFilter({ isTty: true, debug: true }); expect(console.log).toBe(before); r2();
+  });
+  it('logInternal prints in full when there is no terminal, nothing in a terminal', () => {
+    const tty = process.stdout.isTTY; const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      (process.stdout as any).isTTY = true; delete process.env.DEBUG; logInternal('[INIT] x', 'error'); expect(spy).not.toHaveBeenCalled();
+      (process.stdout as any).isTTY = false; logInternal('[INIT] x', 'error'); expect(spy).toHaveBeenCalledWith('[INIT] x');
+    } finally { (process.stdout as any).isTTY = tty; spy.mockRestore(); }
+  });
+});

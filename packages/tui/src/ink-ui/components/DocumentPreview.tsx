@@ -4,7 +4,7 @@
  * Used for markdown and text files that get special treatment:
  * - Full preview during streaming
  * - Collapsed summary in session history (default)
- * - Expandable via Ctrl+E shortcut
+ * - Expandable via Ctrl+O shortcut
  * - Content lazy-loaded from disk when expanded
  */
 
@@ -131,7 +131,7 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
         <Text color={Colors.AccentGreen}>+ </Text>
         <Text color={Colors.White} bold>{displayPath}</Text>
         <Text dimColor> ({lineCount} lines, {wordCount} words)</Text>
-        <Text color={Colors.AccentCyan}> [Ctrl+E to expand]</Text>
+        <Text color={Colors.AccentCyan}> [Ctrl+O to expand]</Text>
       </Box>
     );
   }
@@ -144,7 +144,7 @@ export const DocumentPreview: React.FC<DocumentPreviewProps> = ({
         <Text color={Colors.AccentGreen}>- </Text>
         <Text color={Colors.White} bold>{displayPath}</Text>
         <Text dimColor> ({lineCount} lines, {wordCount} words)</Text>
-        <Text color={Colors.AccentCyan}> [Ctrl+E to collapse]</Text>
+        <Text color={Colors.AccentCyan}> [Ctrl+O to collapse]</Text>
       </Box>
 
       {/* Content - no border box to preserve markdown rendering */}

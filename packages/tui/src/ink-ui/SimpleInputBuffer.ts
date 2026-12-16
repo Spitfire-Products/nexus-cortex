@@ -38,6 +38,10 @@ export interface InputBuffer {
   moveEnd: () => void;
   newline: () => void;
   undo: () => void;
+  /** The cursor as an index into `text` (what the shared core line editor works with). */
+  cursorIndex: () => number;
+  /** Replace the text and put the cursor at `index` (one undo step). */
+  replace: (text: string, index: number) => void;
 }
 
 /**
@@ -266,6 +270,23 @@ export function createInputBuffer(): InputBuffer {
     state.cursorCol = 0;
   };
 
+  const cursorIndex = (): number => {
+    let idx = 0;
+    for (let r = 0; r < state.cursorRow; r++) idx += state.lines[r]!.length + 1;
+    return idx + state.cursorCol;
+  };
+
+  const replace = (text: string, index: number) => {
+    pushUndo();
+    state.lines = text.split('\n');
+    if (state.lines.length === 0) state.lines = [''];
+    let left = Math.max(0, Math.min(text.length, index));
+    let row = 0;
+    while (row < state.lines.length - 1 && left > state.lines[row]!.length) { left -= state.lines[row]!.length + 1; row++; }
+    state.cursorRow = row;
+    state.cursorCol = left;
+  };
+
   const undo = () => {
     const prev = state.undoStack.pop();
     if (prev) {
@@ -294,6 +315,8 @@ export function createInputBuffer(): InputBuffer {
     moveEnd,
     newline,
     undo,
+    cursorIndex,
+    replace,
   };
 }
 

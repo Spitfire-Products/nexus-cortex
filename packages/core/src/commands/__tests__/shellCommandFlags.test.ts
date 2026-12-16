@@ -225,3 +225,38 @@ describe('a many-file command: the flag line is capped per kind, the count is in
     expect(describeShellCommand('rm a && rm b && rm c && rm d && rm e').title).toContain('deletes');
   });
 });
+
+describe('one command with many targets (touch / rm / mkdir / cp / chmod): counted, capped, expandable', () => {
+  const names = (n: number, pre = 'g') => Array.from({ length: n }, (_, i) => `${pre}${String(i + 1).padStart(2, '0')}.txt`);
+  const table: Array<[string, string, string, number]> = [
+    ['touch', `touch ${names(30).join(' ')}`, 'writes 30 files', 27],
+    ['mkdir -p', `mkdir -p ${names(12, 'd').join(' ')}`, 'writes 12 files', 9],
+    ['rm', `rm -f ${names(20).join(' ')}`, 'deletes 20 items', 17],
+    ['cp to a directory (one target)', `cp ${names(30).join(' ')} dest`, 'writes files', 0],
+    ['chmod (the mode is not a target)', `chmod 644 ${names(10).join(' ')}`, 'writes 10 files', 7],
+    ['tee', `echo x | tee ${names(8).join(' ')}`, 'writes 8 files', 5],
+  ];
+  for (const [name, cmd, titleHas, more] of table) {
+    it(name, () => {
+      const info = describeShellCommand(cmd);
+      expect(info.title).toContain(titleHas.replace('writes files', 'writes'));
+      if (more > 0) {
+        expect(info.title).toContain(titleHas);
+        expect(info.flagLine).toContain(`+${more} more`);
+        expect(info.hiddenFlags).toBe(more);
+        expect(info.flagLineFull).not.toContain('more');
+        expect(info.flagLineFull).toContain(cmd.split(' ').pop()!);
+      } else {
+        expect(info.hiddenFlags).toBe(0);
+      }
+    });
+  }
+  it('the capped line names the first three and nothing else', () => {
+    const info = describeShellCommand(`touch ${names(30).join(' ')}`);
+    expect(info.flagLine).toBe('Flags: creates / touches g01.txt · creates / touches g02.txt · creates / touches g03.txt · +27 more');
+  });
+  it('a few targets are all named, nothing hidden', () => {
+    const info = describeShellCommand('touch a.txt b.txt');
+    expect(info.hiddenFlags).toBe(0); expect(info.flagLine).toContain('a.txt'); expect(info.flagLine).toContain('b.txt');
+  });
+});

@@ -392,14 +392,16 @@ export class CommandPalette {
     const shortcuts = [
       // Navigation
       { key: 'Enter', desc: 'Send message / Execute command' },
-      { key: 'Ctrl+C', desc: 'Quit application' },
-      { key: 'Esc', desc: 'Cancel operation / Hide autocomplete' },
+      { key: 'Ctrl+C', desc: 'Clear the line; on an empty line press it twice to quit (mid-turn: interrupt)' },
+      { key: 'Ctrl+D', desc: 'Delete forward; on an empty line press it twice to quit' },
+      { key: 'Esc', desc: 'Interrupt a running turn / close a menu; with text, press twice to clear' },
+      { key: 'Ctrl+L', desc: 'Clear the screen and redraw the box' },
       { key: '', desc: '' }, // Separator
 
       // Input editing
       { key: '←/→', desc: 'Move cursor left/right' },
       { key: '↑/↓', desc: 'Navigate autocomplete / History / Multiline' },
-      { key: 'Alt+←/→', desc: 'Jump through words' },
+      { key: 'Alt+←/→', desc: 'Jump through words (also Alt+B / Alt+F, Ctrl+←/→)' },
       { key: 'Alt+↑/↓', desc: 'Jump 5 lines up/down' },
       { key: 'Alt+Backspace', desc: 'Delete previous word' },
       { key: 'Ctrl+W', desc: 'Delete previous word (bash-style)' },
@@ -409,14 +411,18 @@ export class CommandPalette {
       { key: 'Ctrl+A', desc: 'Move to start of line' },
       { key: 'Home', desc: 'Move to start of line' },
       { key: 'End', desc: 'Move to end of line' },
+      { key: 'Ctrl+E', desc: 'Move to end of line' },
       { key: 'Ctrl+K', desc: 'Delete to end of line' },
-      { key: 'Ctrl+U', desc: 'Clear entire line' },
+      { key: 'Ctrl+U', desc: 'Delete to start of line' },
+      { key: 'Ctrl+Y', desc: 'Put back what Ctrl+U / K / W deleted' },
+      { key: 'Ctrl+J', desc: 'New line (also Alt+Enter, or a backslash before Enter)' },
+      { key: 'Paste', desc: 'More than 10 lines becomes [Pasted text #n +N lines], sent in full' },
       { key: '', desc: '' }, // Separator
 
       // Toggles
       { key: 'Tab', desc: 'Accept autocomplete / Toggle thinking mode' },
       { key: 'Shift+Tab', desc: 'Toggle auto-approve mode' },
-      { key: 'Ctrl+E', desc: 'Toggle document expand/collapse' },
+      { key: 'Ctrl+O', desc: 'Toggle document expand/collapse' },
       { key: '', desc: '' }, // Separator
 
       // Slash command shortcuts

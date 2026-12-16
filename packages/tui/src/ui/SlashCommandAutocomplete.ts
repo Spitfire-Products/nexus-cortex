@@ -7,6 +7,7 @@
 
 import { ThemeManager } from '@nexus-cortex/cli/dist/themes/ThemeManager.js';
 import { stringCells } from './cellWidth.js';
+import { rankSlashEntries, noSlashMatchLine, ellipsize, type SlashEntry } from '@nexus-cortex/core';
 import { menuBoxWidth } from './frameLayout.js';
 import { moveSelection, windowOffset, visibleRowsFor } from './menuWindow.js';
 import {
@@ -43,6 +44,8 @@ export interface AutocompleteState {
   input: string;
   /** Number of lines rendered (for clearing) */
   renderedLines: number;
+  /** What was typed when nothing matches (the popup then shows one line saying so); null otherwise */
+  noMatch: string | null;
 }
 
 /**
@@ -54,6 +57,8 @@ export interface AutocompleteSuggestion {
   description?: string;
   category?: string;
   type: 'command' | 'subcommand' | 'argument';
+  /** The whole line to put in the composer when this is picked from the ranked root list (`/session list`) */
+  fullPath?: string;
 }
 
 /**
@@ -67,6 +72,7 @@ export function createAutocompleteState(): AutocompleteState {
     scrollOffset: 0,
     input: '',
     renderedLines: 0,
+    noMatch: null,
   };
 }
 
@@ -114,7 +120,7 @@ export class SlashCommandAutocomplete {
    * Check if popup is visible
    */
   isVisible(): boolean {
-    return this.state.visible;
+    return this.state.visible || this.state.noMatch !== null;
   }
 
   /**
@@ -122,6 +128,7 @@ export class SlashCommandAutocomplete {
    */
   async update(input: string): Promise<void> {
     this.state.input = input;
+    this.state.noMatch = null;
 
     // Only show popup when input starts with /
     if (!input.startsWith('/')) {
@@ -135,22 +142,35 @@ export class SlashCommandAutocomplete {
     let suggestions: AutocompleteSuggestion[] = [];
 
     if (path.length === 0) {
-      // Completing root command - show all commands or filter by partial
+      // Completing root command - every command when nothing is typed after the slash; otherwise the shared ranking (core
+      // rankSlashEntries: the same order as neoncortex) over commands and sub-commands
       const allCommands = slashCommandRegistry.getAllCommands();
-      const filtered = partial
-        ? allCommands.filter(cmd =>
-            cmd.name.toLowerCase().startsWith(partial.toLowerCase()) ||
-            cmd.altName?.toLowerCase().startsWith(partial.toLowerCase())
-          )
-        : allCommands;
-
-      suggestions = filtered.map(cmd => ({
-        label: cmd.name,
-        value: cmd.name,
-        description: cmd.description,
-        category: cmd.category,
-        type: 'command' as const,
-      }));
+      if (!partial) {
+        suggestions = allCommands.map(cmd => ({
+          label: cmd.name,
+          value: cmd.name,
+          description: cmd.description,
+          category: cmd.category,
+          type: 'command' as const,
+        }));
+      } else {
+        const entries: Array<SlashEntry & { category: string }> = [];
+        for (const cmd of allCommands) {
+          entries.push({ fullPath: `/${cmd.name}`, name: cmd.name, altName: cmd.altName, description: cmd.description, category: cmd.category });
+          for (const sub of cmd.subcommands ?? []) {
+            entries.push({ fullPath: `/${cmd.name} ${sub.name}`, name: cmd.name, sub: sub.name, description: sub.description, category: cmd.category });
+          }
+        }
+        suggestions = rankSlashEntries(partial, entries).map(e => ({
+          label: e.sub ? `${e.name} ${e.sub}` : e.name,
+          value: e.sub ? e.sub : e.name,
+          description: e.description,
+          category: e.category,
+          type: e.sub ? 'subcommand' as const : 'command' as const,
+          fullPath: e.fullPath,
+        }));
+        if (suggestions.length === 0) this.state.noMatch = noSlashMatchLine(`/${partial}`);
+      }
     } else if (path.length === 1) {
       // Completing subcommand
       const command = slashCommandRegistry.getCommand(path[0]!);
@@ -173,6 +193,7 @@ export class SlashCommandAutocomplete {
     }
 
     // Update state
+    if (suggestions.length > 0) this.state.noMatch = null;
     this.state.suggestions = suggestions;
     this.state.selectedIndex = 0;
     this.state.scrollOffset = 0;
@@ -220,7 +241,9 @@ export class SlashCommandAutocomplete {
 
     // Build new input with selected value
     let newInput = '/';
-    if (path.length === 0) {
+    if (selected.fullPath) {
+      newInput = selected.fullPath;
+    } else if (path.length === 0) {
       // Selected a root command
       newInput += selected.value;
     } else {
@@ -237,6 +260,7 @@ export class SlashCommandAutocomplete {
    */
   hide(): void {
     this.state.visible = false;
+    this.state.noMatch = null;
     this.state.suggestions = [];
     this.state.selectedIndex = 0;
     this.state.scrollOffset = 0;
@@ -247,6 +271,12 @@ export class SlashCommandAutocomplete {
    * Returns array of lines to display
    */
   render(): string[] {
+    if (this.state.noMatch !== null && this.state.suggestions.length === 0) {
+      // nothing matches: one dim line says so (the menu used to vanish with no word)
+      const termWidth = process.stdout.columns || 80;
+      this.state.renderedLines = 1;
+      return [ThemeManager.getExtendedTheme().dimmed(' ' + ellipsize(this.state.noMatch, Math.max(8, termWidth - 3), stringCells))];
+    }
     if (!this.state.visible || this.state.suggestions.length === 0) {
       this.state.renderedLines = 0;
       return [];
@@ -306,12 +336,11 @@ export class SlashCommandAutocomplete {
 
       // Format: ❯ • models      - List and manage AI models   (padded by measured cells so the right border lines up)
       const inner = boxWidth - 2;
-      const labelWidth = 12;
-      const label = suggestion.label.length > labelWidth ? suggestion.label.slice(0, labelWidth) : suggestion.label.padEnd(labelWidth);
+      const labelWidth = 18;
+      const label = ellipsize(suggestion.label, labelWidth, stringCells).padEnd(labelWidth);
       const fixed = 1 + 1 + 1 + stringCells(icon) + 1 + labelWidth + 3; // " ❯ • label - "
       const descMax = Math.max(0, inner - fixed);
-      let desc = suggestion.description || '';
-      while (desc.length > 0 && stringCells(desc) > descMax) desc = desc.slice(0, -1);
+      const desc = ellipsize(suggestion.description || '', descMax, stringCells);   // cut with an ellipsis, never mid-word silence
 
       let line = ` ${indicator} ${icon} `;
       line += isSelected ? theme.colors.info(label) : theme.colors.success(label);
@@ -365,10 +394,9 @@ export class SlashCommandAutocomplete {
       const sug = visible[i];
       if (!sug) { lines.push(''); continue; }
       const selected = this.state.scrollOffset + i === this.state.selectedIndex;
-      const label = sug.label.length > 12 ? sug.label.slice(0, 12) : sug.label.padEnd(12);
-      let desc = sug.description || '';
-      const room = Math.max(0, termWidth - 1 - 4 - 12 - 3);
-      while (desc.length > 0 && stringCells(desc) > room) desc = desc.slice(0, -1);
+      const label = ellipsize(sug.label, 18, stringCells).padEnd(18);
+      const room = Math.max(0, termWidth - 1 - 4 - 18 - 3);
+      const desc = ellipsize(sug.description || '', room, stringCells);
       lines.push(` ${selected ? theme.colors.info('❯') : ' '} ${selected ? theme.colors.info(label) : theme.colors.success(label)}${theme.dimmed(' - ' + desc)}`);
     }
     this.state.renderedLines = lines.length;

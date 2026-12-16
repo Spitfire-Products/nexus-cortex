@@ -16,6 +16,7 @@
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { HOME_NOT_SCANNED, planScan, findPruneArgs } from './scanExclusions.js';
 
 /** The adapter's exclude list (ADP:128): never snapshotted, never cleaned. */
 export const SNAPSHOT_EXCLUDES = [
@@ -81,8 +82,10 @@ export class WorkspaceSnapshot {
   /** Big files (> bigFileBytes) relative to the workspace, found with `find` (the adapter's rule); empty when `find` is unavailable. */
   private bigFiles(): string[] {
     try {
-      const r = spawnSync('find', ['.', '-type', 'f', '-size', `+${Math.max(1, Math.floor(this.bigFileBytes / 1024))}k`], {
-        cwd: this.workspace, encoding: 'utf-8', timeout: 120_000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
+      const plan = planScan(this.workspace);
+      const prune = findPruneArgs(plan);   // [] for every ordinary folder
+      const r = spawnSync('find', ['.', ...prune, '-type', 'f', '-size', `+${Math.max(1, Math.floor(this.bigFileBytes / 1024))}k`, ...(prune.length ? ['-print'] : [])], {
+        cwd: this.workspace, encoding: 'utf-8', timeout: plan.timeoutMs || 120_000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
       });
       if (r.status !== 0 || !r.stdout) return [];
       return r.stdout.split('\n').map((s) => s.trim()).filter((s) => s && !/(^|\/)(node_modules|\.git)(\/|$)/.test(s)).map((s) => s.replace(/^\.\//, ''));
@@ -93,6 +96,8 @@ export class WorkspaceSnapshot {
   init(): boolean {
     this.ready = false;
     if (!existsSync(this.workspace)) { this.log(`[WorkspaceSnapshot] workspace missing: ${this.workspace}`); return false; }
+    // never a whole-tree snapshot (git add -A, find) of the home folder: see scanExclusions.ts
+    if (planScan(this.workspace).skip) { this.log(`[WorkspaceSnapshot] ${HOME_NOT_SCANNED} — snapshot disabled`); return false; }
     if (!WorkspaceSnapshot.gitAvailable()) { this.log('[WorkspaceSnapshot] no git on PATH — snapshot disabled'); return false; }
     try {
       rmSync(this.gitDir, { recursive: true, force: true });

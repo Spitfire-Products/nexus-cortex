@@ -81,20 +81,33 @@ export function midTurnHint(policy: Readonly<Record<string, MidTurnPolicy>> = MI
   return `Type next message (queues) \u00b7 ${nowText}`;
 }
 
-/** Window in which a second Ctrl+C exits (both TUIs). */
-export const CTRL_C_EXIT_WINDOW_MS = 1000;
+/** Window in which a second Ctrl+C (or Ctrl+D) exits an idle TUI after the first one showed the hint (both TUIs). Mid-turn Ctrl+C has its own, shorter rule. */
+export const CTRL_C_EXIT_WINDOW_MS = 2000;
+
+/** The one-line hint after the first Ctrl+C / Ctrl+D on an empty box. */
+export const idleExitHint = (key: 'c' | 'd' = 'c'): string => `Press Ctrl+${key.toUpperCase()} again to exit`;
+
+/** A pending exit: which key armed it and when (ms, the caller's clock). Any other key cancels it (the caller sets it to null). */
+export interface IdleExitArm { key: 'c' | 'd'; ms: number }
 
 /**
- * What Ctrl+C does at an IDLE prompt (no turn running). One rule for every TUI:
- * - the line holds text, first press -> `clear` (the text goes, the TUI stays);
- * - the line is empty -> `exit`;
- * - a second press within CTRL_C_EXIT_WINDOW_MS of a press that cleared text -> `exit`.
+ * What Ctrl+C / Ctrl+D do at an IDLE prompt (no turn running). One rule for every TUI (owner decision 12-16: double Ctrl+C):
+ * - Ctrl+C with text in the box        -> `clear` (the text goes, the TUI stays; a further Ctrl+C on the now-empty box starts the two-press exit)
+ * - Ctrl+D with text in the box        -> `delete` (delete forward, as in a shell)
+ * - either key on an EMPTY box         -> `arm` (show `idleExitHint`, wait CTRL_C_EXIT_WINDOW_MS); the same key again inside the window -> `exit`
+ * - a different key in between, or the window running out, cancels the pending exit (the caller clears `armed`).
  * Mid-turn Ctrl+C is a different path (it interrupts only the turn).
  */
-export function decideIdleCtrlC(hasText: boolean, lastCtrlCMs: number, nowMs: number): 'clear' | 'exit' {
-  if (!hasText) return 'exit';
-  if (lastCtrlCMs > 0 && nowMs - lastCtrlCMs < CTRL_C_EXIT_WINDOW_MS) return 'exit';
-  return 'clear';
+export function decideIdleExit(key: 'c' | 'd', hasText: boolean, armed: IdleExitArm | null, nowMs: number): 'clear' | 'delete' | 'arm' | 'exit' {
+  if (hasText) return key === 'c' ? 'clear' : 'delete';
+  if (armed && armed.key === key && armed.ms > 0 && nowMs - armed.ms < CTRL_C_EXIT_WINDOW_MS) return 'exit';
+  return 'arm';
+}
+
+/** Ctrl+C at the idle prompt (the same decision with the key fixed). `lastArmMs` is when the hint was last shown (0 = never). */
+export function decideIdleCtrlC(hasText: boolean, lastArmMs: number, nowMs: number): 'clear' | 'arm' | 'exit' {
+  const r = decideIdleExit('c', hasText, lastArmMs > 0 ? { key: 'c', ms: lastArmMs } : null, nowMs);
+  return r === 'delete' ? 'clear' : r;
 }
 
 export interface MidTurnOptions {

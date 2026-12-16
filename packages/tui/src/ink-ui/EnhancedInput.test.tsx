@@ -1,0 +1,153 @@
+/**
+ * neoncortex composer: the same keys as fuzzycortex's through the same core line editor / tokenizer / idle-Esc rule / paste collapse.
+ * Keys are written to the (fake) stdin as bytes, exactly as a terminal sends them.
+ */
+import React from 'react';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { render } from 'ink-testing-library';
+import { EnhancedInput } from './CortexApp.js';
+
+const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+const frameText = (f: string | undefined) => (f ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');   // eslint-disable-line no-control-regex
+
+async function mount(props: Partial<React.ComponentProps<typeof EnhancedInput>> = {}) {
+  const sent: string[] = [];
+  const onSubmit = vi.fn((t: string) => { sent.push(t); });
+  const r = render(<EnhancedInput onSubmit={onSubmit} disabled={false} userMessages={[]} {...props} />);
+  await tick();
+  const send = async (...chunks: string[]) => { for (const c of chunks) { r.stdin.write(c); await tick(); } };
+  return { r, send, sent, onSubmit, frame: () => frameText(r.lastFrame()) };
+}
+afterEach(() => vi.useRealTimers());
+
+describe('EnhancedInput: new lines', () => {
+  it('Ctrl+J is a line break, Enter sends the whole text', async () => {
+    const m = await mount(); await m.send('one', '\n', 'two', '\r');
+    expect(m.sent).toEqual(['one\ntwo']);
+  });
+  it('Alt+Enter is a line break', async () => {
+    const m = await mount(); await m.send('a', '\x1b\r', 'b', '\r');
+    expect(m.sent).toEqual(['a\nb']);
+  });
+  it('a backslash before Enter makes a line break and the backslash goes', async () => {
+    const m = await mount(); await m.send('two\\', '\r', 'three', '\r');
+    expect(m.sent).toEqual(['two\nthree']);
+  });
+  it('Up / Down move inside the text first', async () => {
+    const m = await mount(); await m.send('one', '\n', 'two', '\x1b[A', 'X', '\r');
+    expect(m.sent).toEqual(['oneX\ntwo']);
+  });
+});
+
+describe('EnhancedInput: keys that arrive together', () => {
+  it('four left arrows in one read, then a character', async () => {
+    const m = await mount(); await m.send('alpha beta gamma delta', '\x1b[D\x1b[D\x1b[D\x1b[D_', '\r');
+    expect(m.sent).toEqual(['alpha beta gamma d_elta']);
+  });
+  it('ctrl+left twice in one read', async () => {
+    const m = await mount(); await m.send('alpha beta gamma', '\x1b[1;5D\x1b[1;5D%', '\r');
+    expect(m.sent).toEqual(['alpha %beta gamma']);
+  });
+  it('an arrow cut across two reads', async () => {
+    const m = await mount(); await m.send('ab'); m.r.stdin.write('\x1b'); m.r.stdin.write('[Dc'); await tick(); await m.send('\r');
+    expect(m.sent).toEqual(['acb']);
+  });
+});
+
+describe('EnhancedInput: line editing keys', () => {
+  const table: Array<[string, string[], string]> = [
+    ['Home', ['alpha beta', '\x1b[H', 'X'], 'Xalpha beta'],
+    ['Home (CSI 1~)', ['alpha beta', '\x1b[1~', 'X'], 'Xalpha beta'],
+    ['End', ['alpha beta', '\x01', '\x1b[F', 'X'], 'alpha betaX'],
+    ['Ctrl+A', ['alpha beta', '\x01', 'X'], 'Xalpha beta'],
+    ['Ctrl+E', ['alpha beta', '\x01', '\x05', 'X'], 'alpha betaX'],
+    ['Ctrl+U kills before the cursor only', ['alpha beta gamma', '\x1b[1;5D', '\x15'], 'gamma'],
+    ['Ctrl+K kills to the end of the line', ['alpha beta gamma', '\x01', '\x1b[1;5C', '\x0b'], 'alpha'],
+    ['Ctrl+W deletes a word', ['alpha beta gamma', '\x17'], 'alpha beta '],
+    ['Alt+B / Alt+F', ['alpha beta gamma', '\x1bb', 'X', '\x1bf', 'Y'], 'alpha beta XgammaY'],
+    ['Alt+Left / Alt+Right', ['alpha beta', '\x1b[1;3D', 'X', '\x1b[1;3C', 'Y'], 'alpha XbetaY'],
+    ['Ctrl+Y yanks the last kill', ['alpha beta', '\x17', '\x19'], 'alpha beta'],
+    ['Alt+Backspace', ['alpha beta gamma', '\x1b\x7f'], 'alpha beta '],
+    ['Alt+D', ['alpha beta', '\x01', '\x1bd'], ' beta'],
+  ];
+  for (const [name, reads, want] of table) {
+    it(name, async () => { const m = await mount(); await m.send(...reads, '\r'); expect(m.sent).toEqual([want]); });
+  }
+});
+
+describe('EnhancedInput: paste', () => {
+  const body = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n');
+  it('a bracketed paste is text, never sent line by line', async () => {
+    const m = await mount(); await m.send('\x1b[200~one\rtwo\rthree\x1b[201~', '\r');
+    expect(m.sent).toEqual(['one\ntwo\nthree']);
+  });
+  it('a paste cut across reads is one paste', async () => {
+    const m = await mount(); await m.send('\x1b[200~one\ntw', 'o\nthree\x1b[20', '1~', '\r');
+    expect(m.sent).toEqual(['one\ntwo\nthree']);
+  });
+  it('a long paste shows one placeholder and is sent in full', async () => {
+    const m = await mount(); await m.send(`x \x1b[200~${body}\x1b[201~`);
+    expect(m.frame()).toContain('[Pasted text #1 +199 lines]');
+    expect(m.frame()).not.toContain('line 150');
+    await m.send('\r');
+    expect(m.sent).toEqual([`x ${body}`]);
+  });
+  it('Backspace removes the placeholder as one unit', async () => {
+    const m = await mount(); await m.send(`\x1b[200~${body}\x1b[201~`, '\x7f', 'ok', '\r');
+    expect(m.sent).toEqual(['ok']);
+  });
+  it('the frame is capped: 40 typed lines show at most the capped rows', async () => {
+    const m = await mount();
+    for (let i = 1; i <= 40; i++) { m.r.stdin.write(`r${i}`); m.r.stdin.write('\n'); }
+    await tick(300);
+    const shown = (m.frame().match(/\br\d+\b/g) ?? []).length;
+    expect(shown).toBeLessThanOrEqual(12);
+    expect(shown).toBeGreaterThan(0);
+  });
+});
+
+describe('EnhancedInput: Esc, Tab', () => {
+  it('Esc with text keeps the text and shows "esc again to clear"; a second Esc clears', async () => {
+    const m = await mount(); await m.send('abc', '\x1b');
+    await tick(80);
+    expect(m.frame()).toContain('abc');
+    expect(m.frame()).toContain('esc again to clear');
+    await m.send('\x1b');
+    expect(m.frame()).not.toContain('abc');
+    expect(m.sent).toEqual([]);
+  });
+  it('Esc, then typing: the text is still there', async () => {
+    const m = await mount(); await m.send('abc', '\x1b', 'd', '\r');
+    expect(m.sent).toEqual(['abcd']);
+  });
+  it('Esc after Tab-completing a command keeps the text (bug B04)', async () => {
+    const m = await mount(); await m.send('/hel', '\t', '\x1b', '\r');
+    expect(m.sent[0]!.startsWith('/help')).toBe(true);
+  });
+  it('Esc while a turn runs leaves the text alone (the app cancels the turn)', async () => {
+    const m = await mount({ streaming: true }); await m.send('abc', '\x1b');
+    await tick(80);
+    expect(m.frame()).toContain('abc');
+    expect(m.frame()).not.toContain('esc again to clear');
+  });
+  it('Shift+Tab is not the composer\'s (it types nothing and changes nothing)', async () => {
+    const m = await mount(); await m.send('ab', '\x1b[Z', 'c', '\r');
+    expect(m.sent).toEqual(['abc']);
+  });
+});
+
+describe('EnhancedInput: the "/" menu', () => {
+  it('"/he" lists /help first', async () => {
+    const m = await mount(); await m.send('/he');
+    const lines = m.frame().split('\n').filter(l => /\/\w/.test(l));
+    expect(lines[0]).toContain('/help');
+  });
+  it('nothing matches: one line says so', async () => {
+    const m = await mount(); await m.send('/zzzq');
+    expect(m.frame()).toContain('No commands match "/zzzq"');
+  });
+  it('no message while arguments are typed', async () => {
+    const m = await mount(); await m.send('/model gpt');
+    expect(m.frame()).not.toContain('No commands match');
+  });
+});

@@ -301,7 +301,8 @@ export function loadEnvFile(projectPath: string = process.cwd()): EnvironmentVar
   const merged = { ...globalEnv, ...projectEnv };
 
   if (Object.keys(merged).length === 0) {
-    console.log(`[SettingsLoader] No .env found (checked ${globalEnvPath} and ${projectEnvPath}), using defaults`);
+    // Debug only, and on stderr: a fresh install has no .env, and this line used to land on STDOUT in front of the JSON of `cortex config get --json`.
+    if (String(process.env.DEBUG ?? '').toLowerCase() === 'true') console.error(`[SettingsLoader] No .env found (checked ${globalEnvPath} and ${projectEnvPath}), using defaults`);
   }
 
   return merged;

@@ -257,13 +257,13 @@ describe('PersistentInput resize', () => {
   const plainText = (t: string) => t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
   it('lifts by the rows the drawn rule takes at the new width, erases down, redraws once inside one synchronized write', () => {
     const s = setup(); restoreFn = s.restore; start(s);
-    // drawn at 80: status rule 72 cells, input row 4 cells, hint row
+    // drawn at 80: status rule 79 cells, input row 4 cells, hint row
     s.written.length = 0;
     Object.defineProperty(process.stdout, 'columns', { value: 50, configurable: true });
     process.stdout.emit('resize');
     expect(s.written).toHaveLength(1);
     const out = s.written[0]!;
-    expect(out.startsWith(`${ESC}[?2026h\r${ESC}[2A${ESC}[J`)).toBe(true); // 72 cells at 50 = 2 rows, cursor on the first input row
+    expect(out.startsWith(`${ESC}[?2026h\r${ESC}[2A${ESC}[J`)).toBe(true); // 79 cells at 50 = 2 rows, cursor on the first input row
     expect(out.endsWith(`${ESC}[?2026l`)).toBe(true);
     for (const line of plainText(out.slice(`${ESC}[?2026h`.length, -`${ESC}[?2026l`.length)).split(/\r?\n/)) expect(stringCells(line)).toBeLessThanOrEqual(50);
     // widened again: 49-cell rule drawn at 50 is one row at 99
@@ -282,5 +282,59 @@ describe('PersistentInput resize', () => {
     expect(s.written).toHaveLength(1);
     expect(s.written[0]!.startsWith(`${ESC}[?2026h\r${ESC}[2A${ESC}[J`)).toBe(true);
     s.pi.stopCapture();
+  });
+});
+
+describe('PersistentInput (mid-turn composer): keys through the shared tokenizer and line editor', () => {
+  it('keys that arrive together are keys: no "[D" text, and the typed text survives', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('abc'); s.feed(`${ESC}[D${ESC}[D${ESC}[D`);
+    expect((s.pi as any).currentInput).toBe('abc');
+    s.pi.stopCapture();
+  });
+  it('a bracketed paste is one piece of text; its Enter does not queue line by line', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed(`${ESC}[200~one\rtwo${ESC}[201~`);
+    expect(s.pi.getQueuedMessages()).toEqual([]);
+    s.feed('\r');
+    expect(s.pi.getQueuedMessages()).toEqual(['one\ntwo']);
+    s.pi.stopCapture();
+  });
+  it('a long paste shows as a placeholder and is queued in full', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    const body = Array.from({ length: 50 }, (_, i) => `l${i}`).join('\n');
+    s.feed(`${ESC}[200~${body}${ESC}[201~`);
+    expect((s.pi as any).currentInput).toContain('[Pasted text #1 +49 lines]');
+    s.feed('\r');
+    expect(s.pi.getQueuedMessages()).toEqual([body]);
+    s.pi.stopCapture();
+  });
+  it('Ctrl+U, Ctrl+W and Backspace edit the typed line', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('alpha beta gamma'); s.feed('\x17');
+    expect((s.pi as any).currentInput).toBe('alpha beta ');
+    s.feed('\x7f'); expect((s.pi as any).currentInput).toBe('alpha beta');
+    s.feed('\x15'); expect((s.pi as any).currentInput).toBe('');
+    s.pi.stopCapture();
+  });
+  it('Ctrl+J puts a line break in the typed line (shown as a space on the one row)', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('a'); s.feed('\n'); s.feed('b');
+    expect((s.pi as any).currentInput).toBe('a\nb');
+    s.pi.stopCapture();
+  });
+  it('Shift+Tab calls auto-approve only; Tab calls thinking only; Ctrl+O the documents; Esc aborts', () => {
+    const calls: string[] = [];
+    const written: string[] = []; const realWrite = process.stdout.write; restoreFn = () => { process.stdout.write = realWrite; };
+    (process.stdout as any).write = (c: any) => { written.push(String(c)); return true; };
+    const pi = new PersistentInput({ getStatusState: () => ({}), theme: { dimmed: (t: string) => t },
+      onToggleThinking: () => calls.push('thinking'), onToggleAutoApprove: () => calls.push('approve'), onToggleDocuments: () => calls.push('docs'), onEscape: () => calls.push('esc') });
+    vi.spyOn(process.stdin, 'resume').mockReturnValue(process.stdin);
+    vi.spyOn(process.stdin, 'on').mockReturnValue(process.stdin);
+    vi.spyOn(process.stdin, 'removeListener').mockReturnValue(process.stdin);
+    pi.startCapture();
+    for (const k of [`${ESC}[Z`, '\t', '\x0f', '\x05']) (pi as any).handleInput(Buffer.from(k));
+    expect(calls).toEqual(['approve', 'thinking', 'docs']);
+    pi.stopCapture();
   });
 });

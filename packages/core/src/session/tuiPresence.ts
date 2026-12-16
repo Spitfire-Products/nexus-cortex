@@ -19,6 +19,12 @@ import { cortexUserConfigDir } from '../utils/cortexHome.js';
 
 export const PUSH_TITLE = '\x1b[22;0t';
 export const POP_TITLE = '\x1b[23;0t';
+/**
+ * An empty title (OSC 0 and OSC 2). Terminal.app does not honour the xterm title stack (CSI 22 / 23 t), so after the pop it kept our
+ * "neoncortex 50f7ab51" title; an empty title makes it fall back to its own (the shell / job name). Written BEFORE the pop: a terminal that
+ * restores the stack then shows the restored title, one that does not shows its default.
+ */
+export const CLEAR_TITLE = '\x1b]0;\x07\x1b]2;\x07';
 
 /** CORTEX_TUI_TITLE: on unless explicitly off, and only for a real terminal. */
 export function resolveTuiTitle(env: NodeJS.ProcessEnv = process.env, isTTY: boolean = !!process.stdout.isTTY): boolean {
@@ -91,6 +97,8 @@ export interface TuiPresenceOptions {
   write?: (s: string) => void;
   pid?: number;
   now?: () => number;
+  /** The process whose exit signals restore the title (tests pass a fake). */
+  proc?: Pick<NodeJS.Process, 'once' | 'removeListener' | 'listenerCount' | 'kill' | 'pid'>;
 }
 
 /** One per TUI process. `update` is cheap and idempotent: it only writes when the session id changed. */
@@ -105,7 +113,7 @@ export class TuiPresence {
   constructor(opts: TuiPresenceOptions) {
     this.o = {
       cwd: process.cwd(), env: process.env, isTTY: !!process.stdout.isTTY, write: (s: string) => { try { process.stdout.write(s); } catch { /* ignore */ } },
-      pid: process.pid, now: Date.now, ...opts,
+      pid: process.pid, now: Date.now, proc: process, ...opts,
     } as any;
     this.startedAt = new Date(this.o.now()).toISOString();
   }
@@ -130,7 +138,7 @@ export class TuiPresence {
     this.session = id;
     if (!this.started) {
       this.started = true;
-      if (resolveTuiTitle(this.o.env, this.o.isTTY)) { this.o.write(PUSH_TITLE); this.titled = true; }
+      if (resolveTuiTitle(this.o.env, this.o.isTTY)) { this.o.write(PUSH_TITLE); this.titled = true; this.restoreOnSignals(); }
     }
     if (this.titled) this.o.write(setTitleSequence(titleText(this.o.bin, id)));
     this.writeState();
@@ -140,7 +148,26 @@ export class TuiPresence {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    if (this.titled) this.o.write(POP_TITLE);
+    if (this.titled) this.o.write(CLEAR_TITLE + POP_TITLE);
+    for (const [sig, fn] of this.sigHandlers) { try { this.o.proc.removeListener(sig, fn); } catch { /* ignore */ } }
+    this.sigHandlers = [];
     try { fs.rmSync(this.file(), { force: true }); } catch { /* ignore */ }
+  }
+
+  private sigHandlers: Array<[NodeJS.Signals, () => void]> = [];
+
+  /**
+   * Ctrl+C / SIGTERM / SIGHUP end the process without a normal exit path: put the title back first, then let the signal do what it would have
+   * done (when nothing else listens for it, send it again with the default action).
+   */
+  private restoreOnSignals(): void {
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as NodeJS.Signals[]) {
+      const fn = (): void => {
+        this.stop();
+        if (this.o.proc.listenerCount(sig) === 0) { try { this.o.proc.kill(this.o.proc.pid, sig); } catch { /* ignore */ } }
+      };
+      this.sigHandlers.push([sig, fn]);
+      try { this.o.proc.once(sig, fn); } catch { /* ignore */ }
+    }
   }
 }

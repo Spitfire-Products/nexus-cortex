@@ -8,7 +8,7 @@
  * @module ink-ui/commands/slashCommands
  */
 
-import { slashCommandRegistry } from '@nexus-cortex/core';
+import { slashCommandRegistry, rankSlashEntries, type SlashEntry } from '@nexus-cortex/core';
 
 /**
  * Flatten commands with their full paths for search
@@ -18,6 +18,7 @@ export interface FlatCommand {
   fullPath: string;      // e.g., "/models switch"
   command: string;       // e.g., "models"
   subcommand?: string;   // e.g., "switch"
+  altName?: string;
   description: string;
   category: string;
 }
@@ -35,6 +36,7 @@ export function getFlatCommands(): FlatCommand[] {
     flat.push({
       fullPath: `/${cmd.name}`,
       command: cmd.name,
+      altName: cmd.altName,
       description: cmd.description,
       category: cmd.category,
     });
@@ -108,23 +110,10 @@ export function searchCommands(query: string): FlatCommand[] {
     return getFlatCommands();
   }
 
+  // One ranking for both apps (core rankSlashEntries): exact, prefix, word start, contains, letters in order, description word.
   const flat = getFlatCommands();
-  const results: Array<{ cmd: FlatCommand; score: number }> = [];
-
-  for (const cmd of flat) {
-    // Match against fullPath (without /)
-    const pathWithoutSlash = cmd.fullPath.slice(1);
-    const score = fuzzyMatch(q, pathWithoutSlash);
-
-    if (score > 0) {
-      results.push({ cmd, score });
-    }
-  }
-
-  // Sort by score descending
-  results.sort((a, b) => b.score - a.score);
-
-  return results.map(r => r.cmd);
+  const entries = flat.map(c => ({ ...c, name: c.command, sub: c.subcommand } as FlatCommand & SlashEntry));
+  return rankSlashEntries(q, entries);
 }
 
 /**

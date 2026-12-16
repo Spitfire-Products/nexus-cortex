@@ -53,7 +53,12 @@ import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@n
 import { isModelFacingTool, modelFacingToolLine, TuiPresence } from '@nexus-cortex/core';
 import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, keymapKey, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
-import { decideMidTurn, midTurnHint, decideIdleCtrlC } from '@nexus-cortex/core';
+import { decideMidTurn, midTurnHint, decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, installInternalLogFilter, type IdleExitArm } from '@nexus-cortex/core';
+import {
+  KeyTokenizer, applyEditKey, moveVertical, PasteStore, shouldCollapsePaste, pasteAtoms, decideIdleEsc,
+  ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS, INTERRUPTED_LINE, BRACKETED_PASTE_ON, BRACKETED_PASTE_OFF, noSlashMatchLine,
+  type InputEvent, type KeyEvent, type EditState,
+} from '@nexus-cortex/core';
 import { mergeAppendOnly, type PrintedLedger } from './appendOnly.js';
 import { HistoryStatic } from './HistoryStatic.js';
 import { takeEarlyInput } from './earlyInput.js';
@@ -98,7 +103,7 @@ export interface CortexAppProps {
 /** True while the "/" command menu is open: Tab belongs to the menu (complete), never to the reasoning toggle. */
 const slashMenuOpen = { current: false };
 /** The input box tells the app whether it holds text (Ctrl+C at an idle prompt clears it first) and how to clear it. */
-const composerBridge: { hasText: boolean; clear: () => void } = { hasText: false, clear: () => {} };
+const composerBridge: { hasText: boolean; clear: () => void; showHint: (text: string | null) => void } = { hasText: false, clear: () => {}, showHint: () => {} };
 /** Ink paints at most every 50 ms (20 fps) and a throttled frame can still be queued: wait this long so a frame drawn after a state change has reached the terminal. */
 const FRAME_SETTLE_MS = 110;
 const settleFrame = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, FRAME_SETTLE_MS));
@@ -577,7 +582,7 @@ MessageDisplay.displayName = 'MessageDisplay';
  *
  * Wrapped in React.memo to prevent re-renders from parent state changes
  */
-const EnhancedInput: React.FC<{
+export const EnhancedInput: React.FC<{
   /** prefillProvenance (§5.1): how this submission relates to the ghost prefill —
    *  'none' (never rendered since last submit) | 'shown' (rendered, typed
    *  independently) | 'inserted' (Tab/→-accepted, with or without edits). */
@@ -588,9 +593,14 @@ const EnhancedInput: React.FC<{
   prefillValue?: string | null;
   /** Text typed before the box existed (start-up): put into the box once, cursor at its end. */
   initialText?: string;
-}> = React.memo(({ onSubmit, disabled, placeholder = 'Type your message...', userMessages, prefillValue, initialText }) => {
-  const { width: terminalWidth } = useTerminalSize();
+  /** A turn is running: Esc belongs to the app (it cancels the turn), not to this box. */
+  streaming?: boolean;
+}> = React.memo(({ onSubmit, disabled, placeholder = 'Type your message...', userMessages, prefillValue, initialText, streaming = false }) => {
+  const { width: terminalWidth, height: terminalHeight } = useTerminalSize();
   const { stdin } = useStdin();
+  // The box grows with the text up to this many lines, then scrolls inside (the cursor line stays in view)
+  const capLines = Math.max(3, Math.min(10, terminalHeight - 10));
+  const topLineRef = useRef(0);
 
   // Use our simple input buffer (state is managed internally)
   const bufferRef = useRef<InputBuffer | null>(null);
@@ -641,7 +651,9 @@ const EnhancedInput: React.FC<{
   const [cursorRow, cursorCol] = buffer.cursor;
   const showSuggestions = suggestions.length > 0 && text.startsWith('/');
   composerBridge.hasText = text.length > 0;
-  composerBridge.clear = () => { buffer.setText(''); setSuggestions([]); setSuggestionIndex(0); setHistoryIndex(-1); setOriginalValue(''); triggerUpdate(); };
+  composerBridge.showHint = (t) => setExitHintText(t);
+  composerBridge.clear = () => { buffer.setText(''); pastes.clear(); setSuggestions([]); setSuggestionIndex(0); setHistoryIndex(-1); setOriginalValue(''); triggerUpdate(); };
+  const noMatchLine = !isMultiLine && text.startsWith('/') && text.length > 1 && !/\s/.test(text) && suggestions.length === 0 ? noSlashMatchLine(text) : null;
   slashMenuOpen.current = showSuggestions; // the app-level Tab (extended reasoning) must not fire while Tab completes a command here
 
   // Update suggestions when text changes
@@ -662,92 +674,54 @@ const EnhancedInput: React.FC<{
   const stateRef = useRef({ historyIndex, originalValue, suggestions, suggestionIndex, text, cursorRow, lineCount });
   stateRef.current = { historyIndex, originalValue, suggestions, suggestionIndex, text, cursorRow, lineCount };
 
-  // Flag to skip useInput when we've handled a paste
-  const skipNextInputRef = useRef(false);
+  // ---- keyboard ------------------------------------------------------------------------------------------------------------------------
+  // Bytes -> keys in the core tokenizer (several keys in one read, a paste of any size, a key cut across reads, UTF-8 cut across reads) and
+  // every editing key through the core line editor, exactly as fuzzycortex does. Ink's own useInput stays for the other components; this
+  // composer reads the stream itself (Ink delivers one chunk as one key, which is what broke batched keys and pastes).
+  const tokenizer = useRef(new KeyTokenizer()).current;
+  const pastes = useRef(new PasteStore()).current;
+  const killRef = useRef('');
+  const lastEscHintRef = useRef(0);
+  const escHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [escHint, setEscHint] = useState(false);
+  const [exitHintText, setExitHintText] = useState<string | null>(null);   // "Press Ctrl+C again to exit" (set from the app-level key handler)
+  const streamingRef = useRef(streaming);
+  streamingRef.current = streaming;
+  const editOpts = useMemo(() => ({ atoms: pasteAtoms }), []);
 
   // Enable bracketed paste mode when component mounts
   useEffect(() => {
     if (disabled) return;
-    // Enable bracketed paste mode
-    process.stdout.write('\x1b[?2004h');
-    return () => {
-      // Disable bracketed paste mode on cleanup
-      process.stdout.write('\x1b[?2004l');
-    };
+    process.stdout.write(BRACKETED_PASTE_ON);
+    return () => { process.stdout.write(BRACKETED_PASTE_OFF); };
   }, [disabled]);
 
-  // Raw stdin handling ONLY for bracketed paste detection
-  // Regular keys are handled by useInput below
-  useEffect(() => {
-    if (!stdin || disabled) return;
+  const showEscHint = useCallback((on: boolean) => {
+    setEscHint(on);
+    if (escHintTimer.current) { clearTimeout(escHintTimer.current); escHintTimer.current = null; }
+    if (on) escHintTimer.current = setTimeout(() => { escHintTimer.current = null; lastEscHintRef.current = 0; setEscHint(false); }, ESC_CLEAR_WINDOW_MS);
+  }, []);
 
-    const handleData = (data: string) => {
-      // Check for bracketed paste (escape sequence wrapped)
-      // Format: \x1b[200~ ... content ... \x1b[201~
-      if (data.includes('\x1b[200~')) {
-        const startIdx = data.indexOf('\x1b[200~');
-        const endIdx = data.indexOf('\x1b[201~');
-        if (endIdx !== -1) {
-          const pasteContent = data.slice(startIdx + 6, endIdx);
-          // Normalize line endings
-          const cleanedPaste = pasteContent
-            .replace(/\r\n/g, '\n')
-            .replace(/\r/g, '\n')
-            .replace(/\n+$/, '');
-          buffer.insert(cleanedPaste, { isPaste: true });
-          if (stateRef.current.historyIndex !== -1) {
-            setHistoryIndex(-1);
-          }
-          // Set flag to skip useInput processing for a short time
-          // This prevents the double-processing issue
-          skipNextInputRef.current = true;
-          setTimeout(() => { skipNextInputRef.current = false; }, 50);
-          triggerUpdate();
-          return;
-        }
-      }
+  const resetComposition = useCallback(() => {
+    pastes.clear();
+    setHistoryIndex(-1);
+    setOriginalValue('');
+    setSuggestions([]);
+    setSuggestionIndex(0);
+  }, [pastes]);
 
-      // Heuristic: If data contains multiple characters including newlines,
-      // and it doesn't start with escape sequences, treat it as a paste.
-      const looksLikePaste = data.length > 1 &&
-        !data.startsWith('\x1b') &&
-        (data.includes('\n') || data.includes('\r')) &&
-        data.replace(/[\r\n]/g, '').length > 0;
-
-      if (looksLikePaste) {
-        const cleanedPaste = data
-          .replace(/\r\n/g, '\n')
-          .replace(/\r/g, '\n')
-          .replace(/\n+$/, '');
-        buffer.insert(cleanedPaste, { isPaste: true });
-        if (stateRef.current.historyIndex !== -1) {
-          setHistoryIndex(-1);
-        }
-        skipNextInputRef.current = true;
-        setTimeout(() => { skipNextInputRef.current = false; }, 50);
-        triggerUpdate();
-      }
-      // All other input is handled by useInput below
-    };
-
-    stdin.on('data', handleData);
-    return () => {
-      stdin.removeListener('data', handleData);
-    };
-  }, [stdin, disabled, buffer, triggerUpdate]);
-
-  // Use Ink's useInput for all keyboard handling (it properly parses escape sequences)
-  useInput((input, key) => {
-    if (disabled) return;
-
-    // Skip if we just handled a paste via raw stdin
-    if (skipNextInputRef.current) return;
-
+  const handleKey = useCallback((ev: KeyEvent) => {
     const state = stateRef.current;
+    const k = ev.key;
     const showingSuggestions = state.suggestions.length > 0 && buffer.text.startsWith('/');
+    const edited = () => { if (state.historyIndex !== -1) setHistoryIndex(-1); triggerUpdate(); };
 
-    // Submit on Enter
-    if (key.return) {
+    // Esc ends the "esc again" window for every other key
+    if (k !== 'escape' && lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
+
+    // Submit on Enter (a backslash right before the cursor makes it a line break instead)
+    if (k === 'enter' && !ev.alt && !ev.shift && !ev.ctrl) {
       if (showingSuggestions) {
         const selected = state.suggestions[state.suggestionIndex];
         if (selected) {
@@ -756,11 +730,13 @@ const EnhancedInput: React.FC<{
           // can still anchor the next real message after e.g. /model).
           onSubmit(selected.fullPath, 'none');
           buffer.setText('');
-          setSuggestions([]);
-          setSuggestionIndex(0);
-          setHistoryIndex(-1);
-          setOriginalValue('');
+          resetComposition();
         }
+      } else if (buffer.text.slice(0, buffer.cursorIndex()).endsWith('\\')) {
+        const idx = buffer.cursorIndex();
+        buffer.replace(buffer.text.slice(0, idx - 1) + '\n' + buffer.text.slice(idx), idx);
+        edited();
+        return;
       } else if (buffer.text.trim()) {
         // §5.1 provenance of this submission relative to the ghost prefill
         const provenance: 'none' | 'shown' | 'inserted' = ghostInsertedRef.current
@@ -768,24 +744,20 @@ const EnhancedInput: React.FC<{
           : ghostSeenRef.current ? 'shown' : 'none';
         ghostSeenRef.current = false;
         ghostInsertedRef.current = false;
-        onSubmit(buffer.text, provenance);
+        const sent = pastes.expand(buffer.text);   // a collapsed paste is sent in full
+        onSubmit(sent, provenance);
         buffer.setText('');
-        setHistoryIndex(-1);
-        setOriginalValue('');
-        setSuggestions([]);
-        setSuggestionIndex(0);
+        resetComposition();
         if (ghostText) setGhostText(null);
       }
       triggerUpdate();
       return;
     }
 
-    // Tab handling
-    if (key.tab) {
-      if (key.shift) {
-        // Shift+Tab handled at app level
-        return;
-      }
+    // Tab: complete the command / accept the prediction. (Shift+Tab and plain Tab with nothing to complete are the app's: reasoning /
+    // auto-approve live in the app-level handler.)
+    if (k === 'tab') {
+      if (ev.shift) return;
       if (showingSuggestions) {
         const selected = state.suggestions[state.suggestionIndex];
         if (selected) {
@@ -803,200 +775,119 @@ const EnhancedInput: React.FC<{
       return;
     }
 
-    // Up arrow
-    if (key.upArrow) {
+    // Esc (core decideIdleEsc, same rule as fuzzycortex). A running turn is cancelled by the app-level handler; this composer only closes what
+    // is open here: the prediction, the "/" menu, a history walk — and otherwise asks for a second Esc before it throws text away.
+    if (k === 'escape') {
+      if (ghostText) { setGhostText(null); triggerUpdate(); return; }
+      if (showingSuggestions) { setSuggestions([]); setSuggestionIndex(0); triggerUpdate(); return; }
+      if (state.historyIndex !== -1) { setHistoryIndex(-1); buffer.setText(state.originalValue); triggerUpdate(); return; }
+      if (streamingRef.current) return;
+      const now = Date.now();
+      const action = decideIdleEsc({ hasText: buffer.text.length > 0, menuOpen: false, lastHintMs: lastEscHintRef.current, nowMs: now });
+      if (action === 'hint') { lastEscHintRef.current = now; showEscHint(true); }
+      else if (action === 'clear') { buffer.setText(''); lastEscHintRef.current = 0; showEscHint(false); resetComposition(); triggerUpdate(); }
+      return;
+    }
+
+    // Up / Down: the menu, then the text (line by line), then the history
+    if ((k === 'up' || k === 'down') && !ev.alt && !ev.ctrl && !ev.shift) {
       if (showingSuggestions) {
-        setSuggestionIndex(i => Math.max(0, i - 1));
+        if (k === 'up') setSuggestionIndex(i => Math.max(0, i - 1));
+        else setSuggestionIndex(i => Math.min(state.suggestions.length - 1, i + 1));
         return;
       }
-
-      // At top line (or single line)
-      if (state.lineCount === 1 || state.cursorRow === 0) {
-        // If cursor is not at beginning, first move to beginning
-        if (buffer.cursor[1] > 0) {
-          buffer.moveHome();
-          triggerUpdate();
-          return;
-        }
-        // Cursor already at beginning - scroll through history
+      const r = applyEditKey({ text: buffer.text, cursor: buffer.cursorIndex() }, ev, editOpts);
+      if (r.handled) { buffer.replace(r.state.text, r.state.cursor); triggerUpdate(); return; }
+      if (k === 'up') {
         if (userMessages.length === 0) return;
         if (state.historyIndex === -1) {
           setOriginalValue(buffer.text);
           setHistoryIndex(0);
-          const newText = userMessages[userMessages.length - 1] || '';
-          buffer.setText(newText);
+          buffer.replace(userMessages[userMessages.length - 1] || '', 0);   // cursor at the start: the next Up walks on to the older entry (as in fuzzycortex)
         } else if (state.historyIndex < userMessages.length - 1) {
           const newIndex = state.historyIndex + 1;
           setHistoryIndex(newIndex);
-          const newText = userMessages[userMessages.length - 1 - newIndex] || '';
-          buffer.setText(newText);
+          buffer.replace(userMessages[userMessages.length - 1 - newIndex] || '', 0);
         }
         triggerUpdate();
         return;
       }
-      // Move cursor up in multiline
-      buffer.moveUp();
+      // Down at the very end: newer history, then what was being typed
+      if (state.historyIndex === -1) return;
+      if (state.historyIndex === 0) { setHistoryIndex(-1); buffer.setText(state.originalValue); }
+      else { const newIndex = state.historyIndex - 1; setHistoryIndex(newIndex); buffer.setText(userMessages[userMessages.length - 1 - newIndex] || ''); }
       triggerUpdate();
       return;
     }
 
-    // Down arrow
-    if (key.downArrow) {
-      if (showingSuggestions) {
-        setSuggestionIndex(i => Math.min(state.suggestions.length - 1, i + 1));
-        return;
-      }
-
-      // At bottom line (or single line)
-      if (state.lineCount === 1 || state.cursorRow === state.lineCount - 1) {
-        const currentLineLength = buffer.lines[buffer.cursor[0]]?.length || 0;
-        // If cursor is not at end, first move to end
-        if (buffer.cursor[1] < currentLineLength) {
-          buffer.moveEnd();
-          triggerUpdate();
-          return;
-        }
-        // Cursor already at end - scroll through history (if in history mode)
-        if (state.historyIndex === -1) return;
-        if (state.historyIndex === 0) {
-          setHistoryIndex(-1);
-          buffer.setText(state.originalValue);
-        } else {
-          const newIndex = state.historyIndex - 1;
-          setHistoryIndex(newIndex);
-          const newText = userMessages[userMessages.length - 1 - newIndex] || '';
-          buffer.setText(newText);
-        }
-        triggerUpdate();
-        return;
-      }
-      // Move cursor down in multiline
-      buffer.moveDown();
-      triggerUpdate();
-      return;
-    }
-
-    // Left arrow
-    if (key.leftArrow) {
-      if (key.ctrl) {
-        buffer.moveWordLeft();
-      } else {
-        buffer.moveLeft();
-      }
-      triggerUpdate();
-      return;
-    }
-
-    // Right arrow
-    if (key.rightArrow) {
-      const atEnd = buffer.cursor[0] === buffer.lines.length - 1
-        && buffer.cursor[1] >= (buffer.lines[buffer.cursor[0]] || '').length;
+    // The right arrow at the end of the text accepts the prediction
+    if (k === 'right' && !ev.alt && !ev.ctrl) {
+      const atEnd = buffer.cursorIndex() >= buffer.text.length;
       if (atEnd && ghostText) {
         buffer.setText(buffer.text + ghostText);
         ghostInsertedRef.current = true;
         setGhostText(null);
-      } else if (key.ctrl) {
-        buffer.moveWordRight();
-      } else {
-        buffer.moveRight();
+        triggerUpdate();
+        return;
       }
+    }
+
+    // Ctrl+Z - undo (the buffer's own history)
+    if (ev.ctrl && !ev.alt && k === 'z') { buffer.undo(); triggerUpdate(); return; }
+
+    // Alt/Ctrl + Up/Down: five lines
+    if ((k === 'up' || k === 'down') && (ev.alt || ev.ctrl)) {
+      let st: EditState = { text: buffer.text, cursor: buffer.cursorIndex() };
+      for (let n = 0; n < 5; n++) { const r = moveVertical(st, k); if (!r.moved) break; st = r.state; }
+      buffer.replace(st.text, st.cursor);
       triggerUpdate();
       return;
     }
 
-    // Option+Delete (Alt+Backspace) - delete word to the left
-    // On Mac, Option+Delete sends \x17 (ETB) or the meta flag is set
-    if ((key.meta && (key.delete || key.backspace || input === '\x7f')) || input === '\x17') {
-      buffer.deleteWordLeft();
-      if (state.historyIndex !== -1) setHistoryIndex(-1);
-      triggerUpdate();
-      return;
-    }
+    // Every other key: the shared line editor (moves, deletes, kills, Ctrl+J, Alt+Enter, Home/End, word moves)
+    const r = applyEditKey({ text: buffer.text, cursor: buffer.cursorIndex(), kill: killRef.current }, ev, editOpts);
+    if (!r.handled) return;
+    killRef.current = r.state.kill ?? killRef.current;
+    if (r.state.text !== buffer.text) { ghostText && setGhostText(null); buffer.replace(r.state.text, r.state.cursor); edited(); }
+    else { buffer.replace(r.state.text, r.state.cursor); triggerUpdate(); }
+  }, [buffer, ghostText, onSubmit, userMessages, triggerUpdate, resetComposition, showEscHint, editOpts]);
 
-    // Mac Delete key (⌫) - deletes character to the LEFT of cursor
-    // Ink sets key.delete=true for Mac Delete key, so treat ALL delete as backspace
-    if (key.delete || key.backspace || input === '\x7f' || input === '\b') {
-      buffer.backspace();
-      if (state.historyIndex !== -1) setHistoryIndex(-1);
-      triggerUpdate();
-      return;
-    }
+  const handleText = useCallback((text: string, isPaste: boolean) => {
+    if (lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
+    let clean = '';
+    for (const ch of text.replace(/\t/g, '  ')) { const c = ch.codePointAt(0) ?? 0; if ((c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) || c === 0x0a) clean += ch; }
+    if (isPaste) clean = clean.replace(/\n+$/, '');
+    if (!clean) return;
+    if (ghostText) setGhostText(null);
+    const ins = isPaste && shouldCollapsePaste(clean) ? pastes.add(clean) : clean;
+    buffer.insert(ins, { isPaste });
+    if (stateRef.current.historyIndex !== -1) setHistoryIndex(-1);
+    triggerUpdate();
+  }, [buffer, ghostText, pastes, triggerUpdate, showEscHint]);
 
-    // Escape
-    if (key.escape) {
-      if (ghostText) {
-        setGhostText(null);
-      } else if (showingSuggestions) {
-        setSuggestions([]);
-        setSuggestionIndex(0);
-      } else if (state.historyIndex !== -1) {
-        setHistoryIndex(-1);
-        buffer.setText(state.originalValue);
-      } else if (buffer.text) {
-        buffer.setText('');
+  useEffect(() => {
+    if (!stdin || disabled) return;
+    const dispatch = (ev: InputEvent) => {
+      if (ev.kind === 'key') handleKey(ev);
+      else handleText(ev.text, ev.kind === 'paste');
+    };
+    const onData = (data: string | Buffer) => {
+      if (holdTimer.current) { clearTimeout(holdTimer.current); holdTimer.current = null; }
+      for (const ev of tokenizer.push(data)) dispatch(ev);
+      const pend = tokenizer.pending();
+      if (pend !== 'none') {
+        holdTimer.current = setTimeout(() => {
+          holdTimer.current = null;
+          for (const ev of tokenizer.flush()) dispatch(ev);
+        }, pend === 'escape' ? 30 : 1000);
       }
-      triggerUpdate();
-      return;
-    }
-
-    // Ctrl+J for newline
-    if (key.ctrl && input === 'j') {
-      buffer.newline();
-      if (state.historyIndex !== -1) setHistoryIndex(-1);
-      triggerUpdate();
-      return;
-    }
-
-    // Ctrl+A - move to start
-    if (key.ctrl && input === 'a') {
-      buffer.moveHome();
-      triggerUpdate();
-      return;
-    }
-
-    // Ctrl+E - move to end
-    if (key.ctrl && input === 'e') {
-      buffer.moveEnd();
-      triggerUpdate();
-      return;
-    }
-
-    // Ctrl+U - kill to start of line
-    if (key.ctrl && input === 'u') {
-      while (buffer.cursor[1] > 0) {
-        buffer.backspace();
-      }
-      if (state.historyIndex !== -1) setHistoryIndex(-1);
-      triggerUpdate();
-      return;
-    }
-
-    // Ctrl+K - kill to end of line
-    if (key.ctrl && input === 'k') {
-      const currentLine = buffer.lines[buffer.cursor[0]] || '';
-      while (buffer.cursor[1] < currentLine.length) {
-        buffer.delete();
-      }
-      if (state.historyIndex !== -1) setHistoryIndex(-1);
-      triggerUpdate();
-      return;
-    }
-
-    // Ctrl+Z - undo
-    if (key.ctrl && input === 'z') {
-      buffer.undo();
-      triggerUpdate();
-      return;
-    }
-
-    // Regular character input (not control keys)
-    if (input && !key.ctrl && !key.meta) {
-      if (ghostText) setGhostText(null);
-      buffer.insert(input);
-      if (state.historyIndex !== -1) setHistoryIndex(-1);
-      triggerUpdate();
-    }
-  }, { isActive: !disabled });
+    };
+    stdin.on('data', onData);
+    return () => {
+      stdin.removeListener('data', onData);
+      if (holdTimer.current) { clearTimeout(holdTimer.current); holdTimer.current = null; }
+    };
+  }, [stdin, disabled, tokenizer, handleKey, handleText]);
 
   // Render text with cursor highlighting
   const renderContent = () => {
@@ -1021,6 +912,11 @@ const EnhancedInput: React.FC<{
       );
     }
 
+    // scroll window over the lines (stable while the cursor stays inside it)
+    let windowTop = Math.min(topLineRef.current, Math.max(0, lines.length - capLines));
+    if (cursorRow < windowTop) windowTop = cursorRow;
+    if (cursorRow >= windowTop + capLines) windowTop = cursorRow - capLines + 1;
+    topLineRef.current = windowTop;
     const isLastLine = (idx: number) => idx === lines.length - 1;
     const showGhostOnLine = (idx: number) =>
       ghostText && !disabled && isLastLine(idx) && idx === cursorRow
@@ -1029,6 +925,7 @@ const EnhancedInput: React.FC<{
     return (
       <Box flexDirection="column">
         {lines.map((line, lineIdx) => {
+          if (lineIdx < windowTop || lineIdx >= windowTop + capLines) return null;
           const isOnCursorLine = lineIdx === cursorRow;
 
           if (!isOnCursorLine || disabled) {
@@ -1103,12 +1000,21 @@ const EnhancedInput: React.FC<{
             History [{historyIndex + 1}/{userMessages.length}] • ↓ newer • Esc cancel
           </Text>
         )}
-        {!showSuggestions && isMultiLine && historyIndex === -1 && (
+        {!showSuggestions && noMatchLine && (
+          <Text dimColor>{noMatchLine}</Text>
+        )}
+        {!showSuggestions && exitHintText && (
+          <Box flexGrow={1} justifyContent="flex-end"><Text dimColor>{exitHintText}</Text></Box>
+        )}
+        {!showSuggestions && !exitHintText && !noMatchLine && escHint && historyIndex === -1 && (
+          <Box flexGrow={1} justifyContent="flex-end"><Text dimColor>{ESC_CLEAR_HINT}</Text></Box>
+        )}
+        {!showSuggestions && !exitHintText && !noMatchLine && !escHint && isMultiLine && historyIndex === -1 && (
           <Text dimColor>
-            {lineCount} lines • ←→↑↓ cursor • Ctrl+A/E home/end • Enter submit
+            {lineCount} lines • line {cursorRow + 1}{lineCount > capLines ? ` (showing ${topLineRef.current + 1}-${Math.min(lineCount, topLineRef.current + capLines)})` : ''} • ←→↑↓ cursor • Ctrl+A/E start/end • Enter send
           </Text>
         )}
-        {!showSuggestions && !isMultiLine && historyIndex === -1 && !ghostText && (
+        {!showSuggestions && !exitHintText && !noMatchLine && !escHint && !isMultiLine && historyIndex === -1 && !ghostText && (
           <Text dimColor>
             {keymapFooterHint('ink-app')}
           </Text>
@@ -1519,6 +1425,9 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   const { exit } = useApp();
   useStdout(); // Keep for potential future use
   const { width: terminalWidth, height: terminalHeight } = useTerminalSize();
+  // Internal log lines ("[INIT] ...", a failed optional auto-connect) stay off the screen in a terminal; full text with DEBUG=true. Installed
+  // here, after Ink has patched the console (it replaces the methods when it renders).
+  useEffect(() => installInternalLogFilter(), []);
 
   // Application state
   const [client, setClient] = useState<OrchestratorClient | null>(null);
@@ -1728,20 +1637,10 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   }, [history]);
   const printedLedgerRef = useRef<PrintedLedger | null>(null);
 
-  // Extract user messages from history for input history navigation
-  const userMessages = useMemo(() => {
-    return history
-      .filter((item): item is HistoryItem => item.type === MessageType.User)
-      .map(item => {
-        if ('userContent' in item && item.userContent) {
-          return typeof item.userContent === 'string'
-            ? item.userContent
-            : (item.userContent as any).text || '';
-        }
-        return '';
-      })
-      .filter(text => text.length > 0);
-  }, [history]);
+  // What was sent, for the Up / Down history of the box. (It used to be read from `history` items of type User, but a sent prompt lives there
+  // as an 'orchestrator' item, so the list was always empty and Up never recalled anything.)
+  const [sentHistory, setSentHistory] = useState<string[]>([]);
+  const userMessages: readonly string[] = sentHistory;
 
 
   // Option 2 in the approval dialog ENABLES auto-approve — it must never toggle it off (2026-11-14 operator: "I was having to continue to
@@ -2316,7 +2215,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
           // The list is decided in core (session/sessionListing.ts): this window's session and scheduled-job sessions are marked, the folder and
           // first prompt come from the record when it has them, and `/continue 2` shows the next page of 20.
-          const { resolveContext, JSONLHistoryStore, loadSessionPage, sessionPageFooter } = await import('@nexus-cortex/core');
+          const { resolveContext, JSONLHistoryStore, loadSessionPage, sessionPageFooter, sessionListHeader } = await import('@nexus-cortex/core');
           const context = resolveContext({ cwd: projectPath || process.cwd() });
           const historyStore = new JSONLHistoryStore({ baseDir: context.sessionsDir });
           const wantedPage = parseInt(String(raw.split(/\s+/)[1] ?? '1'), 10);
@@ -2335,7 +2234,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
             scheduled: r.scheduled,
             folder: r.folder,
           }));
-          setSessionPageHint(pageData.pageCount > 1 ? sessionPageFooter(pageData) : '');
+          setSessionPageHint([sessionListHeader(pageData), pageData.pageCount > 1 ? sessionPageFooter(pageData) : ''].filter(Boolean).join(' • '));
 
           setAvailableSessions(sessionDisplayInfos);
           setSessionsLoading(false);
@@ -2800,6 +2699,14 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     refreshOrchestratorHistory, // Refresh history after streaming completes
   );
 
+  const exitArmRef = useRef<IdleExitArm | null>(null);   // a first Ctrl+C / Ctrl+D on an empty box: the hint is up
+  const exitHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const armExit = useCallback((k: 'c' | 'd', now: number) => {
+    exitArmRef.current = { key: k, ms: now };
+    composerBridge.showHint(idleExitHint(k));
+    if (exitHintTimer.current) clearTimeout(exitHintTimer.current);
+    exitHintTimer.current = setTimeout(() => { exitHintTimer.current = null; exitArmRef.current = null; composerBridge.showHint(null); }, CTRL_C_EXIT_WINDOW_MS);
+  }, []);
   const lastCtrlCRef = useRef(0); // Ctrl+C mid-turn: first press interrupts, a second within 1 s exits
   const lastKeystrokeRef = useRef(Date.now());
   // Keyboard shortcuts
@@ -2812,6 +2719,8 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       else if (input && !key.ctrl && !key.meta && !key.escape) startupTextRef.current += input.replace(/[\r\n]+/g, ' ').replace(/[\u0000-\u001f\u007f]/g, '');
       return;
     }
+    // any key other than Ctrl+C / Ctrl+D cancels a pending exit
+    if (exitArmRef.current && !(key.ctrl && (input === 'c' || input === 'd'))) { exitArmRef.current = null; composerBridge.showHint(null); }
     // Tab - toggle extended reasoning (only for toggleable models); with the "/" menu open Tab completes the command instead
     if (key.tab && !key.shift) {
       if (slashMenuOpen.current) return;
@@ -2862,6 +2771,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       }
       if (streamingState === StreamingState.Streaming) {
         cancelOngoingRequest();
+        addItem({ type: MessageType.Info, infoContent: INTERRUPTED_LINE }, Date.now());   // Esc said nothing at all before; the same one line as Ctrl+C
         return;
       }
     }
@@ -2873,22 +2783,31 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       if (streamingState === StreamingState.Streaming && now - lastCtrlCRef.current >= 1000) {
         lastCtrlCRef.current = now;
         cancelOngoingRequest();
-        addItem({ type: MessageType.Info, infoContent: 'Interrupted' }, Date.now());
+        addItem({ type: MessageType.Info, infoContent: INTERRUPTED_LINE }, Date.now());
         return;
       }
-      // Idle prompt (core rule, same as fuzzycortex): text in the box -> the first press clears it and stays; an empty box, or a second
-      // press within a second, exits.
-      if (streamingState !== StreamingState.Streaming && decideIdleCtrlC(composerBridge.hasText, lastCtrlCRef.current, now) === 'clear') {
-        lastCtrlCRef.current = now;
-        composerBridge.clear();
-        return;
+      // Idle prompt (core decideIdleExit, same rule as fuzzycortex; owner decision 12-16 "double Ctrl+C"): text in the box -> the first press clears it
+      // and stays; on an EMPTY box the first press shows "Press Ctrl+C again to exit" for 2 s and a second press inside that window exits.
+      if (streamingState !== StreamingState.Streaming) {
+        const what = decideIdleExit('c', composerBridge.hasText, exitArmRef.current, now);
+        if (what === 'clear') { exitArmRef.current = null; composerBridge.showHint(null); composerBridge.clear(); return; }
+        if (what === 'arm') { armExit('c', now); return; }
       }
       requestExit();
       return;
     }
 
-    // Ctrl+E - toggle document previews (expand/collapse)
-    if (key.ctrl && input === 'e' && streamingState === StreamingState.Idle) {
+    // Ctrl+D on an EMPTY box: the same two-press exit (with text the composer deletes forward, as in a shell)
+    if (key.ctrl && input === 'd' && streamingState !== StreamingState.Streaming) {
+      const now = Date.now();
+      const what = decideIdleExit('d', composerBridge.hasText, exitArmRef.current, now);
+      if (what === 'arm') { armExit('d', now); return; }
+      if (what === 'exit') { requestExit(); return; }
+      return;
+    }
+
+    // Ctrl+O - toggle document previews (expand/collapse). Was Ctrl+E, which is "end of line" in the composer (and in fuzzycortex) now.
+    if (key.ctrl && input === 'o' && streamingState === StreamingState.Idle) {
       // Collect all document IDs from history
       const allDocIds: Array<{id: string, filePath: string}> = [];
       orchestratorHistory.forEach((msg: any) => {
@@ -2961,6 +2880,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
   // Handle message submission - stable callback for EnhancedInput memo
   const handleSubmit = useCallback(async (text: string, prefillProvenance: 'none' | 'shown' | 'inserted' = 'none') => {
+    if (text.trim()) setSentHistory((prev) => (prev[prev.length - 1] === text ? prev : [...prev.slice(-199), text]));
     // If currently streaming, queue the message for later (provenance rides
     // the queue — though ghosts only render at Idle, so it's near-always 'none')
     if (streamingStateRef.current === StreamingState.Streaming) {
@@ -3132,7 +3052,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         <Text bold color={Colors.AccentYellow}>Keyboard Shortcuts:</Text>
         <Text>  Tab             Toggle thinking display</Text>
         <Text>  Shift+Tab       Toggle auto-approve (YOLO)</Text>
-        <Text>  Ctrl+E          Expand/collapse document previews</Text>
+        <Text>  Ctrl+O          Expand/collapse document previews</Text>
         <Text>  ESC             Cancel streaming / Close dialogs</Text>
         <Text>  Ctrl+C          Exit</Text>
         <Text></Text>
@@ -3450,6 +3370,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         disabled={!!pendingApproval || showThemePicker || showModelPicker || showSecrets || showSignins || showSessionPicker || showSystemMessageManager}
         placeholder={streamingState === StreamingState.Streaming ? midTurnHint() : undefined}
         initialText={startupTextRef.current}
+        streaming={streamingState === StreamingState.Streaming}
         userMessages={userMessages}
         prefillValue={streamingState === StreamingState.Idle ? nextActionPrediction : null}
       />

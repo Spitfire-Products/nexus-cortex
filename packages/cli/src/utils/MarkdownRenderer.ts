@@ -38,6 +38,8 @@ export class MarkdownRenderer {
   private inCodeBlock: boolean = false;
   private codeBlockLanguage: string = '';
   private buffer: string = '';
+  /** Lines of a markdown table seen so far; drawn as aligned columns when the table ends (or at flush) */
+  private tableRows: string[] = [];
 
   constructor(options: MarkdownRenderOptions = {}) {
     this.theme = ThemeManager.getExtendedTheme();
@@ -57,6 +59,52 @@ export class MarkdownRenderer {
       return process.stdout.columns;
     }
     return this.options.maxWidth;
+  }
+
+  /** A rule one column short of the window: a rule exactly as wide as the window wraps and leaves a lone dash on its own row */
+  private ruleWidth(): number {
+    return Math.max(1, this.getCurrentWidth() - 1);
+  }
+
+  private static isTableLine(line: string): boolean {
+    const t = line.trim();
+    return t.length > 2 && t.startsWith('|') && t.endsWith('|') && t.indexOf('|', 1) !== -1 && t.indexOf('|', 1) < t.length;
+  }
+
+  /** Draw collected table rows as aligned columns within the window width (cells cut with an ellipsis when it cannot fit). */
+  private renderTable(): string {
+    const rows = this.tableRows; this.tableRows = [];
+    const strip = (str: string) => str.replace(/\x1b\[[0-9;]*m/g, '');
+    const split = (r: string) => { const t = r.trim().replace(/^\|/, '').replace(/\|$/, ''); return t.split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|')); };
+    const parsed = rows.map(split);
+    const isSep = (cells: string[]) => cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c));
+    const sepIdx = parsed.findIndex(isSep);
+    const header = sepIdx === 1 ? parsed[0]! : null;
+    const body = parsed.filter((c, i) => !(isSep(c) && i === sepIdx) && !(header && i === 0));
+    const all = header ? [header, ...body] : body;
+    const n = Math.max(...all.map(r => r.length));
+    const cells = all.map(r => Array.from({ length: n }, (_, i) => this.formatInline(r[i] ?? '')));
+    const widths = Array.from({ length: n }, (_, i) => Math.max(1, ...cells.map(r => strip(r[i]!).length)));
+    const room = this.getCurrentWidth() - 1 - this.options.indent.length - 3 * (n - 1);
+    // too wide: take columns from the widest down to a floor of 6 until it fits
+    let total = widths.reduce((a, b) => a + b, 0);
+    while (total > room) {
+      const i = widths.indexOf(Math.max(...widths));
+      if (widths[i]! <= 6) break;
+      widths[i]!--; total--;
+    }
+    const cut = (c: string, w: number) => {
+      const plain = strip(c);
+      if (plain.length <= w) return c + ' '.repeat(w - plain.length);
+      return plain.slice(0, Math.max(0, w - 1)) + '…';
+    };
+    const sep = this.theme.dimmed(' │ ');
+    const lines = cells.map((r, ri) => this.options.indent + r.map((c, i) => {
+      const t = cut(c, widths[i]!);
+      return header && ri === 0 ? chalk.bold(t) : t;
+    }).join(sep).replace(/\s+$/, ''));
+    if (header) lines.splice(1, 0, this.options.indent + this.theme.dimmed(widths.map(w => '─'.repeat(w)).join('─┼─')));
+    return lines.join('\n');
   }
 
   /**
@@ -79,19 +127,29 @@ export class MarkdownRenderer {
       this.buffer = '';
     }
 
-    return lines.map(line => this.formatLine(line)).join('\n');
+    const out: string[] = [];
+    lines.forEach((line, idx) => {
+      if (!this.inCodeBlock && MarkdownRenderer.isTableLine(line)) { this.tableRows.push(line); return; }
+      // the empty piece after a closing newline is only the terminator: it does not end a table that may continue in the next chunk
+      const terminator = idx === lines.length - 1 && line === '' && chunk.endsWith('\n');
+      if (this.tableRows.length && !terminator) out.push(this.renderTable());
+      out.push(this.formatLine(line));
+    });
+    return out.join('\n');
   }
 
   /**
    * Flush any remaining buffered content
    */
   flush(): string {
+    const out: string[] = [];
+    if (this.buffer && !this.inCodeBlock && MarkdownRenderer.isTableLine(this.buffer)) { this.tableRows.push(this.buffer); this.buffer = ''; }
+    if (this.tableRows.length) out.push(this.renderTable());
     if (this.buffer) {
-      const formatted = this.formatLine(this.buffer);
+      out.push(this.formatLine(this.buffer));
       this.buffer = '';
-      return formatted;
     }
-    return '';
+    return out.join('\n');
   }
 
   /**
@@ -104,12 +162,12 @@ export class MarkdownRenderer {
         // Start of code block
         this.inCodeBlock = true;
         this.codeBlockLanguage = line.trim().substring(3).trim();
-        return this.theme.dimmed('─'.repeat(this.getCurrentWidth()));
+        return this.theme.dimmed('─'.repeat(this.ruleWidth()));
       } else {
         // End of code block
         this.inCodeBlock = false;
         this.codeBlockLanguage = '';
-        return this.theme.dimmed('─'.repeat(this.getCurrentWidth()));
+        return this.theme.dimmed('─'.repeat(this.ruleWidth()));
       }
     }
 
@@ -171,7 +229,7 @@ export class MarkdownRenderer {
 
     // Horizontal rules - no indent, full width
     if (line.trim().match(/^[-*_]{3,}$/)) {
-      return this.theme.dimmed('─'.repeat(this.getCurrentWidth()));
+      return this.theme.dimmed('─'.repeat(this.ruleWidth()));
     }
 
     // Regular text with inline formatting and word wrapping
@@ -309,5 +367,6 @@ export class MarkdownRenderer {
     this.inCodeBlock = false;
     this.codeBlockLanguage = '';
     this.buffer = '';
+    this.tableRows = [];
   }
 }

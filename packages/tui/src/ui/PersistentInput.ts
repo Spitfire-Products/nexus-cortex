@@ -10,7 +10,11 @@
  * When stdout is not a terminal the composer is not drawn and the old behaviour (spinner on the cursor line, keystrokes captured silently) applies.
  */
 
-import { decideMidTurn, midTurnHint } from '@nexus-cortex/core';
+import {
+  decideMidTurn, midTurnHint, KeyTokenizer, applyEditKey, PasteStore, shouldCollapsePaste, pasteAtoms,
+  type InputEvent, type KeyEvent,
+} from '@nexus-cortex/core';
+import { enableBracketedPaste, disableBracketedPaste } from './bracketedPaste.js';
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -62,6 +66,10 @@ export class PersistentInput {
   private isStreaming: boolean = false;
   private inputHandler: ((data: Buffer) => void) | null = null;
   private currentInput: string = '';
+  private kill: string = '';
+  private pastes = new PasteStore();
+  private tokenizer = new KeyTokenizer();
+  private holdTimer: ReturnType<typeof setTimeout> | null = null;
   private spinnerTimer: ReturnType<typeof setInterval> | null = null;
   private spinnerFrame: number = 0;
   private spinnerStartTime: number = 0;
@@ -104,7 +112,9 @@ export class PersistentInput {
       }
     }
     process.stdin.resume();
+    enableBracketedPaste();
 
+    this.tokenizer = new KeyTokenizer();
     this.inputHandler = (data: Buffer) => this.handleInput(data);
     process.stdin.on('data', this.inputHandler);
     this.installComposer();
@@ -192,7 +202,7 @@ export class PersistentInput {
       this.lastStatusCells = stringCells(`${frame} ${this.spinnerPhase} ${elapsed}`);
       return `\x1b[2m${frame} ${this.spinnerPhase} \x1b[0m\x1b[2m${elapsed}\x1b[0m`;
     }
-    this.lastStatusCells = Math.min(w - 1, 72);
+    this.lastStatusCells = Math.max(1, w - 1);   // follows the window like every other rule (was capped at 72: narrower rules were left in the scrollback)
     return `\x1b[2m${'\u2500'.repeat(this.lastStatusCells)}\x1b[0m`;
   }
 
@@ -282,6 +292,8 @@ export class PersistentInput {
   stopCapture(): void {
     this.isStreaming = false;
     this.uninstallComposer();
+    if (this.holdTimer) { clearTimeout(this.holdTimer); this.holdTimer = null; }
+    disableBracketedPaste();
 
     if (this.inputHandler) {
       try {
@@ -306,13 +318,39 @@ export class PersistentInput {
   }
 
   /**
-   * Handle keystrokes during streaming
+   * Handle keystrokes during streaming. Bytes become keys in the core tokenizer (several keys in one read, a paste, a key cut across reads);
+   * the typed line is edited by the shared line editor with the cursor kept at the end of the single row (Ctrl+U, Ctrl+W, Alt+Backspace,
+   * Backspace work; moves have no cursor to move).
    */
   private handleInput(data: Buffer): void {
-    const str = data.toString();
+    if (this.holdTimer) { clearTimeout(this.holdTimer); this.holdTimer = null; }
+    for (const ev of this.tokenizer.push(data)) this.handleEvent(ev);
+    const pend = this.tokenizer.pending();
+    if (pend !== 'none') {
+      this.holdTimer = setTimeout(() => {
+        this.holdTimer = null;
+        for (const ev of this.tokenizer.flush()) this.handleEvent(ev);
+      }, pend === 'escape' ? 30 : 1000);
+    }
+  }
 
+  private handleEvent(ev: InputEvent): void {
+    if (ev.kind === 'text' || ev.kind === 'paste') {
+      let text = '';
+      for (const ch of ev.text.replace(/\t/g, '  ')) { const c = ch.codePointAt(0) ?? 0; if ((c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) || c === 0x0a) text += ch; }
+      if (ev.kind === 'paste') { text = text.replace(/\n+$/, ''); if (shouldCollapsePaste(text)) text = this.pastes.add(text); }
+      if (!text) return;
+      this.currentInput += text;
+      this.refreshInputRow();
+      return;
+    }
+    this.handleKey(ev);
+  }
+
+  private handleKey(ev: KeyEvent): void {
+    const k = ev.key;
     // Ctrl+C - clean exit (let the signal handler in interactive.ts handle cleanup)
-    if (str === '\x03') {
+    if (ev.ctrl && !ev.alt && k === 'c') {
       if (this.options.onInterrupt?.()) return;
       this.stopCapture();
       // Emit SIGINT to trigger proper cleanup handlers
@@ -321,45 +359,32 @@ export class PersistentInput {
     }
 
     // Escape - signal abort
-    if (str === '\x1b' && str.length === 1) {
+    if (k === 'escape') {
       if (this.options.onEscape) {
         this.options.onEscape();
       }
       return;
     }
 
-    // Tab - toggle thinking
-    if (str === '\x09') {
-      if (this.options.onToggleThinking) {
-        this.options.onToggleThinking();
-      }
+    // Tab - toggle thinking; Shift+Tab - toggle auto-approve (one thing each)
+    if (k === 'tab') {
+      if (ev.shift) { this.options.onToggleAutoApprove?.(); }
+      else { this.options.onToggleThinking?.(); }
       return;
     }
 
-    // Shift+Tab - toggle auto-approve
-    if (str === '\x1b[Z') {
-      if (this.options.onToggleAutoApprove) {
-        this.options.onToggleAutoApprove();
-      }
+    // Ctrl+O - toggle document expand/collapse (was Ctrl+E: Ctrl+E is "end of line" in every composer now)
+    if (ev.ctrl && !ev.alt && k === 'o') {
+      this.options.onToggleDocuments?.();
       return;
     }
-
-    // Ctrl+E - toggle document expand/collapse
-    if (str === '\x05') {
-      if (this.options.onToggleDocuments) {
-        this.options.onToggleDocuments();
-      }
-      return;
-    }
-
-    // Any other escape sequence (arrow keys, Home, End, ...) is not text
-    if (str.startsWith('\x1b')) return;
 
     // Enter - queue the current input if any
-    if (str === '\r' || str === '\n') {
+    if (k === 'enter' && !ev.alt && !ev.shift) {
       if (this.currentInput.trim()) {
-        const line = this.currentInput;
+        const line = this.pastes.expand(this.currentInput);
         this.currentInput = '';
+        this.pastes.clear();
         this.refreshInputRow();
         // A slash command typed mid-turn is never chat: it waits for the turn to end (or is refused) and says so in one line.
         // `run-now` is not offered here — this REPL's command handlers re-open the prompt, which must not happen while a turn streams.
@@ -385,20 +410,13 @@ export class PersistentInput {
       return;
     }
 
-    // Backspace
-    if (str === '\x7f' || str === '\b') {
-      this.currentInput = this.currentInput.slice(0, -1);
-      this.refreshInputRow();
-      return;
-    }
-
-    // Regular characters - accumulate for potential queue
-    for (const char of str) {
-      if (char >= ' ' && char < '\x7f') {
-        this.currentInput += char;
-      }
-    }
-    this.refreshInputRow();
+    // Everything else that edits the line: the shared line editor, cursor at the end
+    const before = this.currentInput;
+    const r = applyEditKey({ text: before, cursor: before.length, kill: this.kill }, ev, { atoms: pasteAtoms });
+    if (!r.handled) return;
+    this.currentInput = r.state.text;
+    this.kill = r.state.kill ?? this.kill;
+    if (this.currentInput !== before) this.refreshInputRow();
   }
 
   private notifyLine(text: string): void {
@@ -411,8 +429,9 @@ export class PersistentInput {
    * Text that was typed but not submitted. Returned once and cleared; the prompt that opens next starts with it in its input line.
    */
   takeUnsubmitted(): string {
-    const text = this.currentInput;
+    const text = this.pastes.expand(this.currentInput);
     this.currentInput = '';
+    this.pastes.clear();
     return text;
   }
 

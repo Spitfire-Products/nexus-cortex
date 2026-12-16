@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   SESSION_PAGE_SIZE, sessionAge, isScheduledOrigin, displayFolder, promptPreview, firstPromptOfLines, readFirstPrompt,
-  buildSessionPage, formatSessionRowLines, sessionPageFooter, loadSessionPage, rowTags, type SessionListItem,
+  buildSessionPage, formatSessionRowLines, sessionPageFooter, loadSessionPage, rowTags, sessionListHeader, type SessionListItem,
 } from '../sessionListing.js';
 import { JSONLHistoryStore } from '../JSONLHistoryStore.js';
 
@@ -127,5 +127,52 @@ describe('loadSessionPage over a real store (scratch dir)', () => {
     fs.writeFileSync(f, JSON.stringify({ type: 'user', message: { content: 'head ask' } }) + '\n' + 'x'.repeat(300_000));
     expect(await readFirstPrompt(f)).toBe('head ask');
     expect(await readFirstPrompt(path.join(dir, 'missing.jsonl'))).toBeUndefined();
+  });
+});
+
+describe('this window\'s own session (A0-3)', () => {
+  it('a current id with no row says so in the header', () => {
+    const page = buildSessionPage([mk(1), mk(2)], { currentSessionId: 'ffffffff-0000-0000-0000-000000000000', now: NOW });
+    expect(page.windowSessionListed).toBe(false);
+    expect(sessionListHeader(page)).toBe('this window: new session, nothing saved yet');
+  });
+  it('a current id that has a row: no header (the row carries the mark)', () => {
+    const items = [mk(1), mk(2)];
+    const page = buildSessionPage(items, { currentSessionId: items[0]!.sessionId, now: NOW });
+    expect(page.windowSessionListed).toBe(true); expect(sessionListHeader(page)).toBe('');
+  });
+  it('no current id at all: no header', () => expect(sessionListHeader(buildSessionPage([mk(1)], { now: NOW }))).toBe(''));
+});
+
+describe('folder and model of a session written by the orchestrator (workspace file) are listed (A0-3)', () => {
+  let dir: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'listing-meta-')); });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const SID = '11111111-2222-3333-4444-555555555555';
+  const writeSession = () => fs.writeFileSync(path.join(dir, `${SID}.jsonl`), JSON.stringify({ type: 'user', message: { role: 'user', content: 'hello there' } }) + '\n');
+
+  it('4.141.44 layout: title in the flat file, cwd / origin / model only in the workspace file -> the merged read has all of them', async () => {
+    writeSession();
+    fs.writeFileSync(path.join(dir, `${SID}.meta.json`), JSON.stringify({ title: 'hello', sessionId: SID }));
+    fs.mkdirSync(path.join(dir, '-work-proj'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '-work-proj', `${SID}.meta.json`), JSON.stringify({ cwd: '/work/proj', origin: 'new', currentModel: 'deepseek-v4-flash' }));
+    const store = new JSONLHistoryStore({ baseDir: dir });
+    const meta: any = await store.loadMetadataMerged(SID);
+    expect(meta).toMatchObject({ title: 'hello', cwd: '/work/proj', origin: 'new', currentModel: 'deepseek-v4-flash' });
+    const page = await loadSessionPage(store, { now: NOW, home: '/home/x' });
+    expect(page.rows[0]).toMatchObject({ folder: '/work/proj', model: 'deepseek-v4-flash', title: 'hello' });
+  });
+  it('the flat file wins where both have a field', async () => {
+    writeSession();
+    fs.writeFileSync(path.join(dir, `${SID}.meta.json`), JSON.stringify({ title: 'flat', cwd: '/flat' }));
+    fs.mkdirSync(path.join(dir, '-work-proj'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '-work-proj', `${SID}.meta.json`), JSON.stringify({ title: 'ws', cwd: '/ws', currentModel: 'm' }));
+    const meta: any = await new JSONLHistoryStore({ baseDir: dir }).loadMetadataMerged(SID);
+    expect(meta).toMatchObject({ title: 'flat', cwd: '/flat', currentModel: 'm' });
+  });
+  it('an old session with no metadata anywhere is still listed, with no folder', async () => {
+    writeSession();
+    const page = await loadSessionPage(new JSONLHistoryStore({ baseDir: dir }), { now: NOW });
+    expect(page.rows[0]!.folder).toBeUndefined();
   });
 });

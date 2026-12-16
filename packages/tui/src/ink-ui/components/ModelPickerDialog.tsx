@@ -12,6 +12,7 @@
 import React, { useState, useMemo } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
+import { filterModels, ellipsize } from '@nexus-cortex/core';
 import type { ModelDisplayInfo } from '@nexus-cortex/core';
 
 export interface ModelPickerDialogProps {
@@ -38,14 +39,17 @@ export interface ModelPickerDialogProps {
  * Uses Static for the list to prevent re-render glitches.
  */
 export const ModelPickerDialog: React.FC<ModelPickerDialogProps> = ({
-  models,
+  models: allModels,
   currentModelId,
   onSelect,
   onCancel,
   loading = false,
 }) => {
+  // Type to filter (core filterModels): retired / beta / transport-twin cards are hidden, the model in use stays
+  const [query, setQuery] = useState('');
+  const models = useMemo(() => filterModels(allModels, query, currentModelId), [allModels, query, currentModelId]);
   const [selectedIndex, setSelectedIndex] = useState(() => {
-    const idx = models.findIndex(m => m.id === currentModelId);
+    const idx = filterModels(allModels, '', currentModelId).findIndex(m => m.id === currentModelId);
     return Math.max(0, idx);
   });
 
@@ -64,20 +68,28 @@ export const ModelPickerDialog: React.FC<ModelPickerDialogProps> = ({
       return;
     }
 
-    const num = parseInt(input, 10);
-    if (num >= 1 && num <= 9 && num <= models.length) {
-      setSelectedIndex(num - 1);
-      return;
-    }
-
     if (key.return && selectedModel) {
       onSelect(selectedModel.id);
       return;
     }
 
     if (key.escape) {
+      // the first Esc clears what was typed, the next one closes
+      if (query) { setQuery(''); setSelectedIndex(0); return; }
       onCancel();
       return;
+    }
+
+    if (key.backspace || key.delete) {
+      setQuery(q => Array.from(q).slice(0, -1).join(''));
+      setSelectedIndex(0);
+      return;
+    }
+
+    // any other printable text is the filter
+    if (input && !key.ctrl && !key.meta && !key.tab && !key.return) {
+      const clean = input.replace(/[\u0000-\u001f\u007f]/g, '');
+      if (clean) { setQuery(q => q + clean); setSelectedIndex(0); }
     }
   });
 
@@ -148,8 +160,9 @@ export const ModelPickerDialog: React.FC<ModelPickerDialogProps> = ({
     >
       <Box marginBottom={1}>
         <Text color={Colors.AccentBlue} bold>
-           Select Model ({models.length} available)
+           Select Model ({models.length}{query ? ` of ${allModels.length}` : ' available'})
         </Text>
+        {query !== '' && <Text color={Colors.AccentCyan}>  filter: {query}</Text>}
         {loading && <Text dimColor> loading...</Text>}
       </Box>
 
@@ -166,13 +179,14 @@ export const ModelPickerDialog: React.FC<ModelPickerDialogProps> = ({
             )}
             {aboveCount === 0 && <Text> </Text>}
 
+            {models.length === 0 && <Text dimColor>  No models match "{query}"</Text>}
             {displayRows.map((row) => (
               <Text key={row.key}>
                 <Text color={row.isSelected ? Colors.AccentCyan : undefined} bold={row.isSelected}>
                   {row.isSelected ? '❯ ' : ' '}
                 </Text>
                 <Text color={row.isSelected ? Colors.AccentCyan : (row.isCurrent ? Colors.AccentGreen : undefined)}>
-                  {(row.model.displayName || row.model.id).slice(0, 32)}
+                  {ellipsize(row.model.displayName || row.model.id, 32)}
                 </Text>
                 {row.model.supportsReasoning && <Text color={Colors.AccentPurple}> ⚡</Text>}
                 {row.isCurrent && <Text dimColor> ●</Text>}
@@ -212,7 +226,7 @@ export const ModelPickerDialog: React.FC<ModelPickerDialogProps> = ({
       )}
 
       <Box marginTop={1}>
-        <Text dimColor>↑↓ navigate • Enter select • Esc cancel</Text>
+        <Text dimColor>type to filter • ↑↓ navigate • Enter select • Esc {query ? 'clear filter' : 'cancel'}</Text>
       </Box>
     </Box>
   );
