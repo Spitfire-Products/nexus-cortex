@@ -561,11 +561,11 @@ program
 // never printed; the library it calls cannot return one.
 program
   .command('browser-secrets [action] [args...]')
-  .description('Saved browser sessions (metadata only): list [--json] | import [--browser <b[:profile]>] [site...] [--sensitive] | grant <site> | clear <site> | revoke <site>')
+  .description('Saved browser sessions (metadata only): list [--json] | import [--browser <b[:profile]>] [site...] [--sensitive] | refresh <site> [--browser <b[:profile]>] [--sensitive] | grant <site> | clear <site> | revoke <site>')
   .option('--json', 'machine-readable output')
   .option('--session', '(refused here: a "this session" grant lives in the running agent — use /signins in the TUI)')
-  .option('--browser <spec>', 'import: chrome | brave | edge | arc | chromium, optionally :<profile dir or name> (default chrome)')
-  .option('--sensitive', 'import: also import named sensitive sites (banking, email/identity, government, health, payments, passwords)')
+  .option('--browser <spec>', 'import / refresh: chrome | brave | edge | arc | chromium, optionally :<profile dir or name> (import default: chrome; refresh default: the profile the site was imported from)')
+  .option('--sensitive', 'import / refresh: also take named sensitive sites (banking, email/identity, government, health, payments, passwords)')
   .action(async (action: string | undefined, args: string[], options) => {
     const { runBrowserSecrets } = await import('./commands/browser-secrets/index.js');
     process.exit(await runBrowserSecrets(action ?? 'list', args ?? [], { json: !!options.json || !!program.opts().json, session: !!options.session, browser: options.browser, sensitive: !!options.sensitive }));

@@ -13,6 +13,8 @@ export interface BrowserSecretsCliOptions {
 
 const pad = (s: string, n: number): string => (s.length >= n ? s : s + ' '.repeat(n - s.length));
 const when = (ms: number): string => new Date(ms).toISOString();
+/** Is a person at this terminal? ONE rule for every verb that reads a browser's cookies (import, refresh): stdin AND stdout are TTYs. */
+const atTerminal = (options: BrowserSecretsCliOptions): boolean => options.isTTY ?? (!!process.stdin.isTTY && !!process.stdout.isTTY);
 
 export async function runBrowserSecrets(
   action: string,
@@ -28,11 +30,12 @@ export async function runBrowserSecrets(
     console.log(`${pad('SITE', 28)} ${pad('COOKIES', 8)} ${pad('IMPORTED', 24)} GRANT`);
     for (const r of rows) {
       // early warning (11-16): EXPIRED / expires <date> within 14 days; refreshed = last write-back of the browser's refreshed cookies
-      const flag = r.expired ? '  EXPIRED — re-import' : r.expiringSoon && r.expiresAt ? `  expires ${new Date(r.expiresAt * 1000).toISOString().slice(0, 10)} — re-import soon` : '';
+      const flag = r.expired ? '  EXPIRED — refresh' : r.expiringSoon && r.expiresAt ? `  expires ${new Date(r.expiresAt * 1000).toISOString().slice(0, 10)} — refresh soon` : '';
       const fresh = r.refreshedAt ? `  refreshed ${when(r.refreshedAt)}` : '';
       console.log(`${pad(r.site, 28)} ${pad(String(r.cookieCount), 8)} ${pad(when(r.importedAt), 24)} ${r.grant}${flag}${fresh}`);
     }
     console.log('\nValues are never shown. `session` grants live in the agent process, so they read as none/always here.');
+    if (rows.some((r) => r.expired || r.expiringSoon)) console.log('A site whose sign-in was rolled or is expiring: `cortex browser-secrets refresh <site>` re-reads it from the browser and keeps its grant.');
     return 0;
   }
 
@@ -48,8 +51,7 @@ export async function runBrowserSecrets(
   if (action === 'import') {
     // A person at the keyboard only: an agent running this through its shell would read the user's browsing list and choose what to
     // import. (On macOS the Keychain's own Allow dialog for "<Browser> Safe Storage" is the second consent step, at the decrypt.)
-    const tty = options.isTTY ?? (!!process.stdin.isTTY && !!process.stdout.isTTY);
-    if (!tty) { console.error('cortex browser-secrets import runs only at a terminal (a person picks the sites) — it is refused from scripts and agents'); return 2; }
+    if (!atTerminal(options)) { console.error('cortex browser-secrets import runs only at a terminal (a person picks the sites) — it is refused from scripts and agents'); return 2; }
     const { findChromeProfiles, pickChromeProfile, listImportableSites, importChromeSites } = await import('@nexus-cortex/core');
     let profile;
     try { profile = pickChromeProfile(findChromeProfiles(), options.browser ?? 'chrome'); }
@@ -78,6 +80,32 @@ export async function runBrowserSecrets(
     } catch (e) { console.error((e as Error).message); return 1; }
   }
 
+  if (action === 'refresh') {
+    // A sign-in was rolled (or is about to expire): re-read the site from the browser profile it came from, replace its cookies, keep its grant.
+    // The SAME guard as import — a person at a terminal chooses what is read from the browser; an agent's shell cannot — and the same
+    // acknowledgement for a sensitive site (--sensitive). One site at a time, and only that site is decrypted.
+    if (!atTerminal(options)) { console.error('cortex browser-secrets refresh runs only at a terminal (a person picks what is read from the browser) — it is refused from scripts and agents'); return 2; }
+    const site = args.find((a) => !a.startsWith('--'));
+    if (!site) { console.error('usage: cortex browser-secrets refresh <site> [--browser <b[:profile]>] [--sensitive]'); return 2; }
+    const { refreshBrowserSecret, findChromeProfiles, pickChromeProfile } = await import('@nexus-cortex/core');
+    try {
+      let profile;
+      if (options.browser) profile = pickChromeProfile(findChromeProfiles(), options.browser);
+      const r = await refreshBrowserSecret(site, { allowSensitive: !!options.sensitive, ...(profile ? { profile } : {}) });
+      if (r.status === 'needs-profile') {
+        console.error(`${r.site}: ${r.reason}.`);
+        const all = findChromeProfiles();
+        if (all.length) console.error(`profiles here: ${all.map((p) => `${p.browser}:${p.profile} (${p.name})`).join(', ')}\nname the one to read: cortex browser-secrets refresh ${r.site} --browser <browser:profile>`);
+        return 1;
+      }
+      if (options.json) { console.log(JSON.stringify({ site: r.site, cookies: r.cookies, skipped: r.skipped, profile: r.profile, grant: r.row.grant, expired: r.row.expired }, null, 2)); return 0; }
+      console.log(`${r.site}: ${r.cookies} cookie(s) refreshed from ${r.profile}${r.skipped ? `, ${r.skipped} skipped (could not be decrypted or restored exactly)` : ''}; grant kept: ${r.row.grant}.`);
+      if (r.row.expired) console.log('It still reads as expired: sign in to the site in that browser first, then refresh again.');
+      console.log('Values are never shown.');
+      return 0;
+    } catch (e) { console.error((e as Error).message); return 1; }
+  }
+
   if (action === 'grant' || action === 'clear') {
     // vault T4: a person at the keyboard grants a site ahead of a scheduled task ('always' — the floor then loads it with nobody asked),
     // or clears it. 'this session' lives in the AGENT process, so a separate CLI process cannot make one — use /signins in the TUI.
@@ -92,6 +120,6 @@ export async function runBrowserSecrets(
     } catch (e) { console.error((e as Error).message); return 1; }
   }
 
-  console.error('usage: cortex browser-secrets list [--json] | import [--browser <b[:profile]>] [site...] [--sensitive] | grant <site> | clear <site> | revoke <site>');
+  console.error('usage: cortex browser-secrets list [--json] | import [--browser <b[:profile]>] [site...] [--sensitive] | refresh <site> [--browser <b[:profile]>] [--sensitive] | grant <site> | clear <site> | revoke <site>');
   return 2;
 }

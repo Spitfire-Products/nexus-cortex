@@ -32,7 +32,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { execFileSync } from 'child_process';
 import { createRequire } from 'module';
-import { putSite, sessionVaultPath, siteExpiresAt, type SiteEntry, type VaultCookie } from './sessionVault.js';
+import { putSite, getSiteForRelease, sessionVaultPath, siteExpiresAt, type SiteEntry, type VaultCookie } from './sessionVault.js';
 import { PUBLIC_SUFFIXES } from './sessionRelease.js';
 
 export type ChromeBrowserId = 'chrome' | 'brave' | 'edge' | 'arc' | 'chromium';
@@ -70,6 +70,8 @@ export interface ImportOptions {
   getPassword?: (browser: ChromeBrowserId, version: 'v10' | 'v11') => string | null;
   /** Import sensitive sites too (the CLI's explicit --sensitive). Default false: they are refused with the reason. */
   allowSensitive?: boolean;
+  /** A refresh of a site that is already saved: keep its stored web storage (an import replaces the whole entry, storage included). */
+  carryStorage?: boolean;
   vaultFile?: string;
   env?: NodeJS.ProcessEnv;
   now?: number;
@@ -149,6 +151,16 @@ export function pickChromeProfile(profiles: ChromeProfile[], spec = 'chrome'): C
   const hit = mine.find((x) => x.profile === p || x.name === p);
   if (!hit) throw new Error(`no ${b} profile "${p}" — have: ${mine.map((x) => `${x.profile} (${x.name})`).join(', ')}`);
   return hit;
+}
+
+/**
+ * The profile a vault entry was imported from: its recorded `source` ('chrome:Default', written by every import) matched against the profiles
+ * found on this machine. The recorded text is only ever COMPARED with `<browser>:<profile directory>` of a profile this machine reports — it
+ * is never used as a path. undefined = the profile is gone or the record names something else (a refresh then asks the person for a profile).
+ */
+export function profileForSource(source: string, profiles: readonly ChromeProfile[]): ChromeProfile | undefined {
+  const s = String(source ?? '').trim();
+  return s ? profiles.find((p) => p.source === s) : undefined;
 }
 
 // ── the database copy ───────────────────────────────────────────────────────
@@ -298,7 +310,12 @@ export async function importChromeSites(profile: ChromeProfile, sites: string[],
     if (!got) { result.refused.push({ site, reason: `no cookies for ${site} in ${profile.source}` }); continue; }
     if (!got.cookies.length) { result.refused.push({ site, reason: `none of its ${got.skipped} cookie(s) could be decrypted (the Safe Storage key was refused or not found)` }); continue; }
     const exp = siteExpiresAt(got.cookies);   // latest real expiry (sessionVault) — the earliest made a site read "expired" in minutes
-    const entry: SiteEntry = { site, cookies: got.cookies, source: profile.source, importedAt: now, ...(exp !== undefined ? { expiresAt: exp } : {}) };
+    let storage: Record<string, string> | undefined;
+    if (o.carryStorage) {
+      try { const old = getSiteForRelease(site, o.vaultFile ?? sessionVaultPath(), o.env ?? process.env).storage; if (old && Object.keys(old).length) storage = old; }
+      catch { /* nothing saved yet, or the vault is locked (putSite below then refuses with that reason) */ }
+    }
+    const entry: SiteEntry = { site, cookies: got.cookies, source: profile.source, importedAt: now, ...(exp !== undefined ? { expiresAt: exp } : {}), ...(storage ? { storage } : {}) };
     try { putSite(entry, o.vaultFile ?? sessionVaultPath(), o.env ?? process.env); }
     catch (e) { result.refused.push({ site, reason: (e as Error).message }); continue; }
     result.imported.push({ site, cookies: got.cookies.length, skipped: got.skipped });

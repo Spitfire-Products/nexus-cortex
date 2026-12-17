@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ComposerUndo, undoInit, undoRecord, undoUndo, undoRedo, undoKeyAction, editKindFor, undoReset, undoBreak, type UndoSnapshot } from '../undoHistory.js';
+import { ComposerUndo, undoInit, undoRecord, undoUndo, undoRedo, undoKeyAction, editKindFor, undoReset, undoBreak, MAC_OPTION_Z_CHAR, type UndoSnapshot } from '../undoHistory.js';
 import { tokenizeKeys, applyEditKey, PasteStore, pasteAtoms, shouldCollapsePaste, type EditState, type InputEvent } from '../index.js';
 
 /** Drive a composer the way the TUIs do: bytes -> events -> core line editor -> observe; Ctrl+Z / redo keys go to the history. */
@@ -11,7 +11,7 @@ function rig(initial = '', opts?: { pauseMs?: number; cap?: number }) {
   const feed = (bytes: string, dt = 10) => {
     for (const ev of tokenizeKeys(bytes)) {
       now += dt;
-      const act = undoKeyAction(ev);
+      const act = u.keyAction(ev);
       if (act) { const s = act === 'undo' ? u.undo() : u.redo(); if (s) st = { ...st, text: s.text, cursor: s.cursor }; continue; }
       let ins: InputEvent = ev;
       if (ev.kind === 'paste' && shouldCollapsePaste(ev.text)) ins = { kind: 'paste', text: pastes.add(ev.text), bracketed: true };
@@ -201,5 +201,50 @@ describe('undoHistory: a composer driven by bytes (table)', () => {
     const r = rig(); for (let i = 0; i < 250; i++) r.feed(`\x1b[200~p${i}\x1b[201~`);
     let n = 0; while (r.u.canUndo) { r.feed('\x1a'); n++; }
     expect(n).toBe(200);
+  });
+});
+
+// ── macOS fallback (field check 2026-12-17): iTerm2's default profile / Terminal.app type Option+Z as the character Ω, not as Alt+Z ──
+describe('undoHistory: Option+Z typed as Ω is redo while there is something to redo', () => {
+  const text = (t: string): InputEvent => ({ kind: 'text', text: t });
+  it('the character is U+03A9, and only a lone typed Ω with something to redo is a key', () => {
+    expect(MAC_OPTION_Z_CHAR).toBe('\u03A9');
+    expect(undoKeyAction(text('\u03A9'), true)).toBe('redo');
+    expect(undoKeyAction(text('\u03A9'), false)).toBeNull();          // nothing to redo: it is just a character
+    expect(undoKeyAction(text('\u03A9'))).toBeNull();                 // the old one-argument call never sees it as a key
+    expect(undoKeyAction(text('\u2126'), true)).toBe('redo');         // the Ohm sign folds to Ω (NFC)
+    for (const t of ['a\u03A9', '\u03A9a', '\u03A9\u03A9', 'z', '\u00B8', '']) expect(undoKeyAction(text(t), true), JSON.stringify(t)).toBeNull();
+    expect(undoKeyAction({ kind: 'paste', text: '\u03A9', bracketed: true }, true)).toBeNull();   // a pasted Ω is never a key
+  });
+  it('the keys that were already redo / undo are unchanged by the flag', () => {
+    for (const canRedo of [false, true]) {
+      expect(undoKeyAction(tokenizeKeys('\x1bz')[0]!, canRedo)).toBe('redo');
+      expect(undoKeyAction(tokenizeKeys('\x1a')[0]!, canRedo)).toBe('undo');
+      expect(undoKeyAction(tokenizeKeys('z')[0] ?? text('z'), canRedo)).toBeNull();
+    }
+  });
+  it('ComposerUndo.keyAction follows its own redo list', () => {
+    const u = new ComposerUndo();
+    expect(u.keyAction(text('\u03A9'))).toBeNull();
+    u.observe({ text: 'one ', cursor: 4 }, 'paste', 10); u.undo();
+    expect(u.canRedo).toBe(true); expect(u.keyAction(text('\u03A9'))).toBe('redo');
+    u.redo(); expect(u.keyAction(text('\u03A9'))).toBeNull();
+  });
+  it('a composer driven by bytes: Ω walks forward after an undo; with nothing to redo it is typed', () => {
+    const r = rig(); r.feed('one '); r.feed('two');
+    r.feed('\x1a\x1a'); expect(r.text).toBe('');
+    r.feed('\u03A9'); expect(r.text).toBe('one ');
+    r.feed('\u03A9'); expect(r.text).toBe('one two');
+    r.feed('\u03A9'); expect(r.text).toBe('one twoΩ');                 // nothing left to redo: a real Ω goes into the box
+    r.feed('\x1a'); expect(r.text).toBe('one two');                   // and it is one undoable step like any typed character
+  });
+  it('a new edit after an undo drops the redo list, so a later Ω is typed again', () => {
+    const r = rig(); r.feed('one '); r.feed('two'); r.feed('\x1a'); r.feed('X'); r.feed('\u03A9');
+    expect(r.text).toBe('one XΩ');
+  });
+  it('Alt+Z (ESC z) and Ω agree', () => {
+    const a = rig(); a.feed('one '); a.feed('two'); a.feed('\x1a'); a.feed('\x1bz');
+    const b = rig(); b.feed('one '); b.feed('two'); b.feed('\x1a'); b.feed('\u03A9');
+    expect(b.text).toBe(a.text); expect(b.text).toBe('one two');
   });
 });

@@ -163,7 +163,7 @@ export {
   type EditState, type EditOptions, type EditResult as LineEditResult,
 } from './lineEditor.js';
 export {
-  ComposerUndo, undoInit, undoReset, undoBreak, undoRecord, undoUndo, undoRedo, undoKeyAction, editKindFor, UNDO_CAP, UNDO_PAUSE_MS,
+  ComposerUndo, undoInit, undoReset, undoBreak, undoRecord, undoUndo, undoRedo, undoKeyAction, editKindFor, UNDO_CAP, UNDO_PAUSE_MS, MAC_OPTION_Z_CHAR,
   type UndoSnapshot, type UndoKind, type UndoOptions, type UndoState, type UndoStep,
 } from './undoHistory.js';
 export { decideIdleEsc, rightAlignedHint, ESC_CLEAR_WINDOW_MS, ESC_CLEAR_HINT, INTERRUPTED_LINE, type IdleEscAction, type IdleEscState } from './idleKeys.js';

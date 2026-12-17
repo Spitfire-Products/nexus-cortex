@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { initialSigninsState, signinsReduce, grantLabel, type SigninRow } from './signinsModel.js';
+import { initialSigninsState, signinsReduce, grantLabel, askRefreshProfile, refreshHint, type SigninRow } from './signinsModel.js';
 
 const rows: SigninRow[] = [
   { site: 'example.org', cookieCount: 2, importedAt: 1, expired: false, grant: 'none' },
@@ -125,5 +125,71 @@ describe('signins site picker', () => {
     expect(visibleWindow(300, 250, 15)).toEqual({ start: 243, end: 258 });
     expect(visibleWindow(300, 299, 15)).toEqual({ start: 285, end: 300 });
     for (const sel of [0, 7, 8, 150, 292, 299]) { const w = visibleWindow(300, sel, 15); expect(sel >= w.start && sel < w.end).toBe(true); expect(w.end - w.start).toBe(15); }
+  });
+});
+
+// ── r = refresh the highlighted site (operator 12-17: a credential was rolled — re-read it from its browser, keep its grant) ──
+describe('signinsModel refresh (r)', () => {
+  const list: SigninRow[] = [
+    { site: 'example.org', cookieCount: 2, importedAt: 1, expired: true, grant: 'none' },
+    { site: 'github.com', cookieCount: 5, importedAt: 2, expired: false, expiringSoon: true, grant: 'always' },
+    { site: 'chase.com', cookieCount: 1, importedAt: 3, expired: false, grant: 'session', sensitive: true },
+  ];
+  const at = (sel: number) => ({ ...initialSigninsState(), sel });
+  it('r refreshes the SELECTED row at once (no confirmation), keeps the selection and the list', () => {
+    const r = signinsReduce(at(1), { ch: 'r' }, list);
+    expect(r.effect).toEqual({ kind: 'refresh', site: 'github.com', allowSensitive: false });
+    expect(r.state).toEqual({ mode: { k: 'list' }, sel: 1 });
+  });
+  it('a site flagged sensitive asks first: only y refreshes, with the acknowledgement; any other key cancels', () => {
+    const ask = signinsReduce(at(2), { ch: 'r' }, list);
+    expect(ask.effect.kind).toBe('none'); expect(ask.state.mode).toEqual({ k: 'confirm-refresh', site: 'chase.com' });
+    expect(signinsReduce(ask.state, { ch: 'y' }, list).effect).toEqual({ kind: 'refresh', site: 'chase.com', allowSensitive: true });
+    expect(signinsReduce(ask.state, { ch: 'y' }, list).state.mode.k).toBe('list');
+    for (const key of [{ ch: 'n' }, { ch: 'r' }, { ch: '', escape: true }, { ch: '', enter: true }]) {
+      const c = signinsReduce(ask.state, key, list);
+      expect(c.effect.kind, JSON.stringify(key)).toBe('none'); expect(c.state.mode.k).toBe('list');
+    }
+  });
+  it('an unknown site / an empty list: r has no effect', () => {
+    expect(signinsReduce(initialSigninsState(), { ch: 'r' }, []).effect).toEqual({ kind: 'none' });
+    expect(signinsReduce(at(0), { ch: 'R' }, list).effect.kind).toBe('none');          // only the lower-case key
+  });
+  it('a selection past a shrunken list is clamped before r acts (after a delete)', () => {
+    expect(signinsReduce(at(9), { ch: 'r' }, list.slice(0, 2)).effect).toEqual({ kind: 'refresh', site: 'github.com', allowSensitive: false });
+  });
+  it('the grant keys, delete and import are unchanged', () => {
+    expect(signinsReduce(at(0), { ch: 'a' }, list).effect).toEqual({ kind: 'grant', site: 'example.org', scope: 'always' });
+    expect(signinsReduce(at(0), { ch: 'd' }, list).state.mode).toEqual({ k: 'confirm-delete', site: 'example.org' });
+    expect(signinsReduce(at(0), { ch: 'i' }, list).effect).toEqual({ kind: 'load-profiles' });
+  });
+  it('the profile step (the recorded browser profile is gone): ↑↓ move in bounds, Enter refreshes with that profile, Esc goes back', () => {
+    const data = { profiles: [{ label: 'Google Chrome — A (chrome:Default)' }, { label: 'Brave — B (brave:Default)' }] };
+    let s = askRefreshProfile(at(1), 'github.com', false);
+    expect(s.mode).toEqual({ k: 'refresh-profile', site: 'github.com', psel: 0, allowSensitive: false });
+    s = signinsReduce(s, { ch: '', down: true }, list, data).state;
+    s = signinsReduce(s, { ch: '', down: true }, list, data).state;
+    expect(s.mode).toMatchObject({ psel: 1 });
+    const go = signinsReduce(s, { ch: '', enter: true }, list, data);
+    expect(go.effect).toEqual({ kind: 'refresh', site: 'github.com', allowSensitive: false, profile: 1 });
+    expect(go.state.mode.k).toBe('list');
+    expect(signinsReduce(s, { ch: '', escape: true }, list, data).state.mode.k).toBe('list');
+    expect(signinsReduce(s, { ch: '', escape: true }, list, data).effect.kind).toBe('none');
+    expect(signinsReduce(s, { ch: 'r' }, list, data).effect.kind).toBe('none');           // keys that mean nothing here do nothing
+    expect(signinsReduce(askRefreshProfile(at(0), 'example.org', false), { ch: '', enter: true }, list, {}).effect.kind).toBe('none');   // no profiles loaded
+  });
+  it('the sensitive acknowledgement given before the profile step carries through it', () => {
+    const data = { profiles: [{ label: 'Google Chrome — A (chrome:Default)' }] };
+    const ask = signinsReduce(at(2), { ch: 'r' }, list);
+    const yes = signinsReduce(ask.state, { ch: 'y' }, list);
+    expect(yes.effect).toEqual({ kind: 'refresh', site: 'chase.com', allowSensitive: true });
+    const s = askRefreshProfile(yes.state, 'chase.com', true);   // the library said needs-profile: the component asks for one
+    expect(signinsReduce(s, { ch: '', enter: true }, list, data).effect).toEqual({ kind: 'refresh', site: 'chase.com', allowSensitive: true, profile: 0 });
+  });
+  it('an expired or expiring row shows the hint "r refresh"; any other row none', () => {
+    expect(refreshHint(list[0]!)).toBe('r refresh');       // expired
+    expect(refreshHint(list[1]!)).toBe('r refresh');       // expiring soon
+    expect(refreshHint(list[2]!)).toBe('');
+    expect(refreshHint({ expired: false })).toBe('');
   });
 });

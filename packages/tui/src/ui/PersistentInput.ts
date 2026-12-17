@@ -11,7 +11,7 @@
  */
 
 import {
-  decideMidTurn, midTurnHint, KeyTokenizer, applyEditKey, PasteStore, shouldCollapsePaste, pasteAtoms, ComposerUndo, undoKeyAction,
+  decideMidTurn, midTurnHint, KeyTokenizer, applyEditKey, PasteStore, shouldCollapsePaste, pasteAtoms, ComposerUndo,
   type InputEvent, type KeyEvent,
 } from '@nexus-cortex/core';
 import { enableBracketedPaste, disableBracketedPaste } from './bracketedPaste.js';
@@ -345,6 +345,14 @@ export class PersistentInput {
   }
 
   private handleEvent(ev: InputEvent): void {
+    // Ctrl+Z undo / Alt+Z redo (never a suspend: raw mode hands the byte to us, and the process ignores SIGTSTP in the other modes). Core decides
+    // what the event is, including Option+Z typed as the character Ω by a terminal that does not send Option as Escape (redo when there is one).
+    const act = this.undo.keyAction(ev);
+    if (act) {
+      const snap = act === 'undo' ? this.undo.undo() : this.undo.redo();
+      if (snap) { this.currentInput = snap.text; this.refreshInputRow(); }
+      return;
+    }
     if (ev.kind === 'text' || ev.kind === 'paste') {
       let text = '';
       for (const ch of ev.text.replace(/\t/g, '  ')) { const c = ch.codePointAt(0) ?? 0; if ((c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) || c === 0x0a) text += ch; }
@@ -365,13 +373,6 @@ export class PersistentInput {
 
   private handleKey(ev: KeyEvent): void {
     const k = ev.key;
-    // Ctrl+Z undo / Alt+Z redo (never a suspend: raw mode hands the byte to us, and the process ignores SIGTSTP in the other modes)
-    const act = undoKeyAction(ev);
-    if (act) {
-      const snap = act === 'undo' ? this.undo.undo() : this.undo.redo();
-      if (snap) { this.currentInput = snap.text; this.refreshInputRow(); }
-      return;
-    }
     // Ctrl+C - clean exit (let the signal handler in interactive.ts handle cleanup)
     if (ev.ctrl && !ev.alt && k === 'c') {
       if (this.options.onInterrupt?.()) return;

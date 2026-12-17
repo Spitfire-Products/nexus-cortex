@@ -64,8 +64,8 @@ export function expiryState(expiresAt: number | undefined, nowMs = Date.now(), w
   return expiresAt * 1000 - nowMs <= warnDays * 86_400_000 ? 'expiring' : 'ok';
 }
 const warnLine = (site: string, st: ExpiryState, expiresAt?: number): string =>
-  st === 'expired' ? `the saved sign-in for ${site} has expired — re-import it (cortex browser-secrets import ${site}) and grant it again for scheduled tasks`
-  : `the saved sign-in for ${site} expires ${new Date((expiresAt ?? 0) * 1000).toISOString().slice(0, 10)} — re-import it soon (cortex browser-secrets import ${site}); a re-import needs a fresh grant for scheduled tasks`;
+  st === 'expired' ? `the saved sign-in for ${site} has expired — re-import it (cortex browser-secrets import ${site}) and grant it again for scheduled tasks, or refresh it from the browser (cortex browser-secrets refresh ${site}, or r in /signins), which keeps its grant`
+  : `the saved sign-in for ${site} expires ${new Date((expiresAt ?? 0) * 1000).toISOString().slice(0, 10)} — re-import it soon (cortex browser-secrets import ${site}); a re-import needs a fresh grant for scheduled tasks, a refresh (cortex browser-secrets refresh ${site}, or r in /signins) keeps it`;
 /** Append one warning (site, kind, expiresAt, time — never a value), at most once per site and kind per day. Best effort: never throws. */
 export function noteSessionWarning(site: string, kind: 'expiring' | 'expired', expiresAt: number | undefined, nowMs = Date.now(), file = sessionWarningsPath()): void {
   try {

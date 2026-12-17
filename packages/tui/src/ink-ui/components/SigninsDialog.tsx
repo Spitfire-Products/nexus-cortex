@@ -3,12 +3,14 @@
  * The interactive face of the browser session vault (~/.cortex/session-vault.enc; core config/sessionBrowserSecrets.ts). Same look as
  * SecretsDialog. METADATA ONLY: site, cookie count, imported/expiry dates, grant — a cookie value is never shown (vault rule; there is no
  * reveal). All logic is the core library + the pure signinsModel; this file only renders. `cortex browser-secrets …` is the headless twin.
+ * `r` refreshes the highlighted site (core refreshBrowserSecret): its cookies are re-read from the browser profile it was imported from and
+ * replaced, its grant is kept; the one-line result carries counts only.
  */
 import React, { useMemo, useRef, useState } from 'react';
 import { Box, Text, useInput } from 'ink';
 import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
-import { listBrowserSecrets, grantBrowserSecret, revokeBrowserSecret, findChromeProfiles, listImportableSites, importChromeSites, type ChromeProfile } from '@nexus-cortex/core';
-import { initialSigninsState, signinsReduce, grantLabel, filterSites, visibleWindow, type SigninRow, type SigninsImportData } from '../signinsModel.js';
+import { listBrowserSecrets, grantBrowserSecret, revokeBrowserSecret, refreshBrowserSecret, findChromeProfiles, listImportableSites, importChromeSites, type ChromeProfile } from '@nexus-cortex/core';
+import { initialSigninsState, signinsReduce, grantLabel, filterSites, visibleWindow, askRefreshProfile, refreshHint, type SigninRow, type SigninsImportData } from '../signinsModel.js';
 
 export interface SigninsDialogProps {
   onClose: () => void;
@@ -74,6 +76,27 @@ export const SigninsDialog: React.FC<SigninsDialogProps> = ({ onClose, onNotice,
           })
           .catch((e) => setMsg(`error: ${(e as Error).message}`)).finally(() => setBusy(''));
       }
+      else if (effect.kind === 'refresh') {
+        const prof = effect.profile !== undefined ? profiles[effect.profile] : undefined;
+        if (effect.profile !== undefined && !prof) return;
+        setBusy(process.platform === 'darwin' ? 'refreshing… macOS may ask to allow access to the browser\'s Safe Storage key' : 'refreshing…');
+        void refreshBrowserSecret(effect.site, { allowSensitive: effect.allowSensitive, ...(sessionId ? { sessionId } : {}), ...(prof ? { profile: prof } : {}) })
+          .then((r) => {
+            if (r.status === 'needs-profile') {
+              // the profile it came from is not here (or was never recorded): choose one once; the refreshed entry records it
+              const found = findChromeProfiles();
+              setProfiles(found);
+              if (!found.length) { setMsg(`${r.site}: ${r.reason}`); return; }
+              const asked = askRefreshProfile(stateRef.current, r.site, effect.allowSensitive);
+              stateRef.current = asked; setState(asked);
+              setMsg(`${r.site}: ${r.reason} — choose the profile to read it from`);
+              return;
+            }
+            note(`${r.site}: refreshed — ${r.cookies} cookies from ${r.profile}${r.skipped ? ` (${r.skipped} skipped)` : ''} · grant kept: ${r.row.grant}${r.row.expired ? ' · still expired: sign in to the site in that browser first' : ''}`);
+            setTick((t) => t + 1);
+          })
+          .catch((e) => setMsg(`error: ${(e as Error).message}`)).finally(() => setBusy(''));
+      }
       else if (effect.kind === 'grant') { const r = grantBrowserSecret(effect.site, effect.scope, sessionId ? { sessionId } : {}); note(`${r.site}: ${grantLabel(r.grant)}`); setTick((t) => t + 1); }
       else if (effect.kind === 'delete') { void revokeBrowserSecret(effect.site).then((r) => { note(`${r.site}: saved sign-in ${r.revoked ? 'deleted' : 'was not stored'}`); setTick((t) => t + 1); }); }
     } catch (e) { setMsg(`error: ${(e as Error).message}`); }
@@ -84,9 +107,9 @@ export const SigninsDialog: React.FC<SigninsDialogProps> = ({ onClose, onNotice,
     <Box flexDirection="column" borderStyle="round" borderColor={Colors.AccentBlue} paddingX={1}>
       <Text bold color={Colors.AccentBlue}>Saved browser sign-ins</Text>
       <Text dimColor>Metadata only — cookie values are never shown. "always" lets a scheduled task use the sign-in with nobody asked.</Text>
-      {state.mode.k === 'import-profile' ? (
+      {state.mode.k === 'import-profile' || state.mode.k === 'refresh-profile' ? (
         <Box marginTop={1} flexDirection="column">
-          <Text bold>Import from which browser profile?</Text>
+          <Text bold>{state.mode.k === 'refresh-profile' ? `Refresh ${state.mode.site} from which browser profile?` : 'Import from which browser profile?'}</Text>
           {data.profiles!.map((p, i) => (
             <Text key={p.label} color={i === (state.mode as { psel: number }).psel ? Colors.AccentCyan : undefined}>{i === (state.mode as { psel: number }).psel ? '❯ ' : '  '}{p.label}</Text>
           ))}
@@ -124,7 +147,7 @@ export const SigninsDialog: React.FC<SigninsDialogProps> = ({ onClose, onNotice,
           {rows.slice(w.start, w.end).map((r, j) => { const i = w.start + j; return (
             <Text key={r.site} color={i === sel ? Colors.AccentCyan : undefined}>
               {i === sel ? '❯ ' : '  '}{r.site.padEnd(28)} {String(r.cookieCount).padStart(3)} cookies  imported {day(r.importedAt)}
-              {r.expired ? <Text color={Colors.AccentRed}>  EXPIRED — re-import</Text> : r.expiringSoon && r.expiresAt ? <Text color={Colors.AccentYellow}>  expires {day(r.expiresAt * 1000)} — re-import soon</Text> : null}
+              {r.expired ? <Text color={Colors.AccentRed}>  EXPIRED — {refreshHint(r)}</Text> : r.expiringSoon && r.expiresAt ? <Text color={Colors.AccentYellow}>  expires {day(r.expiresAt * 1000)} — {refreshHint(r)}</Text> : null}
               {r.refreshedAt ? <Text dimColor>  refreshed {day(r.refreshedAt)}</Text> : null}
               <Text color={r.grant === 'none' ? undefined : Colors.AccentGreen}>  {grantLabel(r.grant)}</Text>
             </Text>
@@ -134,12 +157,13 @@ export const SigninsDialog: React.FC<SigninsDialogProps> = ({ onClose, onNotice,
         ); })()
       )}
       {state.mode.k === 'confirm-delete' && <Box marginTop={1}><Text color={Colors.AccentRed}>Delete the saved sign-in for {state.mode.site}? </Text><Text>y = yes, any other key = no</Text></Box>}
+      {state.mode.k === 'confirm-refresh' && <Box marginTop={1}><Text color={Colors.AccentYellow}>{state.mode.site} is flagged sensitive (banking, email/identity, government, health, payments, passwords). Read it from the browser again? </Text><Text>y = yes, any other key = no</Text></Box>}
       {loadError && <Box marginTop={1}><Text color={Colors.AccentRed}>error: {loadError}</Text></Box>}
       {busy !== '' && <Box marginTop={1}><Text color={Colors.AccentYellow}>{busy}</Text></Box>}
       {msg !== '' && <Box marginTop={1}><Text dimColor>{msg}</Text></Box>}
       <Box marginTop={1}><Text dimColor>{
-        state.mode.k === 'list' ? '↑↓ move • a always • s this session • c clear grant • d delete • i import from a browser • Esc close'
-        : state.mode.k === 'import-profile' ? '↑↓ move • Enter choose • Esc back'
+        state.mode.k === 'list' ? '↑↓ move • a always • s this session • c clear grant • d delete • r refresh (keeps the grant) • i import from a browser • Esc close'
+        : state.mode.k === 'import-profile' || state.mode.k === 'refresh-profile' ? '↑↓ move • Enter choose • Esc back'
         : state.mode.k === 'import-sites' ? 'type to filter • ↑↓ move • Space tick • Ctrl+A tick all listed (not sensitive) • Enter import ticked • Esc clear filter / back'
         : 'y confirm • any key cancel'}</Text></Box>
     </Box>

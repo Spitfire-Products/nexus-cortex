@@ -97,7 +97,8 @@ which Terminal.app and a default iTerm2 profile do not). `Alt+B` / `Alt+F` need 
 key", iTerm2 Left Option key = "Esc+"). `Home` / `End` are never sent by Terminal.app: use `Ctrl+A` / `Ctrl+E`. `Ctrl+O` expands a
 collapsed long paste in the box (again: collapses it), and otherwise toggles the document previews. **`Ctrl+Z` undoes the last edit** in the box (typing goes
 back a word at a time; a paste, a delete or kill, a history recall, a clear are one step each) and **`Alt+Z` redoes it** (`Ctrl+Shift+Z` too, in a terminal that
-sends it apart from `Ctrl+Z`); `Ctrl+Z` never suspends the program. Details:
+sends it apart from `Ctrl+Z`; on a Mac without the Option-as-Escape setting, Option+Z types `Ω`, which the box takes as redo while there is something to redo);
+`Ctrl+Z` never suspends the program. Details:
 [packages/tui/README.md](../packages/tui/README.md#keys-and-terminal-setup).
 
 ### Source document to procedure (`cortex genie`, optional)
@@ -112,7 +113,8 @@ paragraph saying so and exits with 2; `cortex genie --help` prints the paragraph
 
 `cortex browser-secrets import` saves your session for chosen sites from Chrome, Brave, Edge, Arc or Chromium into an encrypted vault; the
 agent's browser gets one only after you approve it (`/signins` manages them); the agent then releases an approved session into its own
-browser with the **`load_session`** tool (CDP cookie injection — the cookie values never reach the model). See [saved-signins.md](saved-signins.md).
+browser with the **`load_session`** tool (CDP cookie injection — the cookie values never reach the model). When a site rolls your session, press `r` on it in
+`/signins` (or `cortex browser-secrets refresh <site>`) to re-read it from your browser and keep its approval. See [saved-signins.md](saved-signins.md).
 
 ### Scheduled jobs
 

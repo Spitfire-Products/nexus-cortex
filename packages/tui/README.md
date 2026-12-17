@@ -29,7 +29,8 @@ footer says which one it will do. Keys typed while the terminal UI is still star
 
 `Ctrl+Z` undoes the last edit in the box, in both terminal UIs and in the line you type while a turn is running; **`Alt+Z` redoes it** (also `Ctrl+Shift+Z`, but only in
 a terminal that sends it apart from `Ctrl+Z`: Terminal.app and most others send the same byte for both, so there it is undo only; `Alt+Z` needs the Option
-setting from point 2). Typing goes back a word at a time (a pause, a cursor move or a space ends a step); a paste (a collapsed block is one step), a delete or kill
+setting from point 2, and without it a Mac terminal types the character `Ω` for Option+Z, which the box takes as redo while there is something to redo
+and types as an ordinary `Ω` when there is not). Typing goes back a word at a time (a pause, a cursor move or a space ends a step); a paste (a collapsed block is one step), a delete or kill
 (`Ctrl+W` / `Ctrl+U` / `Ctrl+K`), a `Ctrl+Y`, a history recall (Up / Down, `Ctrl+R` accept), `Esc Esc` or `Ctrl+C` clearing the box and Tab completion are each one step,
 so you can walk back to what you had typed. 200 steps are kept; sending the message starts a new history. `Ctrl+Z` never suspends the program (`Ctrl+Y` stays "put
 back what was deleted").

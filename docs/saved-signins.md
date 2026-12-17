@@ -31,7 +31,7 @@ cortex browser-secrets import chase.com --sensitive            # sensitive sites
 - Supported: Google Chrome, Brave, Microsoft Edge, Arc, Chromium on macOS and Linux (Node 22.13 or newer). Windows, Firefox and Safari are
   not supported yet.
 
-Each import replaces the site's previous entry and makes every earlier approval for that site stale, so the next use asks again.
+Each import replaces the site's previous entry and makes every earlier approval for that site stale, so the next use asks again. (To re-read a site you already saved and keep its approval, use [refresh](#refreshing-a-sign-in-that-was-rolled).)
 
 ## Where it is stored
 
@@ -71,18 +71,45 @@ it loaded in that run, and only cookies on that site or its subdomains. The impo
 keeps working for scheduled tasks. A write-back never overwrites a newer import, and is logged as `refresh` (counts only).
 `NEXUS_SESSION_WRITEBACK_MS` changes the interval. The agent's own `close_session` writes back first too. **A sign-out is never saved:** if any cookie the site was loaded with is gone from the browser (a site deletes its session cookies when it signs you out), the write-back is skipped and your saved sign-in stays as it was.
 
-**Early warning.** When a site's latest cookie expiry is within 14 days, `/signins` and `cortex browser-secrets list` say
-`expires <date> — re-import soon`, and an expired one says `EXPIRED — re-import`. A load of an expiring or expired site returns the
-same warning to the agent, and it is noted once a day in `~/.cortex/session-vault-warnings.jsonl` (site, kind, date; never a value), so a
-scheduled job's failure is never silent. Remember that a re-import needs a fresh grant for scheduled tasks.
+**Early warning.** When a site's latest cookie expiry is within 14 days, `/signins` shows `expires <date> — r refresh` and
+`cortex browser-secrets list` says `expires <date> — refresh soon`; an expired one says `EXPIRED — r refresh` (`EXPIRED — refresh` in the
+list). A load of an expiring or expired site returns the same warning to the agent, and it is noted once a day in
+`~/.cortex/session-vault-warnings.jsonl` (site, kind, date; never a value), so a scheduled job's failure is never silent. A fresh import
+needs a fresh grant for scheduled tasks; a **refresh** (next section) does not.
+
+### Refreshing a sign-in that was rolled
+
+When a site has rotated or expired your session (you signed in again in your browser), the saved copy stops working. Instead of importing
+the site again and granting it again, **refresh** it: the site's cookies are read from the browser profile it was imported from, they replace
+the stored ones, and the site's grant (always, this session, or asks each time) stays as it was. The imported time and the expiry are those
+of the new read.
+
+In a TUI: `/signins`, highlight the site, press **`r`**. From the shell:
+
+```bash
+cortex browser-secrets refresh <site>                              # read it again from the profile it came from
+cortex browser-secrets refresh <site> --browser chrome:"Profile 1" # name the profile (needed once if the recorded one is gone)
+cortex browser-secrets refresh chase.com --sensitive               # a sensitive site needs the same acknowledgement as an import
+```
+
+- **Same safety as an import.** A person at a terminal does it: the command refuses to run from a script or an agent's shell, a sensitive
+  site needs `--sensitive` (in `/signins`, `r` on one asks `y`/`n` first), and macOS shows its own Keychain Allow dialog at the decrypt.
+  Only the named site is read, and nothing is printed except how many cookies were saved.
+- **Nothing changes unless cookies were read.** If the site is not in that profile, or none of its cookies can be decrypted, the saved
+  sign-in and its grant stay exactly as they were. A refresh cannot add a new site; use import for that.
+- **Sign in first.** A refresh copies what the browser holds now. If you have not signed in again there, the site still reads as expired. The grant follows the site, not the account: if the browser is now signed in as someone else, the refreshed sign-in (and its grant) is theirs.
+- **Which profile.** Every import records the profile it came from (`chrome:Default`); a refresh uses it. If that profile is no longer on
+  this machine, `/signins` asks you to choose one (once: the refreshed entry records it) and the command prints the profiles to name.
+- Another running session's "this session" approval for that site is dropped (the entry changed); that session is asked again.
 
 ## Managing them
 
 In a TUI, `/signins` lists saved sites with their cookie count, import time, expiry and grant: `a` always, `s` this session, `c` clear the
-grant, `d` delete the saved sign-in (asks to confirm), `i` import. From the shell:
+grant, `d` delete the saved sign-in (asks to confirm), `r` refresh the site from its browser (keeps the grant), `i` import. From the shell:
 
 ```bash
 cortex browser-secrets list [--json]      # metadata only
+cortex browser-secrets refresh <site>     # re-read a rolled or expiring sign-in; keeps its grant
 cortex browser-secrets grant <site>       # always
 cortex browser-secrets clear <site>       # remove the grant; the next use asks
 cortex browser-secrets revoke <site>      # delete the saved sign-in and its grant

@@ -18,6 +18,9 @@
  * Keys (decided once, here): Ctrl+Z = undo. Redo = Alt+Z, and Ctrl+Shift+Z where the terminal tells it from Ctrl+Z (it does only with the
  * CSI-u / modifyOtherKeys encodings: a legacy terminal sends the same 0x1A byte for both, so that key can only ever be undo there). Ctrl+Y is
  * the line editor's yank and stays so.
+ * macOS fallback (field check 2026-12-17): a terminal that does not send Option as Escape (iTerm2's default profile, Terminal.app) delivers
+ * Option+Z as the character Ω (U+03A9, US layout), typed text, so Alt+Z never arrives as a key. When that exact character arrives as a typed
+ * text event and there is something to redo, it IS redo; with nothing to redo it is inserted like any character, so Ω can still be typed.
  *
  * @module commands/undoHistory
  */
@@ -136,8 +139,16 @@ export function undoRedo(s: UndoState): UndoStep {
   return { state: { ...s, past: [...s.past, s.present], present: { ...snapshot }, future: s.future.slice(0, -1), open: null }, snapshot: { ...snapshot } };
 }
 
-/** What the key does: 'undo' (Ctrl+Z), 'redo' (Alt+Z, Ctrl+Shift+Z where the terminal sends it apart), or null (not an undo key). */
-export function undoKeyAction(ev: InputEvent): 'undo' | 'redo' | null {
+/** What macOS types for Option+Z on a US layout when Option is not sent as Escape (the redo fallback in undoKeyAction). */
+export const MAC_OPTION_Z_CHAR = '\u03A9';
+
+/**
+ * What the event does: 'undo' (Ctrl+Z), 'redo' (Alt+Z, Ctrl+Shift+Z where the terminal sends it apart, and Ω typed as text WHILE `canRedo`),
+ * or null (not an undo key). `canRedo` is whether the history has anything to redo (`ComposerUndo.keyAction` passes it): without it the
+ * Ω is plain text. Only a lone, typed Ω counts - a paste, or Ω inside longer text, is never a key.
+ */
+export function undoKeyAction(ev: InputEvent, canRedo = false): 'undo' | 'redo' | null {
+  if (ev.kind === 'text') return canRedo && ev.text.normalize('NFC') === MAC_OPTION_Z_CHAR ? 'redo' : null;   // NFC: the Ohm sign U+2126 folds to Ω
   if (ev.kind !== 'key' || ev.key !== 'z') return null;
   if (ev.ctrl && ev.shift && !ev.alt) return 'redo';
   if (ev.ctrl && !ev.alt && !ev.shift) return 'undo';
@@ -179,6 +190,8 @@ export class ComposerUndo {
   observe(after: UndoSnapshot, how: InputEvent | UndoKind, nowMs: number = Date.now()): void {
     this.s = undoRecord(this.s, after, typeof how === 'string' ? how : editKindFor(how), nowMs);
   }
+  /** What an input event does to the history ('undo' | 'redo' | null): undoKeyAction with this history's redo state (the Ω fallback needs it). */
+  keyAction(ev: InputEvent): 'undo' | 'redo' | null { return undoKeyAction(ev, this.canRedo); }
   undo(): UndoSnapshot | null { const r = undoUndo(this.s); this.s = r.state; return r.snapshot; }
   redo(): UndoSnapshot | null { const r = undoRedo(this.s); this.s = r.state; return r.snapshot; }
   reset(snapshot: UndoSnapshot = { text: '', cursor: 0 }): void { this.s = undoReset(this.s, snapshot); }

@@ -418,6 +418,25 @@ describe('rawQuestion Ctrl+Z / Alt+Z: undo and redo of the box (core undo histor
     expect(kill).not.toHaveBeenCalled();            // no signal of any kind came out of the key
     expect(await send(p)).toBe('hello world');
   });
+  it('Option+Z typed as Ω (a Mac terminal that does not send Option as Escape) is redo while there is something to redo, a plain Ω otherwise', async () => {
+    const { kill } = setupUndo();
+    const p = rawQuestion(options());
+    for (const c of 'hello world') key(c);
+    key('\x1a'); key('\x1a');                       // ""
+    key('Ω');                                       // redo: "hello "
+    key('Ω');                                       // redo: "hello world"
+    key('Ω');                                       // nothing left to redo: the character itself goes into the box
+    expect(kill).not.toHaveBeenCalled();
+    expect(await send(p)).toBe('hello worldΩ');
+  });
+  it('an Ω typed while nothing was undone is just text; a pasted Ω never redoes', async () => {
+    setupUndo();
+    const p = rawQuestion(options());
+    key('a'); key('Ω'); key('b');                   // "aΩb": Ω is a character here, there is nothing to redo
+    key('\x1a');                                    // "" (one typing step); now a redo IS available
+    key('\x1b[200~Ω\x1b[201~');                    // but a bracketed paste of Ω is text, never a key
+    expect(await send(p)).toBe('Ω');
+  });
   it('undo twice then typing continues from the older text (the redo list is dropped)', async () => {
     setupUndo();
     const p = rawQuestion(options());

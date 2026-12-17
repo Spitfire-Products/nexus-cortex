@@ -58,7 +58,7 @@ import { InSessionScheduler } from '@nexus-cortex/core';
 import { decideMidTurn, midTurnHint, decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, installInternalLogFilter, type IdleExitArm } from '@nexus-cortex/core';
 import {
   KeyTokenizer, applyEditKey, moveVertical, PasteStore, shouldCollapsePaste, pasteAtoms, decideIdleEsc,
-  ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS, INTERRUPTED_LINE, BRACKETED_PASTE_ON, BRACKETED_PASTE_OFF, noSlashMatchLine, ComposerUndo, undoKeyAction,
+  ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS, INTERRUPTED_LINE, BRACKETED_PASTE_ON, BRACKETED_PASTE_OFF, noSlashMatchLine, ComposerUndo,
   type InputEvent, type KeyEvent, type EditState, type UndoKind,
 } from '@nexus-cortex/core';
 import { mergeAppendOnly, type PrintedLedger } from './appendOnly.js';
@@ -912,24 +912,29 @@ export const EnhancedInput: React.FC<{
   // The one entry for a key: Ctrl+Z / Alt+Z (Ctrl+Shift+Z where the terminal sends it apart) are the undo history's; every other key goes to
   // handleKeyCore and the box as it is afterwards is observed (core undoHistory decides what is a step). While Ctrl+R is open the box shows
   // a match, not an edit: nothing is recorded until the search ends, then the result is one step against the draft.
+  const applyUndoAction = useCallback((act: 'undo' | 'redo') => {
+    if (lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
+    const snap = act === 'undo' ? undo.undo() : undo.redo();
+    if (snap) { setGhostText(null); buffer.replace(snap.text, snap.cursor); setHistoryIndex(-1); }
+    triggerUpdate();
+  }, [buffer, undo, showEscHint, triggerUpdate]);
   const handleKey = useCallback((ev: KeyEvent) => {
     if (!rsearchRef.current) {
-      const act = undoKeyAction(ev);
-      if (act) {
-        if (lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
-        const snap = act === 'undo' ? undo.undo() : undo.redo();
-        if (snap) { setGhostText(null); buffer.replace(snap.text, snap.cursor); setHistoryIndex(-1); }
-        triggerUpdate();
-        return;
-      }
+      const act = undo.keyAction(ev);
+      if (act) { applyUndoAction(act); return; }
     }
     const wasSearching = rsearchRef.current !== null;
     handleKeyCore(ev);
     if (rsearchRef.current) return;
     observe(wasSearching ? 'replace' : ev);
-  }, [buffer, undo, handleKeyCore, showEscHint, triggerUpdate]);
+  }, [buffer, undo, handleKeyCore, applyUndoAction]);
 
   const handleText = useCallback((text: string, isPaste: boolean) => {
+    // Option+Z typed as the character Ω (a terminal that does not send Option as Escape): core says it is redo while there is something to redo
+    if (!isPaste && !rsearchRef.current) {
+      const act = undo.keyAction({ kind: 'text', text });
+      if (act) { applyUndoAction(act); return; }
+    }
     if (lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
     let clean = '';
     for (const ch of text.replace(/\t/g, '  ')) { const c = ch.codePointAt(0) ?? 0; if ((c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) || c === 0x0a) clean += ch; }
@@ -945,7 +950,7 @@ export const EnhancedInput: React.FC<{
     observe(isPaste ? 'paste' : 'type');
     if (stateRef.current.historyIndex !== -1) setHistoryIndex(-1);
     triggerUpdate();
-  }, [buffer, undo, ghostText, pastes, triggerUpdate, showEscHint, endSearch, showSearch]);
+  }, [buffer, undo, ghostText, pastes, triggerUpdate, showEscHint, endSearch, showSearch, applyUndoAction]);
 
   useEffect(() => {
     if (!stdin || disabled) return;

@@ -218,6 +218,12 @@ describe('EnhancedInput: Ctrl+Z undo / Alt+Z redo (the core undo history; neonco
     await m.send('\x1bz', '\x1bz', '\r');
     expect(m.sent).toEqual(['hello world']);
   });
+  it('Option+Z typed as Ω (Option not sent as Escape) is redo while there is something to redo; with nothing to redo it is typed', async () => {
+    const m = await mount(); await m.send('hello ', 'world', '\x1a', '\x1a', 'Ω', 'Ω', 'Ω', '\r');
+    expect(m.sent).toEqual(['hello worldΩ']);
+    const n = await mount(); await n.send('Ω', 'a', '\x1a', '\x1b[200~Ω\x1b[201~', '\r');   // a pasted Ω never redoes
+    expect(n.sent).toEqual(['Ω']);
+  });
   it('the cursor comes back with the text; a move splits typing', async () => {
     const m = await mount(); await m.send('abc', '\x1b[D', 'X', '\x1a', 'Y', '\r');
     expect(m.sent).toEqual(['abYc']);

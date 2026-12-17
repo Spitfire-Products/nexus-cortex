@@ -383,6 +383,20 @@ describe('mid-turn composer: Ctrl+Z / Alt+Z (core undo history)', () => {
     expect((s.pi as any).currentInput).toBe('');
     s.pi.stopCapture();
   });
+  it('Option+Z typed as Ω (Option not sent as Escape) is redo while there is something to redo; with nothing to redo it is typed', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('Ω');                                    // nothing was undone: a character
+    expect((s.pi as any).currentInput).toBe('Ω');
+    s.feed('\x15'); s.feed('one '); s.feed('two'); s.feed('\x1a'); s.feed('\x1a');
+    expect((s.pi as any).currentInput).toBe('');
+    s.feed('Ω'); expect((s.pi as any).currentInput).toBe('one ');
+    s.feed('Ω'); expect((s.pi as any).currentInput).toBe('one two');
+    s.feed('Ω'); expect((s.pi as any).currentInput).toBe('one twoΩ');   // nothing left to redo
+    s.feed('\x1a'); s.feed('\x1a');                                    // back to "one "; two steps are now redoable
+    s.feed('\x1b[200~Ω\x1b[201~');                                    // a pasted Ω is text, never a redo
+    expect((s.pi as any).currentInput).toBe('one Ω');
+    s.pi.stopCapture();
+  });
   it('kills and pastes are single steps and the row shows the result', () => {
     const s = setup(); restoreFn = s.restore; start(s);
     s.feed('alpha beta'); s.feed('\x17');           // Ctrl+W

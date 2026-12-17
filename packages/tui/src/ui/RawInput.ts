@@ -12,7 +12,7 @@ import { syncFrame } from './syncOutput.js';
 import { liftForResize, dividerWidth, type DrawnFrame } from './frameLayout.js';
 import {
   decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, decideIdleEsc, rightAlignedHint, ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS,
-  KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel, ComposerUndo, undoKeyAction,
+  KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel, ComposerUndo,
   reverseSearchOpen, reverseSearchType, reverseSearchBackspace, reverseSearchOlder, reverseSearchCurrent, reverseSearchLabel,
   type ReverseSearch,
   type InputEvent, type KeyEvent, type EditState, type IdleExitArm, type ComposerDraft,
@@ -621,7 +621,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
     // edit: nothing is recorded until the search ends, then the result (accepted match or the draft) is one step against the draft.
     const handleEvent = (ev: InputEvent) => {
       if (!rsearch) {
-        const act = undoKeyAction(ev);
+        const act = undo.keyAction(ev);
         if (act) {
           if (armed) { armed = null; setHint(null); }
           if (lastEscHintMs) { lastEscHintMs = 0; if (transientHint) setHint(null); }
