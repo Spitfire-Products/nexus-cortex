@@ -394,6 +394,35 @@ Ask the question again with the choice added: `cortex data --choose "waste=waste
 Words like "last month" are turned into dates by code, from today's date, and the answer prints the range it used. One metric is answered per question. Every figure is
 computed from the rows read; a model is never needed (an optional planner model, if you configure one in `ontology.json`, sees only the resolved definitions and never rows).
 
+### Trust, proposals and replay (ontology 0.2.0)
+
+Every figure now says how far its definitions are vouched for, and what it came from. Under the headline you see `trust: certified | reviewed | draft` (the lowest level among the
+definitions the answer used; `draft` lists them) and a last line `from: tables orders; definitions entity order (reviewed), metric order_count (reviewed); revision 5 (hash 5ef689008438)`.
+`reviewed` is what an approved draft (or a hand-written file) gives every definition; `draft` is a definition nobody has looked at; `certified` is one a person vouched for by name:
+
+```
+$ cortex ontology certify shop metric.order_count --by Sam       # kinds: metric, dimension, join, entity (dimension ids have a dot: dimension.order.region)
+$ cortex ontology uncertify shop metric.order_count
+```
+
+When two definitions fit the same words, the more trusted one is used and the answer says so; equal trust stays `ambiguous`. Certifying is only something you do: the agent has no tool for it.
+
+**Changes the agent or your usage suggest.** When the agent cannot answer because the definitions lack a word you plainly mean, it does not guess: it calls `data_propose` and tells you the
+proposal id. Nothing changes until you review it:
+
+```
+$ cortex ontology proposals shop                                  # what is waiting (--status accepted|rejected|all)
+$ cortex ontology review shop p-85cd442e --accept --note "pieces are order quantity"
+$ cortex ontology review shop p-1a2b3c4d --reject --note "that is the invoice"        # recorded; not raised again
+$ cortex ontology review shop --accept-all --kind add_synonym                        # scripts: one kind at a time
+$ cortex ontology learn shop [--min-count 2] [--dry-run]          # proposals from the questions that went wrong; it never edits the ontology
+```
+
+Accepting applies the change to the ontology file (validated first, written atomically), keeps the replaced revision, bumps the revision and records who and when in
+`<ontology>.changelog.jsonl`. Beside each ontology file the package keeps `<name>.proposals.jsonl`, `<name>.changelog.jsonl`, `<name>.audit.jsonl` (one line per question; switch off with
+`ONTOLOGY_NO_AUDIT=1`) and `<name>.revisions/`. To check that an old figure still holds: `cortex ontology replay shop last` (or a line number or id from the audit file; `--logged` runs it
+against the definitions it was logged with). The exact rules of `learn` are in the package README.
+
 ## Letting the agent use them
 
 `/ask` and `/data` work with no setting. To let the **agent** call the library and your data while it works on a task, turn the tools on. They are loaded into new sessions:
@@ -401,7 +430,7 @@ computed from the rows read; a model is never needed (an optional planner model,
 ```bash
 cortex librarian enable            # NEXUS_LIBRARIAN=on     tools: corpus_list, corpus_search, corpus_answer (+ corpus_add, corpus_scope, corpus_refresh, corpus_remove)
 cortex librarian enable --auto     # NEXUS_LIBRARIAN=auto   everything above, plus the automatic project library
-cortex ontology enable             # NEXUS_ONTOLOGY=on      tools: data_describe, data_query, data_sql, data_detect (+ data_connect, data_approve, data_remove)
+cortex ontology enable             # NEXUS_ONTOLOGY=on      tools: data_describe, data_query, data_sql, data_propose, data_proposals, data_detect (+ data_connect, data_approve, data_remove)
 cortex librarian disable           # or: cortex ontology disable
 cortex librarian status            # what is on, what covers this folder, whether the package and program are found
 ```
@@ -417,7 +446,7 @@ and a preview call (`dry_run`) first, shows you the counts, and acts only after 
 
 **You are asked before anything changes.** `corpus_add`, `corpus_remove`, `corpus_refresh`, `corpus_scope`, `data_connect`, `data_approve` and `data_remove` ask for approval when the **agent** calls them, the way `Write` and `Edit` do,
 including the preview call, unless the session auto-approves; the commands you type yourself in a terminal (`cortex librarian add`, `cortex ontology connect`) do not ask, because you are the one acting. Auto-approve or YOLO mode skips the prompt (see [Auto-approve in the TUIs](user-guide.md#auto-approve-in-the-tuis-cortexconfigjson)); a permission profile cannot turn them into a silent allow.
-The read tools (`corpus_list`, `corpus_search`, `corpus_answer`, `data_describe`, `data_query`, `data_sql`, `data_detect`) never ask.
+The read tools (`corpus_list`, `corpus_search`, `corpus_answer`, `data_describe`, `data_query`, `data_sql`, `data_detect`, `data_proposals`) never ask. `data_propose` does not ask either: it only records a proposal that changes nothing until you run `cortex ontology review`.
 
 **Sub-agents and headless runs are read-only.** They can search a library and query a source, but the change tools do not exist for them. The same holds when you set `LIBRARIAN_READONLY=1` or `ONTOLOGY_READONLY=1` yourself.
 

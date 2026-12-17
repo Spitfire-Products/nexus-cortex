@@ -50,3 +50,8 @@ draft-from-schema command, ambiguity UX, eval harness. 4. `/data` + `/ask` routi
 
 ## Open
 Fiscal-calendar and unit-conversion conventions per customer; how much of the draft can be automated before human review; whether a native harness tool beats MCP; licence check of any SQL-parser dependency.
+
+## 0.2.0 additions (trust, proposals, lineage)
+Three ideas common to governed semantic layers (certified vs learned definitions with an authority order; agents only DRAFT changes and a person publishes; answers cite what they were derived from), built deterministically:
+per-definition **trust** (`certified` > `reviewed` > `draft`, the lowest level reported on every answer, the more trusted definition wins a tie), **proposals with human review** (`data_propose` writes a line, `nexus-ontology review` applies it; `learn` mines the audit file for proposals), and **lineage**
+(`revision` + content hash on the ontology, `sources` on every answer, an audit line per question, `replay`). MCP tools `data_propose` / `data_proposals`; certifying and accepting are CLI-only. Details: packages/ontology/README.md; agent guidance: .cortex/skills/ontology/SKILL.md; user guide: docs/library-and-data.md.

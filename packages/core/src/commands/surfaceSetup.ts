@@ -13,7 +13,8 @@ export type SetupSurface = 'librarian' | 'ontology';
 /** The verbs each surface's pass-through accepts (the others — status / install / enable / disable — are handled by the CLI itself). */
 export const SURFACE_SETUP_VERBS = {
   librarian: ['add', 'remove', 'refresh', 'scope'],
-  ontology: ['detect', 'connect', 'approve', 'remove', 'sources'],
+  // 0.2.0 (ontology package): certify / uncertify one definition, list and review the changes the agent or usage proposed, learn from usage, replay a logged question — a person's acts, passed through
+  ontology: ['detect', 'connect', 'approve', 'remove', 'sources', 'certify', 'uncertify', 'proposals', 'review', 'learn', 'replay'],
 } as const satisfies Record<SetupSurface, readonly string[]>;
 export const isSurfaceSetupVerb = (kind: SetupSurface, v: unknown): boolean => typeof v === 'string' && (SURFACE_SETUP_VERBS[kind] as readonly string[]).includes(v);
 

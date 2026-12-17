@@ -9,9 +9,9 @@ describe('essential MCP tools', () => {
     for (const t of ['corpus_search', 'corpus_answer', 'corpus_list']) expect(isEssentialMcpTool('nexus-librarian', t)).toBe(true);
     for (const t of ['corpus_add', 'corpus_remove', 'corpus_refresh']) expect(isEssentialMcpTool('nexus-librarian', t)).toBe(false);
   });
-  it('data surface: ask and describe are direct; detect / connect / approve / remove / raw SQL are deferred', () => {
-    for (const t of ['data_query', 'data_describe']) expect(isEssentialMcpTool('nexus-ontology', t)).toBe(true);
-    for (const t of ['data_detect', 'data_connect', 'data_approve', 'data_remove', 'data_sql']) expect(isEssentialMcpTool('nexus-ontology', t)).toBe(false);
+  it('data surface: ask, describe and propose are direct; detect / connect / approve / remove / raw SQL / the proposal list are deferred', () => {
+    for (const t of ['data_query', 'data_describe', 'data_propose']) expect(isEssentialMcpTool('nexus-ontology', t)).toBe(true);
+    for (const t of ['data_detect', 'data_connect', 'data_approve', 'data_remove', 'data_sql', 'data_proposals']) expect(isEssentialMcpTool('nexus-ontology', t)).toBe(false);
   });
   it('the browser set is unchanged and a server without a curated set keeps every tool pinned', () => {
     expect(ESSENTIAL_MCP_TOOLS['nexus-browser']!.size).toBe(19);

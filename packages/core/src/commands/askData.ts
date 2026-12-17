@@ -18,6 +18,8 @@ export const ONTOLOGY_NOT_INSTALLED = 'The ontology package is not installed. In
 export const DATA_USAGE = 'usage: /data [--source <name>] [--choose key=value] <question>';
 /** The first words of the fixed sentence the ontology package puts in `warnings` for an unreviewed draft. */
 const UNREVIEWED_PREFIX = 'These definitions were drafted automatically';
+/** The first words of the 0.2.0 warning that names draft definitions an answer relied on. */
+const DRAFT_PREFIX = 'DRAFT: ';
 /** Rows of the result table shown in text (the rest is counted, not printed). */
 export const DATA_MAX_ROWS_SHOWN = 20;
 
@@ -42,6 +44,11 @@ export interface DataAnswer {
   warnings?: string[];
   /** the source's ontology is an unapproved auto-draft: the figures are provisional (the warning sentence is in `warnings`) */
   unreviewed?: boolean;
+  /** 0.2.0: the LOWEST trust level among the definitions the answer used (certified | reviewed | draft; status ok only) and the draft ones as `kind:id` */
+  trust?: 'certified' | 'reviewed' | 'draft';
+  draftDefinitions?: string[];
+  /** 0.2.0: what the answer was derived from: tables and columns read, joins, each definition with its level, and the revision + content hash of the definitions */
+  sources?: { tables?: string[]; columns?: string[]; joins?: string[]; definitions?: Array<{ kind: string; id: string; trust?: string }>; ontologyRevision?: number; ontologyHash?: string };
   /** words of the question were not used by any definition: the figure answers it WITHOUT them (the sentence is in `warnings`; `ignored` lists the words) */
   partial?: boolean;
   ignored?: string[];
@@ -142,9 +149,15 @@ export function renderDataAnswer(a: DataAnswer, opts: { maxRows?: number } = {})
   if (a.explain?.length) L.push('', 'how it was computed:', ...a.explain.map((x) => `  ${x}`));
   if (a.definitionsUsed?.length) L.push('', 'definitions used:', ...a.definitionsUsed.map((d) => `  ${d.kind} ${d.id}: ${d.definition}`));
   if (a.semanticQuery?.metric) L.push('', `query: ${renderQuery(a.semanticQuery)}`);
+  // 0.2.0: how far the definitions behind the figure are vouched for, and what it was derived from (the citation to give with the number)
+  if (a.sources && (a.sources.tables?.length || a.sources.definitions?.length)) {
+    const defs = (a.sources.definitions ?? []).filter((d) => d.kind !== 'entity').map((d) => `${d.kind} ${d.id}${d.trust ? ` (${d.trust})` : ''}`).join(', ');
+    L.push('', `from: tables ${(a.sources.tables ?? []).join(', ') || '(none)'}${a.sources.joins?.length ? `; joins ${a.sources.joins.join(', ')}` : ''}; definitions ${defs || '(none)'}; revision ${a.sources.ontologyRevision ?? 0}${a.sources.ontologyHash ? ` (${a.sources.ontologyHash.slice(0, 12)})` : ''}`);
+  }
   // An unreviewed (auto-drafted) ontology: say so on its own line right under the headline, not buried in the warnings.
   const draftWarning = a.unreviewed ? a.warnings?.find((w) => w.startsWith(UNREVIEWED_PREFIX)) : undefined;
   if (draftWarning) L.splice(1, 0, '', `!! UNREVIEWED: ${draftWarning}`);
+  if (a.trust && a.status === 'ok') L.splice(1, 0, `trust: ${a.trust}${a.draftDefinitions?.length ? ` — draft: ${a.draftDefinitions.join(', ')}` : ''}`);
   const warnings = (a.warnings ?? []).filter((w) => w !== draftWarning);
   if (warnings.length) L.push('', 'warnings:', ...warnings.map((x) => `  ! ${x}`));
   return sanitizeForTerminal(L.join('\n'));
@@ -229,9 +242,9 @@ export function ontologyConfigured(env: NodeJS.ProcessEnv = process.env, cwd?: s
  * `no_data_source` summary is reworded, only the command prefix; the package's own CLI text and the raw `--json` pass-through stay as they are.
  */
 export function withHarnessSetupWording(a: DataAnswer): DataAnswer {
-  const reword = (t: string): string => t.replace(/\bnexus-ontology (detect|connect|approve|remove|sources)\b/g, 'cortex ontology $1');
+  const reword = (t: string): string => t.replace(/\bnexus-ontology (detect|connect|approve|remove|sources|certify|uncertify|proposals|review|learn|replay)\b/g, 'cortex ontology $1');
   // the unreviewed-draft warning names the approve command: same rewording (the user reached it through the harness)
-  const warnings = a.warnings?.map((w) => (w.startsWith(UNREVIEWED_PREFIX) ? reword(w) : w));
+  const warnings = a.warnings?.map((w) => (w.startsWith(UNREVIEWED_PREFIX) || w.startsWith(DRAFT_PREFIX) ? reword(w) : w));
   const out = warnings && a.warnings && warnings.some((w, i) => w !== a.warnings![i]) ? { ...a, warnings } : a;
   if (out.reason !== 'no_data_source' || !out.summary) return out;
   return { ...out, summary: reword(out.summary) };

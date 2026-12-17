@@ -285,3 +285,26 @@ describe('ontology presence / config detection', () => {
     expect(ontologyConfigured({ ONTOLOGY_CONFIG: path.join(dir, 'missing.json') }, cwd, home)).toBe(false);
   });
 });
+
+describe('ontology 0.2.0 fields: trust, the citation line, harness wording', () => {
+  const base: DataAnswer = { status: 'ok', summary: 'number of orders = 3', columns: [{ name: 'order_count' }], rows: [{ order_count: 3 }], warnings: [] };
+  const sources = { tables: ['orders'], columns: ['orders.id'], joins: ['order_tube'], definitions: [{ kind: 'entity', id: 'order', trust: 'reviewed' }, { kind: 'metric', id: 'order_count', trust: 'certified' }, { kind: 'join', id: 'order_tube', trust: 'draft' }], ontologyRevision: 5, ontologyHash: 'abcdef0123456789abcdef' };
+  it('shows the trust level under the headline and a "from:" line with the tables, definitions and revision', () => {
+    const t = renderDataAnswer({ ...base, trust: 'draft', draftDefinitions: ['join:order_tube'], sources });
+    expect(t.split('\n').slice(0, 2)).toEqual(['[ok] number of orders = 3', 'trust: draft — draft: join:order_tube']);
+    expect(t).toContain('from: tables orders; joins order_tube; definitions metric order_count (certified), join order_tube (draft); revision 5 (abcdef012345)');
+  });
+  it('an answer from an older package (no trust, no sources) renders exactly as before', () => {
+    const t = renderDataAnswer(base); expect(t).not.toMatch(/trust:|from:/);
+  });
+  it('the trust line sits after the UNREVIEWED line and a non-ok answer has none', () => {
+    const W = 'These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve shop).';
+    expect(renderDataAnswer({ ...base, unreviewed: true, trust: 'draft', warnings: [W] }).split('\n').slice(0, 4)).toEqual(['[ok] number of orders = 3', 'trust: draft', '', `!! UNREVIEWED: ${W.replace('nexus-ontology approve', 'nexus-ontology approve')}`]);
+    expect(renderDataAnswer({ status: 'unanswerable', summary: 'Cannot answer', trust: 'draft' })).not.toMatch(/trust:/);
+  });
+  it('the harness wording also covers the DRAFT warning and the new verbs', () => {
+    const a = withHarnessSetupWording({ ...base, warnings: ['DRAFT: this answer relies on definitions nobody has reviewed: join:order_tube. A person can review them (nexus-ontology certify, or approve a proposal).', 'other nexus-ontology review text stays'] });
+    expect(a.warnings![0]).toMatch(/\(cortex ontology certify, or approve/); expect(a.warnings![1]).toBe('other nexus-ontology review text stays');
+  });
+});
+

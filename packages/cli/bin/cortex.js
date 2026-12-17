@@ -336,6 +336,7 @@ LIBRARY & DATA (optional packages: cortex librarian install / cortex ontology in
   cortex data "<question>"               Plain-language question over a connected database (read-only)
   cortex librarian add <folder>          Set up a library on a folder of documents; also: status, list, scope, refresh, remove
   cortex ontology connect --sqlite <f>   Connect a database read-only; also: status, detect, approve <name>, sources, remove
+  cortex ontology proposals <source>     Changes the agent or usage proposed; then: review <source> <id> --accept|--reject, certify <source> <kind>.<id>, learn <source>, replay <source> last
   In the terminal UI: /ask and /data. After enable, restart the session so the agent gets the tools.
 
 PR MANAGEMENT:

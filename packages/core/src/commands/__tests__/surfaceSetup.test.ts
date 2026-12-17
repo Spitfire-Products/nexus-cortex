@@ -22,7 +22,7 @@ const argv = (out: string): string[] => fs.readFileSync(out, 'utf8').split('\0')
 
 describe('verbs', () => {
   it('the librarian verbs are exactly the old four; the ontology verbs are detect | connect | approve | remove | sources; a verb of the other surface is not accepted', () => {
-    expect([...SURFACE_SETUP_VERBS.librarian]).toEqual(['add', 'remove', 'refresh', 'scope']); expect([...SURFACE_SETUP_VERBS.ontology]).toEqual(['detect', 'connect', 'approve', 'remove', 'sources']);
+    expect([...SURFACE_SETUP_VERBS.librarian]).toEqual(['add', 'remove', 'refresh', 'scope']); expect([...SURFACE_SETUP_VERBS.ontology]).toEqual(['detect', 'connect', 'approve', 'remove', 'sources', 'certify', 'uncertify', 'proposals', 'review', 'learn', 'replay']);
     for (const v of ['detect', 'connect', 'approve', 'sources']) { expect(isSurfaceSetupVerb('ontology', v)).toBe(true); expect(isSurfaceSetupVerb('librarian', v)).toBe(false); }
     for (const v of ['add', 'refresh', 'scope']) { expect(isSurfaceSetupVerb('librarian', v)).toBe(true); expect(isSurfaceSetupVerb('ontology', v)).toBe(false); }
     expect(isSurfaceSetupVerb('ontology', 'remove')).toBe(true); expect(isSurfaceSetupVerb('librarian', 'remove')).toBe(true);

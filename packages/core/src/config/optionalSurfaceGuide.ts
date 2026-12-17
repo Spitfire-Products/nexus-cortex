@@ -31,8 +31,10 @@ export const SURFACE_GUIDES: Readonly<Record<string, SurfaceGuide>> = {
       ['data_query', 'a figure from the user\'s data (counts, totals, by region or month): quote the result with its query'],
       ['data_describe', 'what can be asked (entities, metrics, dimensions): call it first when unsure of the names'],
       ['data_sql', 'a structured query when you already know the exact metric and dimension names'],
+      ['data_propose', 'the answer was unanswerable or partial because the definitions lack a word the user plainly means (a synonym, a spelling of a value, a metric): propose the exact change instead of guessing; nothing changes until a person reviews it (cortex ontology review) — you cannot certify or accept'],
+      ['data_proposals', 'what is already waiting for review (look before you propose)'],
     ],
-    setup: 'No database connected yet ("connect this database")? data_detect looks for one (it only looks); data_connect connects it read-only (dry_run: true first, show the user, connect only after they agree); data_approve after they reviewed the drafted definitions; data_remove disconnects. Until approved, answers carry unreviewed: tell the user the figures are provisional.',
+    setup: 'No database connected yet ("connect this database")? data_detect looks for one (it only looks); data_connect connects it read-only (dry_run: true first, show the user, connect only after they agree); data_approve after they reviewed the drafted definitions; data_remove disconnects. Until approved, answers carry unreviewed: tell the user the figures are provisional. Every figure from data_query carries trust (certified, reviewed or draft: the lowest level among the definitions it used) and sources (tables, columns, definitions, revision): say the level when it is draft, and give sources as the citation with the number.',
     setupTools: ['data_detect', 'data_connect', 'data_approve', 'data_remove'],
   },
 };

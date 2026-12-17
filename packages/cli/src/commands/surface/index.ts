@@ -53,7 +53,7 @@ export async function runSurface(kind: SurfaceKind, action: string | undefined, 
       return 0;
     }
     case 'forget': {
-      if (kind !== 'librarian') { console.error('usage: cortex ontology status | install | enable | disable | detect | connect | approve | remove | sources'); return 2; }
+      if (kind !== 'librarian') { console.error('usage: cortex ontology status | install | enable | disable | detect | connect | approve | remove | sources | certify | uncertify | proposals | review | learn | replay'); return 2; }
       const dir = path.resolve(rest[0] ?? process.cwd());
       const cleared = forgetLibraryDir(dir);
       console.log(cleared ? `Forgot what automatic mode remembered for ${dir} (${libraryStatePath()}); a later session may try again.` : `Nothing was remembered for ${dir}.`);
@@ -66,7 +66,7 @@ export async function runSurface(kind: SurfaceKind, action: string | undefined, 
       return 0;
     }
     default:
-      console.error(`usage: cortex ${kind} status | list | install | enable${kind === 'librarian' ? ' [--auto]' : ''} | disable${kind === 'librarian' ? ' | forget [dir] | add <dir> | remove <id> | refresh [id] | scope' : ' | detect [dir] | connect --sqlite <file>|--stdb <database> | approve <name> | remove <name> | sources'}`);
+      console.error(`usage: cortex ${kind} status | list | install | enable${kind === 'librarian' ? ' [--auto]' : ''} | disable${kind === 'librarian' ? ' | forget [dir] | add <dir> | remove <id> | refresh [id] | scope' : ' | detect [dir] | connect --sqlite <file>|--stdb <database> | approve <name> | remove <name> | sources | certify <source> <kind>.<id> | uncertify <source> <kind>.<id> | proposals <source> | review <source> <id> --accept|--reject | learn <source> | replay <source> <line|id|last>'}`);
       return 2;
   }
 }

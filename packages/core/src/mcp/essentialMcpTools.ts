@@ -17,7 +17,8 @@ export const ESSENTIAL_MCP_TOOLS: Record<string, ReadonlySet<string>> = {
   // refresh a library; detect / connect / approve / remove a data source; raw semantic SQL) stay deferred and are found through SearchTools with
   // their real schemas — same progressive-discovery form as the browser. Before this entry both servers arrived whole (6 + 7 schemas per request).
   'nexus-librarian': new Set(['corpus_search', 'corpus_answer', 'corpus_list']),
-  'nexus-ontology': new Set(['data_query', 'data_describe']),
+  // 0.2.0: data_propose is direct too: "propose a change instead of guessing" is the agent's only way to improve the definitions, and it cannot be told about from a deferred tool it has not discovered
+  'nexus-ontology': new Set(['data_query', 'data_describe', 'data_propose']),
 };
 
 /** Is this tool in its server's essential set? True for every tool of a server without a curated set. */

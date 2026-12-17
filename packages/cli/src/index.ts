@@ -629,7 +629,7 @@ program
 
 program
   .command('ontology [action] [args...]')
-  .description('Give the agent the data tools (data_describe, data_query, data_sql, data_detect, data_connect, data_approve, data_remove): status | install | enable | disable; connect a database: detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources — needs the optional @nexus-cortex/ontology package')
+  .description('Give the agent the data tools (data_describe, data_query, data_sql, data_propose, data_proposals, data_detect, data_connect, data_approve, data_remove): status | install | enable | disable; connect a database: detect [dir] | connect --sqlite <file> | --stdb <database> [--host url] [--tables a,b] [--name x] [--project] [--dry-run] | approve <name> | remove <name> [--delete-draft] | sources; trust and review (acts of a person, not of the agent): certify <source> <kind>.<id> | uncertify <source> <kind>.<id> | proposals <source> | review <source> <id> --accept|--reject | learn <source> | replay <source> <line|id|last> — needs the optional @nexus-cortex/ontology package')
   .option('--json', 'machine-readable output')
   .allowUnknownOption()
   .action(async (action: string | undefined, args: string[], options: { json?: boolean }, command: Command) => {
@@ -698,7 +698,10 @@ Examples:
   cortex data "total amount of orders by region"
   cortex data "how many orders for the west region last month"
   cortex data --source shop "average order amount"
-  cortex ontology connect --sqlite ~/projects/shop/shop.db     connect a database first`)
+  cortex ontology connect --sqlite ~/projects/shop/shop.db     connect a database first
+
+Every figure shows its trust level (certified, reviewed or draft) and where it came from (tables, definitions, revision). A word the definitions lack becomes a proposal
+(the agent's data_propose, or: cortex ontology learn shop); you review it: cortex ontology proposals shop, then cortex ontology review shop <id> --accept. Details: docs/library-and-data.md`)
   .action(async (words: string[], options: { source?: string; choose?: string[]; json?: boolean }, command: Command) => {
     const { runData } = await import('./commands/data/index.js');
     // same program-level --json capture as `ask` (see mergeAskOptions)

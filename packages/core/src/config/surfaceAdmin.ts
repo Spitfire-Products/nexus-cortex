@@ -35,7 +35,7 @@ export const SURFACE_SPECS: Record<SurfaceKind, SurfaceSpec> = {
   librarian: { kind: 'librarian', envKey: 'NEXUS_LIBRARIAN', packageName: LIBRARIAN_PACKAGE, bin: LIBRARIAN_BIN, server: 'nexus-librarian', tools: ['corpus_list', 'corpus_search', 'corpus_answer'], setupTools: ['corpus_add', 'corpus_scope', 'corpus_refresh', 'corpus_remove'],
     use: 'corpus_answer for a question about your documents (cited answer), corpus_search to find the passages, corpus_list to see which libraries exist and which are searched from the current directory.' },
   ontology: { kind: 'ontology', envKey: 'NEXUS_ONTOLOGY', packageName: ONTOLOGY_PACKAGE, bin: ONTOLOGY_BIN, server: 'nexus-ontology', tools: ['data_describe', 'data_query', 'data_sql'], setupTools: ['data_detect', 'data_connect', 'data_approve', 'data_remove'],
-    use: 'data_query for a figure from your database in plain language, data_describe for what can be asked, data_sql for a structured query when the names are known.' },
+    use: 'data_query for a figure from your database in plain language, data_describe for what can be asked, data_sql for a structured query when the names are known, data_propose to record a change the definitions need (a person reviews it: cortex ontology review).' },
 };
 
 export function resolveSurface(kind: SurfaceKind, env: NodeJS.ProcessEnv = process.env): OptionalSurface {
