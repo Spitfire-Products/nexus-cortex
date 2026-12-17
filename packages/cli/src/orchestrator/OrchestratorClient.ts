@@ -44,6 +44,9 @@ export interface OrchestratorClientOptions {
   /** The surface running this client (fuzzycortex | neoncortex | cli …): selects `<surface>.autoApprove` in ~/.cortex/config.json
    *  (core config/approvalSettings.ts). Falls back to env CORTEX_SURFACE. */
   surface?: string;
+  /** false = start NO tool server at all in direct mode (no MCP config, no desktop / browser / librarian / ontology connect, no announcement on stderr).
+   *  For a plain text call (`cortex complete`); the default (unset) leaves every TUI and CLI path as it was. */
+  enableMcp?: boolean;
   /**
    * Callbacks for pausing/resuming custom input handling during approval dialogs.
    * Use this with persistent input systems that manage their own terminal state.
@@ -249,6 +252,7 @@ export class OrchestratorClient {
       debug: this.options.debug || false,
       // The starting auto-approve mode is resolved INSIDE the orchestrator from the user's ~/.cortex/config.json for this surface.
       ...(this.options.surface ? { surface: this.options.surface } : {}),
+      ...(this.options.enableMcp === false ? { enableMcp: false } : {}),
       // Pass sub-agent event callback for real-time UI updates
       onSubAgentEvent: this.options.onSubAgentEvent
     }, {
@@ -781,6 +785,14 @@ export class OrchestratorClient {
    */
   setNoticeCallback(callback: (text: string) => void): void {
     if (this.mode === 'direct' && this.orchestrator) this.orchestrator.setNoticeCallback(callback);
+  }
+
+  /**
+   * The retry line: `callback(notice)` while a provider call waits to be retried after a rate limit or a transient error, `callback(null)` when the retry starts
+   * (format a notice with core `formatRetryLine`). Direct mode only. Display only — a retry repeats the same request.
+   */
+  setRetryCallback(callback: ((notice: import('@nexus-cortex/core').RetryNotice | null) => void) | undefined): void {
+    if (this.mode === 'direct' && this.orchestrator) this.orchestrator.setRetryCallback(callback);
   }
 
   /**

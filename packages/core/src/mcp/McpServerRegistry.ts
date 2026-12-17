@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDesktop } from '../config/localDesktop.js';
+import { harnessUnattendedEnv } from '../config/desktopUnattended.js';
 import { resolveLibrarian } from '../config/localLibrarian.js';
 import { resolveOntology } from '../config/localOntology.js';
 /**
@@ -118,6 +119,9 @@ function desktopDefinition(): McpServerDefinition | null {
   if (!d.using || !d.indexJs) return null;
   return { name: 'nexus-desktop', displayName: 'Nexus Desktop', category: 'custom' as McpServerCategory, command: '', transport: 'inprocess',
     inProcessModule: d.indexJs, inProcessFactory: 'createDesktopMCP', connectTimeoutMs: 60_000,
+    // UNATTENDED unless the person set NEXUS_DESKTOP_UNATTENDED (config/desktopUnattended.ts): the tool never raises a macOS permission dialog by itself in a
+    // harness-hosted session (a TUI has a terminal, so the package's own "no terminal = unattended" never applied). A user 0 or 1 wins; nothing is added then.
+    ...(harnessUnattendedEnv() ? { inProcessEnv: harnessUnattendedEnv() } : {}),
     description: `Control this computer (${d.mode === 'real' ? "the user's own screen" : 'a private virtual display'}): screen, mouse, keyboard, native-app accessibility — keyboard first, failsafe spot + stop file, audit log.`,
     verified: true } as McpServerDefinition;
 }

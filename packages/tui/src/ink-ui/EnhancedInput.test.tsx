@@ -176,3 +176,35 @@ describe('EnhancedInput: Ctrl+O is the pasted block first (the app-level key cal
     expect([...row.trim()].length).toBeLessThanOrEqual(78);
   });
 });
+
+describe('EnhancedInput: Ctrl+R history search', () => {
+  const hist = ['deploy the site', 'run tests', 'Deploy again', 'fix the bug'];
+  it('shows the search line and the newest match, narrows by typing, Ctrl+R goes to the next older, Enter puts the match in the box WITHOUT sending, a second Enter sends', async () => {
+    const m = await mount({ userMessages: hist });
+    await m.send('\x12');
+    expect(m.frame()).toContain("(reverse-i-search)`': fix the bug");
+    await m.send('dep');
+    expect(m.frame()).toContain("(reverse-i-search)`dep': Deploy again");
+    await m.send('\x12');
+    expect(m.frame()).toContain("(reverse-i-search)`dep': deploy the site");
+    await m.send('\r');
+    expect(m.sent).toEqual([]); expect(m.frame()).not.toContain('reverse-i-search'); expect(m.frame()).toContain('deploy the site');
+    await m.send('\r');
+    expect(m.sent).toEqual(['deploy the site']);
+  });
+  it('Esc puts back what was typed; Backspace widens; a search with no match says "failed"; Ctrl+G leaves it too', async () => {
+    const m = await mount({ userMessages: hist });
+    await m.send('half typed', '\x12', 'run');
+    expect(m.frame()).toContain("(reverse-i-search)`run': run tests");
+    await m.send('x'); expect(m.frame()).toContain("(failed reverse-i-search)`runx':");
+    await m.send('\x7f'); expect(m.frame()).toContain("(reverse-i-search)`run': run tests");
+    await m.send('\x1b'); await tick(80);
+    expect(m.frame()).not.toContain('reverse-i-search'); expect(m.frame()).toContain('half typed');
+    await m.send('\x12', 'fix', '\x07'); await tick(40);
+    expect(m.frame()).not.toContain('reverse-i-search'); expect(m.frame()).toContain('half typed');
+    await m.send('\r'); expect(m.sent).toEqual(['half typed']);
+  });
+  it('with no history Ctrl+R does nothing', async () => {
+    const m = await mount({ userMessages: [] }); await m.send('abc', '\x12'); expect(m.frame()).not.toContain('reverse-i-search'); await m.send('\r'); expect(m.sent).toEqual(['abc']);
+  });
+});

@@ -76,3 +76,5 @@ export type {
   IPCPermissionResponseMessage,
 } from './SubAgentIPC.js';
 export { installInternalLogFilter, isInternalLogLine, logInternal, summarizeTurnCheckLog, turnCheckVerbose } from './turnCheckLog.js';
+// The retry line (a rate limit / transient error being retried): formatter + notice type, shared by every TUI
+export { formatRetryLine, retryAfterMs, cappedRetryAfter, RETRY_AFTER_CAP_MS, SDK_MAX_RETRIES, type RetryNotice, type RetryKind } from './retryNotice.js';

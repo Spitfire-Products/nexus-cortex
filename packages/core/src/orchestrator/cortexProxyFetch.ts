@@ -50,6 +50,8 @@ function proxyHeaders(source?: any): Headers {
   return h;
 }
 
+import { retryObserverCount, observeProviderRequest, observeProviderResponse } from './retryNotice.js';
+
 let installed = false;
 
 /**
@@ -80,7 +82,7 @@ export function streamHeaderTimeoutMs(env: NodeJS.ProcessEnv = process.env): num
 function isStreamingBody(body: unknown): boolean {
   return typeof body === 'string' && /"stream"\s*:\s*true/.test(body);
 }
-export const cortexProxyFetch: typeof fetch = ((input: any, init?: any): Promise<Response> => {
+const cortexProxyFetchInner: typeof fetch = ((input: any, init?: any): Promise<Response> => {
   const ms = streamHeaderTimeoutMs();
   if (!(ms > 0) || !isStreamingBody(init?.body)) return proxyFetchCore(input, init);
   const ctl = new AbortController();
@@ -88,6 +90,21 @@ export const cortexProxyFetch: typeof fetch = ((input: any, init?: any): Promise
   if (outer) { if (outer.aborted) ctl.abort(outer.reason); else outer.addEventListener('abort', () => ctl.abort(outer.reason), { once: true }); }
   const timer = setTimeout(() => ctl.abort(new Error(`no response headers after ${Math.round(ms / 1000)} s (CORTEX_STREAM_HEADER_TIMEOUT_MS)`)), ms);
   return proxyFetchCore(input, { ...(init || {}), signal: ctl.signal }).finally(() => clearTimeout(timer));
+}) as typeof fetch;
+
+/**
+ * The fetch the provider SDK clients are given. It forwards every call UNCHANGED (same request, same response object); when a TUI has subscribed to
+ * retry notices it also READS the status and the retry headers of each response so the user can see "rate limited: retrying in 8 s (attempt 2 of 3)"
+ * (orchestrator/retryNotice.ts). With no subscriber (the server, `cortex complete`, sub-agents) it is the inner fetch and nothing else.
+ */
+export const cortexProxyFetch: typeof fetch = ((input: any, init?: any): Promise<Response> => {
+  if (retryObserverCount() === 0) return cortexProxyFetchInner(input, init);
+  let count = 0;
+  try { count = observeProviderRequest(input, init?.headers); } catch { /* observing never breaks a request */ }
+  return cortexProxyFetchInner(input, init).then((res) => {
+    try { observeProviderResponse(input, res.status, res.headers, count); } catch { /* observing never breaks a request */ }
+    return res;
+  });
 }) as typeof fetch;
 
 const proxyFetchCore: typeof fetch = ((input: any, init?: any): Promise<Response> => {

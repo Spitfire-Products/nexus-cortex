@@ -37,6 +37,7 @@ export const KEY_HELP: ReadonlyArray<KeyHelpEntry> = [
   null,
   { key: '←/→', desc: 'Move cursor left / right' },
   { key: '↑/↓', desc: 'Menu / history / lines of a multi-line text' },
+  { key: 'Ctrl+R', desc: 'Search the prompts you sent, as you type (Ctrl+R again: the next older match; Enter puts the match in the box without sending; Esc puts back what you had). Kept across restarts in prompt-history.jsonl under the cortex home; CORTEX_TUI_HISTORY=off turns the file off' },
   { key: 'Ctrl+←/→', desc: 'Jump through words (also Alt+←/→ and Alt+B / Alt+F: in Terminal.app turn on "Use Option as Meta key", in iTerm2 set Left Option key to "Esc+")' },
   { key: 'Alt+↑/↓', desc: 'Jump 5 lines up / down' },
   { key: 'Ctrl+W', desc: 'Delete previous word (Alt+Backspace the same, with the Option setting above)' },

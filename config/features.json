@@ -2358,6 +2358,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_TUI_HISTORY": {
+      "defaultValue": "on",
+      "rules": [],
+      "meta": {
+        "what": "on (default) = the prompts a person sent are kept in <cortex home>/.cortex/prompt-history.jsonl (1000 entries, owner-only, secrets masked, nothing over 4,000 characters) for Up / Down and Ctrl+R across restarts. off = nothing read or written. Input only: no request changes",
+        "group": "Guards (the protection stack — see CONFIG_AUDIT_2026-08-31)",
+        "kind": "value"
+      }
+    },
     "CORTEX_TUI_INCREMENTAL_RENDER": {
       "defaultValue": "true",
       "rules": [],
@@ -2737,10 +2746,10 @@
       }
     },
     "NEXUS_DESKTOP_UNATTENDED": {
-      "defaultValue": "(unset: no terminal = unattended)",
+      "defaultValue": 1,
       "rules": [],
       "meta": {
-        "what": "2026-12-16 (dark) desktop package 0.13: 1 = nobody can answer a macOS permission dialog, so an action without a known grant is refused instead of attempted; 0 = a person is watching; unset = no terminal on stdin / stdout / stderr counts as unattended. The harness never sets it; read when the in-process nexus-desktop server starts",
+        "what": "2026-12-16 desktop package 0.13: 1 = nobody can answer a macOS permission dialog, so an action without a known grant is refused instead of attempted; 0 = a person is watching (dialogs may appear). UNDER THE HARNESS the embedded nexus-desktop server runs UNATTENDED (1) on every surface unless you set 0 or 1 yourself, so a TUI turn or a scheduled turn never raises a dialog; only `cortex desktop setup-permissions` does. Read when the in-process server starts",
         "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
         "kind": "value"
       }

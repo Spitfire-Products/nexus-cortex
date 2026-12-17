@@ -52,9 +52,10 @@ export interface PersistentInputOptions {
   onEchoMute?: (muted: boolean) => void;
 }
 
-import { cellWidth, stringCells } from './cellWidth.js';
+import { cellWidth, stringCells, truncateCells } from './cellWidth.js';
 import { liftForResize, type DrawnFrame } from './frameLayout.js';
 import { syncFrame } from './syncOutput.js';
+import { recordSent } from './promptHistoryStore.js';
 export { cellWidth, stringCells };
 
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g;
@@ -75,6 +76,10 @@ export class PersistentInput {
   private spinnerStartTime: number = 0;
   private spinnerPhase: string = 'Thinking';
   private spinnerVisible: boolean = false;
+  // The retry line (core formatRetryLine): while a provider call waits to be retried the spinner row says so instead of the phase; null = no retry pending.
+  private retryText: string | null = null;
+  private phaseBeforeRetry: string = 'Thinking';
+  private spinnerStartedForRetry = false;
   // Composer (the visible input rows) state
   private composerInstalled = false;
   private composerPaused = false;
@@ -199,8 +204,10 @@ export class PersistentInput {
     if (this.spinnerVisible) {
       const frame = SPINNER_FRAMES[this.spinnerFrame % SPINNER_FRAMES.length];
       const elapsed = formatElapsed(Date.now() - this.spinnerStartTime);
-      this.lastStatusCells = stringCells(`${frame} ${this.spinnerPhase} ${elapsed}`);
-      return `\x1b[2m${frame} ${this.spinnerPhase} \x1b[0m\x1b[2m${elapsed}\x1b[0m`;
+      // a long phase (the retry line) is cut so the row never wraps: the frame arithmetic counts one row for it
+      const phase = this.retryText !== null ? truncateCells(this.spinnerPhase, Math.max(8, w - 12 - stringCells(elapsed))) : this.spinnerPhase;
+      this.lastStatusCells = stringCells(`${frame} ${phase} ${elapsed}`);
+      return `\x1b[2m${frame} ${phase} \x1b[0m\x1b[2m${elapsed}\x1b[0m`;
     }
     this.lastStatusCells = Math.max(1, w - 1);   // follows the window like every other rule (was capped at 72: narrower rules were left in the scrollback)
     return `\x1b[2m${'\u2500'.repeat(this.lastStatusCells)}\x1b[0m`;
@@ -389,6 +396,7 @@ export class PersistentInput {
         this.currentInput = '';
         this.pastes.clear();
         this.refreshInputRow();
+        recordSent(line);   // what the person typed during the turn is part of their history too (file + Up / Ctrl+R)
         // A slash command typed mid-turn is never chat: it waits for the turn to end (or is refused) and says so in one line.
         // `run-now` is not offered here — this REPL's command handlers re-open the prompt, which must not happen while a turn streams.
         const decision = decideMidTurn(line, { supportsRunNow: typeof this.options.onRunNow === 'function' });
@@ -568,13 +576,34 @@ export class PersistentInput {
    * Update the spinner phase (e.g. "Running Read", "Generating")
    */
   setPhase(phase: string): void {
+    if (this.retryText !== null) { this.phaseBeforeRetry = phase; return; }   // the retry line stays until the retry starts
     this.spinnerPhase = phase;
+  }
+
+  /**
+   * The retry line: `rate limited: retrying in 8 s (attempt 2 of 3)` replaces the spinner's phase text (the same one muted row, spinner and elapsed time
+   * kept) while a provider call waits to be retried; null puts the phase back when the retry starts. Starts the spinner row when none is up.
+   */
+  setRetryNotice(text: string | null): void {
+    if (text) {
+      if (this.retryText === null) {
+        this.phaseBeforeRetry = this.spinnerPhase;
+        this.spinnerStartedForRetry = !this.spinnerVisible;
+        if (!this.spinnerVisible) this.showThinking();
+      }
+      this.retryText = text; this.spinnerPhase = text;
+    } else if (this.retryText !== null) {
+      this.retryText = null; this.spinnerPhase = this.phaseBeforeRetry;
+      if (this.spinnerStartedForRetry) { this.spinnerStartedForRetry = false; this.clearThinking(); return; }
+    } else return;
+    if (this.composerLive()) this.refreshStatusRow(); else if (this.spinnerVisible) this.renderSpinnerFrame();
   }
 
   /**
    * Clear thinking indicator (replace with newline)
    */
   clearThinking(): void {
+    if (this.retryText !== null) { this.retryText = null; this.spinnerPhase = this.phaseBeforeRetry; this.spinnerStartedForRetry = false; }
     if (this.spinnerTimer) {
       clearInterval(this.spinnerTimer);
       this.spinnerTimer = null;

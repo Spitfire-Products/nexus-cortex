@@ -106,6 +106,7 @@ export * from './agents/index.js';
 
 // Slash command system exports
 export * from './commands/index.js';
+export { UNATTENDED_ENV, UNATTENDED_MARK_ENV, userUnattendedValue, harnessUnattendedEnv, desktopChildEnv } from './config/desktopUnattended.js';
 
 // Utility exports
 export * from './utils/index.js';

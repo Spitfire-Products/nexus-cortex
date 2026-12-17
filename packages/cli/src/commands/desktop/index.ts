@@ -8,7 +8,7 @@ import { execFileSync, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import inquirer from 'inquirer';
-import { SettingsLoader, getGlobalConfigDir, resolveDesktop, localDesktopPackageDir } from '@nexus-cortex/core';
+import { SettingsLoader, getGlobalConfigDir, resolveDesktop, localDesktopPackageDir, desktopChildEnv } from '@nexus-cortex/core';
 import { OPTIONAL_PACKAGES, cmpVersions, npmInstallGlobal, runCortex, setupArgs } from '../../lifecycle/optionalPackages.js';
 
 const tty = () => !!process.stdin.isTTY && !!process.stdout.isTTY;
@@ -27,10 +27,10 @@ export function desktopPackageInfo(dir: string | null = localDesktopPackageDir()
   } catch { return null; }
 }
 
-export interface DesktopPackageRun { info?: DesktopPackageInfo | null; exec?: (entry: string, args: string[]) => Promise<number>; err?: (t: string) => void }
+export interface DesktopPackageRun { info?: DesktopPackageInfo | null; exec?: (entry: string, args: string[], env?: NodeJS.ProcessEnv) => Promise<number>; err?: (t: string) => void }
 
-const runEntry = (entry: string, args: string[]): Promise<number> => new Promise((resolve) => {
-  const child = spawn(process.execPath, [entry, ...args], { stdio: 'inherit', env: process.env, windowsHide: true });
+const runEntry = (entry: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> => new Promise((resolve) => {
+  const child = spawn(process.execPath, [entry, ...args], { stdio: 'inherit', env, windowsHide: true });
   child.on('error', (e) => { process.stderr.write(`cortex desktop: could not run the desktop package: ${e.message}\n`); resolve(127); });
   child.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
 });
@@ -46,7 +46,9 @@ export async function runDesktopPackageCommand(verb: 'doctor' | 'setup-permissio
   if (!info) { err(NOT_INSTALLED); return 1; }
   if (cmpVersions(info.version, DOCTOR_MIN_VERSION) < 0) { err(`The installed desktop package is ${info.version}; \`${verb}\` needs ${DOCTOR_MIN_VERSION} or newer. Update it with: cortex update --desktop`); return 1; }
   if (!fs.existsSync(info.entry)) { err(`${info.entry} is missing (the desktop package is not built).`); return 1; }
-  return (o.exec ?? runEntry)(info.entry, [verb, ...flags]);
+  // doctor prints the mode the embedded server will run in (UNATTENDED under the harness unless the person set NEXUS_DESKTOP_UNATTENDED); setup-permissions is the
+  // one command that raises dialogs, so it runs interactive (0) unless the person forces 1.
+  return (o.exec ?? runEntry)(info.entry, [verb, ...flags], desktopChildEnv(verb));
 }
 
 function setDesktop(mode: 'virtual' | 'real' | ''): void {

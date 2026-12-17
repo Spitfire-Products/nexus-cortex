@@ -10,6 +10,7 @@
  * @author Agent 5 - Parallel Refactor Wave 1
  */
 
+import { retryAfterMs, cappedRetryAfter, retryKindForStatus, type RetryNotice, type RetryKind } from '../orchestrator/retryNotice.js';
 import type {
   IRetryExecutor,
   IErrorClassifier,
@@ -158,7 +159,9 @@ export class RetryMiddleware implements IRetryExecutor {
    */
   async executeWithRetry<T>(
     operation: () => Promise<T>,
-    context: string
+    context: string,
+    /** Told before each wait (`RetryNotice`: attempt, max, delay, kind) and, with `null`, when the wait is over and the retry starts. Observation only. */
+    onRetry?: (notice: RetryNotice | null) => void
   ): Promise<RetryResult<T>> {
     const errors: ErrorClassification[] = [];
     let totalDelayMs = 0;
@@ -194,8 +197,10 @@ export class RetryMiddleware implements IRetryExecutor {
         const budgeted = classification.isRetryable && classification.errorType === 'network' && networkBudget > 0;
         let delayMs: number;
         let shouldRetry: boolean;
+        // A provider that names its own wait (Retry-After / retry-after-ms on the error) is obeyed, held to RETRY_AFTER_CAP_MS (60 s).
+        const asked = classification.isRetryable ? cappedRetryAfter(retryAfterMs(error?.headers ?? error?.response?.headers)) : null;
         if (budgeted) {
-          delayMs = this.calculateDelay(attempt, this.options.networkMaxDelayMs ?? 60000);
+          delayMs = asked ?? this.calculateDelay(attempt, this.options.networkMaxDelayMs ?? 60000);
           shouldRetry = totalDelayMs + delayMs <= networkBudget;
           if (shouldRetry) {
             console.warn(
@@ -204,7 +209,7 @@ export class RetryMiddleware implements IRetryExecutor {
             );
           }
         } else {
-          delayMs = this.calculateDelay(attempt);
+          delayMs = asked ?? this.calculateDelay(attempt);
           shouldRetry = classification.isRetryable && !isLastAttempt;
         }
 
@@ -223,8 +228,16 @@ export class RetryMiddleware implements IRetryExecutor {
         // Delay already computed above (exponential backoff with jitter; network ladder capped separately)
         totalDelayMs += delayMs;
 
-        // Wait before retrying
+        // Wait before retrying (the user sees one line for the wait, cleared when the retry starts)
+        if (onRetry) {
+          try {
+            const status = classification.statusCode;
+            const kind: RetryKind = classification.errorType === 'rate_limit' ? 'rate_limit' : status !== undefined ? retryKindForStatus(status) : /timed? ?out|etimedout|timeout/i.test(classification.message) ? 'timeout' : 'network';
+            onRetry({ attempt: attempt + 2, ...(budgeted ? {} : { max: attemptCap + 1 }), delayMs, kind });
+          } catch { /* a display problem never breaks a retry */ }
+        }
         await this.sleep(delayMs);
+        if (onRetry) { try { onRetry(null); } catch { /* as above */ } }
       }
     }
 

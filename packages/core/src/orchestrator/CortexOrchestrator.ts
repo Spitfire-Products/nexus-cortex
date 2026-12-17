@@ -215,6 +215,7 @@ import { StoredCompactionManager } from '../conversation/StoredCompactionManager
 // Wave 3: Middleware Components
 import { ErrorClassificationMiddleware } from '../middleware/ErrorClassificationMiddleware.js';
 import { RetryMiddleware } from '../middleware/RetryMiddleware.js';
+import { subscribeRetryNotices, type RetryNotice } from './retryNotice.js';
 import { PermissionsMiddleware } from '../middleware/PermissionsMiddleware.js';
 import { SystemMessageMiddleware } from '../middleware/SystemMessageMiddleware.js';
 import { MentorshipMiddleware } from '../middleware/MentorshipMiddleware.js';
@@ -2814,7 +2815,8 @@ export class CortexOrchestrator {
         apiResponse = await this.sendWithChainFallback(preparedRequest, async (r) => {
           retryResult = await this.retryMiddleware!.executeWithRetry(
             () => this.apiClient.sendRequest(r, effectiveModel),
-            'primary_api_call'
+            'primary_api_call',
+            this.retryHook()
           );
           return retryResult.result;
         }, rebuildInitialFull, 'primary_api_call'); // R228 fallback (dark; off = one send)
@@ -3514,7 +3516,7 @@ export class CortexOrchestrator {
                 return inactionRequest;
               };
               const sendInactionRequest = async (r: PreparedRequest): Promise<APIResponse> => this.retryMiddleware
-                ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(r, effectiveModel), 'inaction_nudge_retry')).result
+                ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(r, effectiveModel), 'inaction_nudge_retry', this.retryHook())).result
                 : this.apiClient.sendRequest(r, effectiveModel);
               const inactionApiResponse = await this.sendWithChainFallback(buildInactionRequest(), sendInactionRequest, buildInactionRequest, 'inaction_nudge_retry'); // R228 fallback (dark; off = one send)
 
@@ -3775,7 +3777,7 @@ export class CortexOrchestrator {
               return gateRequest;
             };
             const sendGate = async (r: PreparedRequest): Promise<APIResponse> => this.retryMiddleware
-              ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(r, effectiveModel), 'end_turn_gate')).result
+              ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(r, effectiveModel), 'end_turn_gate', this.retryHook())).result
               : this.apiClient.sendRequest(r, effectiveModel);
             const gateApiResponse = await this.sendWithChainFallback(buildGateRequest(), sendGate, buildGateRequest, 'end_turn_gate'); // R228 fallback (dark; off = one send)
 
@@ -6022,7 +6024,7 @@ export class CortexOrchestrator {
                 return retryRequest;
               };
               const sendRetryRequest = async (r: PreparedRequest): Promise<APIResponse> => this.retryMiddleware
-                ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(r, effectiveModel), 'inaction_nudge_retry')).result
+                ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(r, effectiveModel), 'inaction_nudge_retry', this.retryHook())).result
                 : this.apiClient.sendRequest(r, effectiveModel);
               const retryApiResponse = await this.sendWithChainFallback(buildRetryRequest(), sendRetryRequest, buildRetryRequest, 'inaction_nudge_retry'); // R228 fallback (dark; off = one send)
 
@@ -11496,7 +11498,7 @@ export class CortexOrchestrator {
    *  block (4xx "unsupported image"), stub every user-side image block and retry the SAME build once. */
   private async sendWithImageHeal(build: () => PreparedRequest, model: ModelConfig, label: string): Promise<APIResponse> {
     const send = async (req: PreparedRequest): Promise<APIResponse> => this.retryMiddleware
-      ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(req, model), label)).result
+      ? (await this.retryMiddleware.executeWithRetry(() => this.apiClient.sendRequest(req, model), label, this.retryHook())).result
       : this.apiClient.sendRequest(req, model);
     try {
       return await this.sendWithChainFallback(build(), send, build, label); // R228 fallback (dark; off = send(build()))
@@ -13077,6 +13079,26 @@ export class CortexOrchestrator {
     if (!callback) return;
     const waiting = this.pendingNotices.splice(0);
     for (const t of waiting) { try { callback(t); } catch { /* a display problem never breaks a session */ } }
+  }
+
+  /**
+   * The retry line (orchestrator/retryNotice.ts): `callback(notice)` when a provider call is waiting to be retried (a rate limit, a transient server or connection
+   * error), `callback(null)` when that retry starts. Both the non-streaming middleware retry and the provider SDKs' own retry (the only one a streamed turn has,
+   * observed through the SDK fetch) arrive here. Display only; the callback never throws into a request.
+   */
+  setRetryCallback(callback: ((notice: RetryNotice | null) => void) | undefined): void {
+    this.retryUnsubscribe?.(); this.retryUnsubscribe = undefined;
+    this.retryCallback = callback;
+    if (callback) this.retryUnsubscribe = subscribeRetryNotices((n) => this.emitRetryNotice(n));
+  }
+  private retryCallback?: (notice: RetryNotice | null) => void;
+  private retryUnsubscribe?: () => void;
+  private emitRetryNotice(n: RetryNotice | null): void {
+    try { this.retryCallback?.(n); } catch { /* a display problem never breaks a request */ }
+  }
+  /** What the middleware's `onRetry` is given: undefined while nobody listens (the middleware then adds nothing). */
+  private retryHook(): ((n: RetryNotice | null) => void) | undefined {
+    return this.retryCallback ? (n) => this.emitRetryNotice(n) : undefined;
   }
 
   private emitUserNotice(text: string): void {

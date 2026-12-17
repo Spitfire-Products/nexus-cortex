@@ -13,10 +13,13 @@ import { liftForResize, dividerWidth, type DrawnFrame } from './frameLayout.js';
 import {
   decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, decideIdleEsc, rightAlignedHint, ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS,
   KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel,
+  reverseSearchOpen, reverseSearchType, reverseSearchBackspace, reverseSearchOlder, reverseSearchCurrent, reverseSearchLabel,
+  type ReverseSearch,
   type InputEvent, type KeyEvent, type EditState, type IdleExitArm,
 } from '@nexus-cortex/core';
 import { layoutComposer, composerCap, COMPOSER_INDENT } from './composerLayout.js';
 import { enableBracketedPaste, disableBracketedPaste } from './bracketedPaste.js';
+import { inputHistory, ensureHistoryLoaded, recordSent } from './promptHistoryStore.js';
 
 // ANSI escape codes
 const ESC = '\x1b';
@@ -68,8 +71,9 @@ let ctrlOWords = 'documents';
 const plainCells = (line: string): number => stringCells(line.replace(/\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g, ''));
 
 // Module-level history that persists across rawQuestion calls
-const inputHistory: string[] = [];
-const MAX_HISTORY_SIZE = 100;
+// The history list (ui/promptHistoryStore.ts): filled once from the history file (core promptHistory), shared with the mid-turn composer.
+// The Ctrl+R search line (core reverseSearchLabel) while a search is open: it replaces the shortcuts row.
+let searchLine: string | null = null;
 
 /**
  * The question waiting for input right now, if any (2026-11-14: the in-session scheduler submits a due job as a turn only while the box
@@ -81,6 +85,7 @@ export const activeRawQuestion = (): ActiveRawQuestion | null => activeQuestion;
 
 /** The row under the box: the shortcut list, or for a moment the hint of the last key (right-aligned). */
 function hintRow(termWidth: number, ctrlO: string = 'documents'): string {
+  if (searchLine) return truncateCells(' ' + searchLine, Math.max(1, termWidth - 1));
   if (transientHint) return rightAlignedHint(transientHint, termWidth - 1);
   return truncateCells(` / commands • Ctrl+J new line • ⌥←→ word • ⌥⌫ del word • Ctrl+O ${ctrlO}`, Math.max(1, termWidth - 1));
 }
@@ -209,6 +214,7 @@ function resetFramePosition(): void {
   lastDrawn = null;
   composerTop = 0;
   transientHint = null;
+  searchLine = null;
 }
 
 /**
@@ -257,6 +263,8 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
     let kill = '';
     let historyIndex = -1;  // -1 means not browsing history
     let draft = '';         // what was typed before the first Up into the history
+    let rsearch: ReverseSearch | null = null;   // Ctrl+R: the incremental search is open
+    ensureHistoryLoaded();
     let drawTimeout: ReturnType<typeof setTimeout> | null = null;
     let hintTimeout: ReturnType<typeof setTimeout> | null = null;
     let armed: IdleExitArm | null = null;   // a first Ctrl+C / Ctrl+D on an empty box: the hint is up, a second press inside the window exits
@@ -364,7 +372,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       active = false;
       clearHold();
       if (hintTimeout) { clearTimeout(hintTimeout); hintTimeout = null; }
-      transientHint = null;
+      transientHint = null; searchLine = null; rsearch = null;
       try { process.stdin.removeListener('data', handleData); } catch { /* gone */ }
       removeResizeListener();
       if (drawTimeout) { clearTimeout(drawTimeout); drawTimeout = null; }
@@ -388,11 +396,9 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       slashCommandAutocomplete.hide();
       const sent = pastes.expand(input);
       if (input.trim()) {
-        // Add to persistent history (the full text, not the placeholder), avoiding duplicates of the last entry
-        if (inputHistory.length === 0 || inputHistory[inputHistory.length - 1] !== sent) {
-          inputHistory.push(sent);
-          if (inputHistory.length > MAX_HISTORY_SIZE) inputHistory.shift();
-        }
+        // Add to the history (the full text, not the placeholder), avoiding a duplicate of the last entry; core writes the file line
+        // (only what a person sent: a scheduled / injected prompt resolves through inject(), not here)
+        recordSent(sent);
       }
       finish(sent, input);
     };
@@ -402,8 +408,43 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       if (input !== before) { historyIndex = -1; updateAutocomplete(); }
     };
 
+    // Ctrl+R (core promptHistory reducer): the box shows the match, the row under it the search line. Enter ACCEPTS the match into the box (does not
+    // send); Esc puts back what was typed; Ctrl+R again = the next older match; any other key accepts the match and is not otherwise handled.
+    const showSearch = () => {
+      if (!rsearch) { searchLine = null; return; }
+      const cur = reverseSearchCurrent(rsearch);
+      input = cur ?? ''; cursorPos = input.length; historyIndex = -1;
+      searchLine = reverseSearchLabel(rsearch, Math.max(20, (process.stdout.columns || 80) - 2));
+      redraw();
+    };
+    const endSearch = (accept: boolean) => {
+      if (!rsearch) return;
+      const cur = reverseSearchCurrent(rsearch);
+      input = accept && cur !== null ? cur : rsearch.draft; cursorPos = input.length; historyIndex = -1;
+      rsearch = null; searchLine = null;
+      slashCommandAutocomplete.hide();
+      redraw();
+    };
+    const handleSearchKey = (ev: KeyEvent): void => {
+      const k = ev.key; if (!rsearch) return;
+      if (k === 'escape' || (ev.ctrl && (k === 'c' || k === 'g'))) { endSearch(false); return; }
+      if (ev.ctrl && !ev.alt && k === 'r') { rsearch = reverseSearchOlder(rsearch); showSearch(); return; }
+      if (k === 'backspace' && !ev.alt && !ev.ctrl) { rsearch = reverseSearchBackspace(rsearch); showSearch(); return; }
+      endSearch(true);   // Enter and every other key: take the match into the box and stay in it
+    };
+
     const handleKey = (ev: KeyEvent) => {
       const k = ev.key;
+      if (rsearch) { handleSearchKey(ev); return; }
+      if (ev.ctrl && !ev.alt && !ev.shift && k === 'r') {
+        // Ctrl+R: open the search over the history (an open "/" menu is closed first). With an empty history there is nothing to search.
+        if (armed) { armed = null; setHint(null); }
+        if (inputHistory.length === 0) return;
+        slashCommandAutocomplete.hide();
+        rsearch = reverseSearchOpen(inputHistory, input);
+        showSearch();
+        return;
+      }
       // keys that are not the line editor's
       if (k === 'enter' && !ev.alt && !ev.shift && !ev.ctrl) {
         // a backslash right before the cursor + Enter = a line break (the backslash goes)
@@ -540,6 +581,10 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
 
     const handleEvent = (ev: InputEvent) => {
       if (ev.kind === 'key') { handleKey(ev); return; }
+      if (rsearch) {
+        const t = printableText(ev.text).replace(/\n/g, ' ');
+        if (ev.kind === 'paste' || !t) { endSearch(true); if (!t) return; } else { rsearch = reverseSearchType(rsearch, t); showSearch(); return; }
+      }
       if (lastEscHintMs || armed) { lastEscHintMs = 0; armed = null; if (transientHint) setHint(null); }
       const text = printableText(ev.text);
       if (!text) return;
@@ -566,6 +611,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       lastKeyMs: Date.now(),
       inject: (text: string) => {
         if (activeQuestion !== me) return;
+        rsearch = null; searchLine = null;
         input = text; cursorPos = text.length;
         finish(text, text);   // echoes the prompt like a typed one
       },

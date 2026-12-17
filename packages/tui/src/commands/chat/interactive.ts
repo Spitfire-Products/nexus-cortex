@@ -25,7 +25,8 @@ import { runThemePicker } from '../../ui/ChalkThemePicker.js';
 import { inOverlayScreen as rawOverlayScreen } from '../../ui/overlayScreen.js';
 import { showModelPicker } from '../../ui/InkModelPicker.js';
 import { showHelpOverlay } from '../../ui/InkHelpOverlay.js';
-import type { ModelDisplayInfo } from '@nexus-cortex/core';
+import type { ModelDisplayInfo, RetryNotice } from '@nexus-cortex/core';
+import { formatRetryLine } from '@nexus-cortex/core';
 import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
 import { InSessionScheduler, installInternalLogFilter, INTERRUPTED_LINE } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine, modelFacingToolUseIds, askAnything, askDataFromText } from '@nexus-cortex/core';
@@ -624,6 +625,8 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
   // One-line notices from the library (the automatic project library, NEXUS_LIBRARIAN=auto, says once that it built a library for this folder).
   try { client.setNoticeCallback((text: string) => { if (persistentInput.isCapturing()) persistentInput.printLine(theme.dimmed(text)); else console.log(theme.dimmed(text)); }); } catch { /* a notice is never worth a failed start */ }
+  // the retry line: a rate limit / transient error being retried shows on the spinner row until the retry starts (core formatRetryLine)
+  try { client.setRetryCallback((n: RetryNotice | null) => persistentInput.setRetryNotice(n ? formatRetryLine(n) : null)); } catch { /* the line is never worth a failed start */ }
 
   // Inject Ink-based approval handler (same React component as neoncortex)
   client.setApprovalHandler({

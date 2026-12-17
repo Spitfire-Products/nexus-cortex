@@ -6,12 +6,13 @@
  *   flags  --model/-m <id>   --max-tokens <n>   --timeout <ms>
  *
  * It goes through the harness's own one-shot client in direct mode with `noTools`, and with the quiet settings below so nothing from the user's setup is added to the request:
- * no lifecycle hooks, no MCP injection, no recalled memory, no standing rules, no turn-summary call. The system text is one neutral line unless `system` is given.
+ * no lifecycle hooks, no tool server of any kind (enableMcp: false: nothing is started, connected or announced on stderr), no recalled memory, no standing rules, no turn-summary call. The system text is one neutral line unless `system` is given.
  * The orchestrator does not read a per-message system text, so the system text replaces the harness's own system prompt through the existing CORTEX_SYSTEM_PROMPT_FILE lever.
  */
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { installInternalLogFilter } from '@nexus-cortex/core';
 import { OrchestratorClient } from '../../orchestrator/OrchestratorClient.js';
 import { resolveSessionModel } from '../../themes/colors.js';
 
@@ -54,14 +55,19 @@ async function completeThroughHarness(system: string, prompt: string, model: str
   fs.writeFileSync(file, system + '\n');
   process.env.CORTEX_SYSTEM_PROMPT_FILE = file; process.env.CORTEX_PROMPT_MASS = 'minimal';   // ONLY this system text: no tool guide, no project files
   const saved = { log: console.log, info: console.info, debug: console.debug };
-  console.log = console.info = console.debug = (...a: unknown[]) => { console.error(...a); };   // stdout carries the answer only
-  const client = new OrchestratorClient({ mode: 'direct', defaultModelId: model, surface: 'cortexserver' });
+  // stdout carries the answer only. The harness's own progress lines (console.log / info / debug: "[INIT] ...", model and session notes) are not part of a plain
+  // completion: dropped, unless DEBUG=true asks for them (then they go to stderr). Warnings and errors keep going to stderr.
+  const debug = process.env.DEBUG === 'true';
+  console.log = console.info = console.debug = (...a: unknown[]) => { if (debug) console.error(...a); };
+  const restoreFilter = installInternalLogFilter({ isTty: true });   // the artifact registry's first-run line and a failed optional connect are internal detail (DEBUG=true shows them)
+  const client = new OrchestratorClient({ mode: 'direct', defaultModelId: model, surface: 'cortexserver', enableMcp: false });   // a plain completion starts, connects and announces NO tool server (desktop, browser, MCP config, librarian, ontology)
   try {
     await client.initialize();
     const res = await client.sendMessage(prompt, { model, noTools: true, ...(maxTokens ? { parameters: { maxTokens } } : {}) });
     return responseText(res);
   } finally {
     await client.disconnect();
+    restoreFilter();
     Object.assign(console, saved);
     fs.rmSync(dir, { recursive: true, force: true });
   }

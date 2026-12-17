@@ -9,7 +9,7 @@
  * Used by both neoncortex (inline overlay) and cortex-cli (imperative render).
  */
 
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import { render, Box, Text, useInput } from 'ink';
 import { wakeStdinForInk } from './inkStdin.js';
 import {
@@ -22,6 +22,7 @@ import {
   getShippedDefault,
   getRuntimeConfigEntry,
   isLiveToggleable,
+  filterConfigItems,
 } from '@nexus-cortex/core';
 import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
 
@@ -61,6 +62,12 @@ interface FlatItem {
   setting?: SettingMetadata;
 }
 
+/** What was typed in the filter box: a flat list in the order core ranks it (name, then description), no category headers. */
+function buildFilteredList(query: string): FlatItem[] {
+  return filterConfigItems(SETTINGS_METADATA.map((s) => ({ key: String(s.key), displayName: s.displayName, description: s.description, s })), query)
+    .map((x) => ({ type: 'setting' as const, setting: x.s }));
+}
+
 function buildFlatList(): FlatItem[] {
   const items: FlatItem[] = [];
   for (const cat of CATEGORY_ORDER) {
@@ -95,6 +102,9 @@ function formatValue(setting: SettingMetadata, value: string): string {
   return value || '(not set)';
 }
 
+/** Read by neoncortex's app-level Esc: while the filter box is open the first Esc belongs to the menu (it clears the filter), not to closing it. Updated after the render. */
+export const configMenuFilter = { open: false };
+
 interface ConfigMenuProps {
   onClose: () => void;
   projectPath: string;
@@ -104,8 +114,13 @@ interface ConfigMenuProps {
 // projectPath is accepted for API compatibility but no longer used — harness config is
 // GLOBAL (~/.cortex/.env), read/written regardless of the invoking directory.
 const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig }) => {
-  const flatList = buildFlatList();
+  // The filter box: `/` (or a letter that is not one of the menu's own keys) starts it; while it is open every printable key is text, so typing "model" works.
+  const [filter, setFilter] = useState('');
+  const [filtering, setFiltering] = useState(false);
+  const flatList = useMemo(() => (filter.trim() ? buildFilteredList(filter) : buildFlatList()), [filter]);
   const selectableIndices = flatList.map((item, i) => item.type === 'setting' ? i : -1).filter(i => i >= 0);
+  useEffect(() => { configMenuFilter.open = filtering; return () => { configMenuFilter.open = false; }; }, [filtering]);
+  const filterChanged = (next: string) => { setFilter(next); setSelectedIdx(0); setScrollOffset(0); };
 
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [editMode, setEditMode] = useState(false);
@@ -238,30 +253,40 @@ const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig 
       return;
     }
 
-    if (key.escape || input === 'q') {
+    // Filter box (core filterConfigItems): while it is open the keys are text; Esc closes the box (and clears it), the next Esc closes the menu.
+    if (filtering) {
+      if (key.escape) { setFiltering(false); filterChanged(''); return; }
+      if (key.backspace || key.delete) { filterChanged(filter.slice(0, -1)); return; }
+      if (input && !key.ctrl && !key.meta && !key.return && !key.upArrow && !key.downArrow && !key.tab) { filterChanged(filter + input.replace(/[\r\n]+/g, ' ')); return; }
+    } else if (input && !key.ctrl && !key.meta && !key.escape && !key.return && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow
+      && (input === '/' || !'qQrRdDjk '.includes(input))) {
+      setFiltering(true); filterChanged(input === '/' ? '' : input); return;
+    }
+
+    if (key.escape || (!filtering && input === 'q')) {
       onClose();
       return;
     }
 
-    if (input === 'r' || input === 'R') {
+    if (!filtering && (input === 'r' || input === 'R')) {
       setResetConfirm(true);
       setStatusMsg('');
       return;
     }
 
-    if (input === 'd' || input === 'D') {
+    if (!filtering && (input === 'd' || input === 'D')) {
       resetOne();
       return;
     }
 
-    if (key.upArrow || input === 'k') {
+    if (key.upArrow || (!filtering && input === 'k')) {
       setSelectedIdx(i => {
         const next = i > 0 ? i - 1 : selectableIndices.length - 1;
         const flatIdx = selectableIndices[next]!;
         if (flatIdx < scrollOffset) setScrollOffset(flatIdx > 0 ? flatIdx - 1 : 0);
         return next;
       });
-    } else if (key.downArrow || input === 'j') {
+    } else if (key.downArrow || (!filtering && input === 'j')) {
       setSelectedIdx(i => {
         const next = i < selectableIndices.length - 1 ? i + 1 : 0;
         const flatIdx = selectableIndices[next]!;
@@ -269,7 +294,7 @@ const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig 
         if (next === 0) setScrollOffset(0);
         return next;
       });
-    } else if (key.return || input === ' ') {
+    } else if (key.return || (!filtering && input === ' ')) {
       toggleOrCycle();
     }
   });
@@ -289,6 +314,14 @@ const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig 
       <Box marginBottom={1}>
         <Text bold color={Colors.AccentCyan}>━━━ Configuration Settings ━━━</Text>
       </Box>
+
+      <Box marginBottom={1}>
+        {filtering || filter
+          ? <Text><Text color={Colors.AccentCyan}>Filter: </Text><Text color={Colors.AccentYellow}>{filter}</Text><Text color={Colors.Gray}>{'█'}</Text><Text dimColor>  {selectableIndices.length} of {SETTINGS_METADATA.length}</Text></Text>
+          : <Text dimColor>Type to filter by name or description (or press /)</Text>}
+      </Box>
+
+      {filter.trim() !== '' && selectableIndices.length === 0 && <Text color={Colors.Gray}>No settings match "{filter}"</Text>}
 
       {showScrollUp && <Text color={Colors.Gray}>  ▲ more</Text>}
 
@@ -384,7 +417,9 @@ const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig 
           <Text dimColor>
             {editMode
               ? 'Type value, Enter to save, ESC to cancel'
-              : 'Arrows · Space/Enter toggle · d reset one · r reset all · ● = your override · ESC/q close'}
+              : filtering
+                ? 'Type to filter · ↑↓ choose · Enter toggle · Backspace edit · ESC clears the filter'
+                : 'Type to filter · Arrows · Space/Enter toggle · d reset one · r reset all · ● = your override · ESC/q close'}
           </Text>
         )}
       </Box>

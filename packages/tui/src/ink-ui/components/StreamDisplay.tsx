@@ -201,7 +201,9 @@ const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', 
 const StreamingIndicator: React.FC<{
   events: StreamEvent[];
   startTime: number;
-}> = ({ events, startTime }) => {
+  /** `rate limited: retrying in 8 s (attempt 2 of 3)` while a provider call waits to be retried: shown in place of the phase, muted. */
+  retryLine?: string | null;
+}> = ({ events, startTime, retryLine }) => {
   const [frame, setFrame] = useState(0);
   const [elapsed, setElapsed] = useState(0);
 
@@ -213,14 +215,14 @@ const StreamingIndicator: React.FC<{
     return () => clearInterval(timer);
   }, [startTime]);
 
-  const phase = derivePhase(events);
+  const phase = retryLine || derivePhase(events);
   const tokens = estimateTokens(events);
   const timeStr = formatElapsed(elapsed);
 
   return (
     <Box gap={1}>
       <Text color={Colors.AccentCyan}>{SPINNER_FRAMES[frame]}</Text>
-      <Text color={Colors.AccentCyan}>{phase}</Text>
+      {retryLine ? <Text dimColor>{phase}</Text> : <Text color={Colors.AccentCyan}>{phase}</Text>}
       <Text dimColor>{timeStr}</Text>
       {tokens > 0 && <Text dimColor>~{tokens} tokens</Text>}
     </Box>
@@ -240,6 +242,8 @@ export interface StreamDisplayProps {
   siblingRows?: number;
   /** Actual usage data from orchestrator response (if available) */
   turnUsage?: { inputTokens: number; outputTokens: number };
+  /** The retry line (core formatRetryLine) while a provider call waits to be retried; null / absent = none. */
+  retryLine?: string | null;
 }
 
 /**
@@ -452,6 +456,7 @@ export const StreamDisplay: React.FC<StreamDisplayProps> = ({
   streamStartTime,
   turnUsage,
   siblingRows = 0,
+  retryLine = null,
 }) => {
   const { stdout } = useStdout();
   const terminalWidth = stdout?.columns || 80;
@@ -463,7 +468,7 @@ export const StreamDisplay: React.FC<StreamDisplayProps> = ({
 
   if (events.length === 0) {
     return isStreaming ? (
-      <StreamingIndicator events={events} startTime={startTimeRef.current} />
+      <StreamingIndicator events={events} startTime={startTimeRef.current} retryLine={retryLine} />
     ) : null;
   }
 
@@ -568,7 +573,7 @@ export const StreamDisplay: React.FC<StreamDisplayProps> = ({
       })}
 
       {isStreaming && (
-        <StreamingIndicator events={events} startTime={startTimeRef.current} />
+        <StreamingIndicator events={events} startTime={startTimeRef.current} retryLine={retryLine} />
       )}
 
       {!isStreaming && events.length > 0 && (

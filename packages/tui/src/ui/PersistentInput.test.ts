@@ -338,3 +338,33 @@ describe('PersistentInput (mid-turn composer): keys through the shared tokenizer
     pi.stopCapture();
   });
 });
+
+describe('the retry line on the spinner row', () => {
+  it('replaces the phase while a call waits to be retried (one row, spinner and elapsed kept), the phase comes back when the retry starts; no spinner up = one is started and removed again', () => {
+    vi.useFakeTimers();
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.pi.showThinking(); s.pi.setPhase('Generating');
+    s.written.length = 0;
+    s.pi.setRetryNotice('rate limited: retrying in 8 s (attempt 2 of 3)');
+    const during = s.written.join('');
+    expect(during).toContain('rate limited: retrying in 8 s (attempt 2 of 3)'); expect(during).not.toContain('Generating');
+    s.written.length = 0; s.pi.setPhase('Running Read');   // a phase change during the wait does not replace the line
+    vi.advanceTimersByTime(200); expect(s.written.join('')).toContain('rate limited: retrying in 8 s'); expect(s.written.join('')).not.toContain('Running Read');
+    s.written.length = 0; s.pi.setRetryNotice(null);
+    expect(s.written.join('')).toContain('Running Read'); expect(s.written.join('')).not.toContain('rate limited');
+    s.pi.clearThinking();
+    // no spinner up: the notice starts one, the clear removes it
+    s.written.length = 0; s.pi.setRetryNotice('server error: retrying in 2 s (attempt 2 of 3)'); expect(s.written.join('')).toContain('server error: retrying in 2 s');
+    s.pi.setRetryNotice(null); s.written.length = 0; vi.advanceTimersByTime(400); expect(s.written.join('')).not.toContain('server error');
+    s.pi.stopCapture(); vi.useRealTimers();
+  });
+  it('a clear with nothing pending, or a turn that ends during the wait, leaves no stale line', () => {
+    vi.useFakeTimers();
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.pi.setRetryNotice(null);
+    s.pi.showThinking(); s.pi.setRetryNotice('connection problem: retrying in 1 s (attempt 2)'); s.pi.clearThinking();
+    s.pi.showThinking(); s.written.length = 0; vi.advanceTimersByTime(200);
+    expect(s.written.join('')).not.toContain('connection problem'); expect(s.written.join('')).toContain('Thinking');
+    s.pi.clearThinking(); s.pi.stopCapture(); vi.useRealTimers();
+  });
+});

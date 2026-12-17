@@ -162,3 +162,11 @@ export { PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel, PASTE_COLLAPSE
 export { rankSlashEntries, scoreSlashEntry, noSlashMatchLine, ellipsize, type SlashEntry } from './slashRanking.js';
 export { filterModels, isPickable } from './modelFilter.js';
 export { buildHelpDocument, helpWindow, helpScrollTarget, wrapWords, type HelpRow, type HelpRowKind, type HelpDocumentOptions } from './helpDocument.js';
+// Prompt history across restarts + the Ctrl+R reverse search (both TUIs)
+export {
+  HISTORY_MAX_ENTRIES, HISTORY_MAX_CHARS, HISTORY_LEVER, HISTORY_FILE, historyFileEnabled, historyFilePath, maskPromptForHistory,
+  isExitCommand, parseHistory, pushHistory, historyLine, loadPromptHistory, appendPromptHistory, recordPrompt,
+  searchPromptHistory, reverseSearchOpen, reverseSearchType, reverseSearchBackspace, reverseSearchOlder, reverseSearchCurrent, reverseSearchLabel,
+  type ReverseSearch,
+} from './promptHistory.js';
+export { filterConfigItems, type ConfigFilterItem } from './configFilter.js';

@@ -123,7 +123,8 @@ export interface IRetryExecutor {
    */
   executeWithRetry<T>(
     operation: () => Promise<T>,
-    context: string
+    context: string,
+    onRetry?: (notice: import('../../orchestrator/retryNotice.js').RetryNotice | null) => void
   ): Promise<RetryResult<T>>;
 
   /**

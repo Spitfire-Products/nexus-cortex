@@ -51,6 +51,8 @@ import { InteractiveMenu } from '../commands/system-message/InteractiveMenu.js';
 import { SystemMessageStore } from '@nexus-cortex/core/system-messages/SystemMessageStore.js';
 import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine, TuiPresence } from '@nexus-cortex/core';
+import { formatRetryLine } from '@nexus-cortex/core';
+import { loadPromptHistory, appendPromptHistory, pushHistory, reverseSearchOpen, reverseSearchType, reverseSearchBackspace, reverseSearchOlder, reverseSearchCurrent, reverseSearchLabel, type ReverseSearch } from '@nexus-cortex/core';
 import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, askAnything, askDataFromText, ctrlOLabel, keyHelpFor, sessionModelText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
 import { decideMidTurn, midTurnHint, decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, installInternalLogFilter, type IdleExitArm } from '@nexus-cortex/core';
@@ -69,7 +71,7 @@ import { SecretsDialog } from './components/SecretsDialog.js';
 import { MenuRenderer } from './components/MenuRenderer.js';
 import { SubAgentPanel, createSubAgentStateManager, type SubAgentState } from './components/SubAgentPanel.js';
 import type { SubAgentEvent } from '@nexus-cortex/core';
-import { ConfigMenu } from '../ui/InkConfigMenu.js';
+import { ConfigMenu, configMenuFilter } from '../ui/InkConfigMenu.js';
 
 // Get installation root from this file's location
 // Use realpathSync to resolve symlinks (important for npm link)
@@ -719,9 +721,49 @@ export const EnhancedInput: React.FC<{
     setSuggestionIndex(0);
   }, [pastes]);
 
+  // Ctrl+R (core promptHistory reducer, the same one fuzzycortex uses): the box shows the match, the footer row the search line. Enter ACCEPTS the match
+  // into the box (it is not sent); Esc puts back what was typed; Ctrl+R again = the next older match; any other key accepts the match and is not otherwise handled.
+  const rsearchRef = useRef<ReverseSearch | null>(null);
+  const [searchLine, setSearchLine] = useState<string | null>(null);
+  const userMessagesRef = useRef(userMessages);
+  userMessagesRef.current = userMessages;
+  const showSearch = useCallback(() => {
+    const rs = rsearchRef.current;
+    if (!rs) { setSearchLine(null); return; }
+    const cur = reverseSearchCurrent(rs) ?? '';
+    buffer.replace(cur, cur.length);
+    setSearchLine(reverseSearchLabel(rs, Math.max(20, (process.stdout.columns || 80) - 4)));
+    triggerUpdate();
+  }, [buffer, triggerUpdate]);
+  const endSearch = useCallback((accept: boolean) => {
+    const rs = rsearchRef.current;
+    if (!rs) return;
+    const cur = reverseSearchCurrent(rs);
+    const next = accept && cur !== null ? cur : rs.draft;
+    rsearchRef.current = null;
+    buffer.replace(next, next.length);
+    setSearchLine(null);
+    setHistoryIndex(-1);
+    triggerUpdate();
+  }, [buffer, triggerUpdate]);
+
   const handleKey = useCallback((ev: KeyEvent) => {
     const state = stateRef.current;
     const k = ev.key;
+    if (rsearchRef.current) {
+      if (k === 'escape' || (ev.ctrl && (k === 'c' || k === 'g'))) { endSearch(false); return; }
+      if (ev.ctrl && !ev.alt && k === 'r') { rsearchRef.current = reverseSearchOlder(rsearchRef.current); showSearch(); return; }
+      if (k === 'backspace' && !ev.alt && !ev.ctrl) { rsearchRef.current = reverseSearchBackspace(rsearchRef.current); showSearch(); return; }
+      endSearch(true);   // Enter and every other key
+      return;
+    }
+    if (ev.ctrl && !ev.alt && !ev.shift && k === 'r') {
+      if (userMessagesRef.current.length === 0) return;
+      rsearchRef.current = reverseSearchOpen(userMessagesRef.current, buffer.text);
+      setSuggestions([]); setSuggestionIndex(0);
+      showSearch();
+      return;
+    }
     const showingSuggestions = state.suggestions.length > 0 && buffer.text.startsWith('/');
     const edited = () => { if (state.historyIndex !== -1) setHistoryIndex(-1); triggerUpdate(); };
 
@@ -858,7 +900,7 @@ export const EnhancedInput: React.FC<{
     killRef.current = r.state.kill ?? killRef.current;
     if (r.state.text !== buffer.text) { ghostText && setGhostText(null); buffer.replace(r.state.text, r.state.cursor); edited(); }
     else { buffer.replace(r.state.text, r.state.cursor); triggerUpdate(); }
-  }, [buffer, ghostText, onSubmit, userMessages, triggerUpdate, resetComposition, showEscHint, editOpts]);
+  }, [buffer, ghostText, onSubmit, userMessages, triggerUpdate, resetComposition, showEscHint, editOpts, endSearch, showSearch]);
 
   const handleText = useCallback((text: string, isPaste: boolean) => {
     if (lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
@@ -866,12 +908,16 @@ export const EnhancedInput: React.FC<{
     for (const ch of text.replace(/\t/g, '  ')) { const c = ch.codePointAt(0) ?? 0; if ((c >= 0x20 && c !== 0x7f && !(c >= 0x80 && c <= 0x9f)) || c === 0x0a) clean += ch; }
     if (isPaste) clean = clean.replace(/\n+$/, '');
     if (!clean) return;
+    if (rsearchRef.current) {
+      if (!isPaste) { rsearchRef.current = reverseSearchType(rsearchRef.current, clean.replace(/\n/g, ' ')); showSearch(); return; }
+      endSearch(true);
+    }
     if (ghostText) setGhostText(null);
     const ins = isPaste && shouldCollapsePaste(clean) ? pastes.add(clean) : clean;
     buffer.insert(ins, { isPaste });
     if (stateRef.current.historyIndex !== -1) setHistoryIndex(-1);
     triggerUpdate();
-  }, [buffer, ghostText, pastes, triggerUpdate, showEscHint]);
+  }, [buffer, ghostText, pastes, triggerUpdate, showEscHint, endSearch, showSearch]);
 
   useEffect(() => {
     if (!stdin || disabled) return;
@@ -967,7 +1013,7 @@ export const EnhancedInput: React.FC<{
   const getBorderColor = () => {
     if (disabled) return Colors.Gray;
     if (showSuggestions) return Colors.AccentGreen;
-    if (historyIndex !== -1) return Colors.AccentYellow;
+    if (historyIndex !== -1 || searchLine !== null) return Colors.AccentYellow;
     return Colors.AccentCyan;
   };
 
@@ -998,36 +1044,37 @@ export const EnhancedInput: React.FC<{
 
       {/* Status hints */}
       <Box paddingX={1}>
-        {showSuggestions && (
+        {searchLine !== null && <Text dimColor color={Colors.AccentYellow}>{searchLine}</Text>}
+        {searchLine === null && showSuggestions && (
           <Text dimColor color={Colors.AccentGreen}>
             ↑↓ select • Tab complete • Enter execute • Esc close
           </Text>
         )}
-        {!showSuggestions && historyIndex !== -1 && (
+        {searchLine === null && !showSuggestions && historyIndex !== -1 && (
           <Text dimColor color={Colors.AccentYellow}>
             History [{historyIndex + 1}/{userMessages.length}] • ↓ newer • Esc cancel
           </Text>
         )}
-        {!showSuggestions && noMatchLine && (
+        {searchLine === null && !showSuggestions && noMatchLine && (
           <Text dimColor>{noMatchLine}</Text>
         )}
-        {!showSuggestions && exitHintText && (
+        {searchLine === null && !showSuggestions && exitHintText && (
           <Box flexGrow={1} justifyContent="flex-end"><Text dimColor>{exitHintText}</Text></Box>
         )}
-        {!showSuggestions && !exitHintText && !noMatchLine && escHint && historyIndex === -1 && (
+        {searchLine === null && !showSuggestions && !exitHintText && !noMatchLine && escHint && historyIndex === -1 && (
           <Box flexGrow={1} justifyContent="flex-end"><Text dimColor>{ESC_CLEAR_HINT}</Text></Box>
         )}
-        {!showSuggestions && !exitHintText && !noMatchLine && !escHint && isMultiLine && historyIndex === -1 && (
+        {searchLine === null && !showSuggestions && !exitHintText && !noMatchLine && !escHint && isMultiLine && historyIndex === -1 && (
           <Text dimColor>
             {lineCount} lines • line {cursorRow + 1}{lineCount > capLines ? ` (showing ${topLineRef.current + 1}-${Math.min(lineCount, topLineRef.current + capLines)})` : ''} • {pastes.ctrlOTarget(text) === 'documents' ? '←→↑↓ cursor • Ctrl+A/E start/end' : `Ctrl+O ${ctrlOLabel(pastes.ctrlOTarget(text))}`} • Enter send
           </Text>
         )}
-        {!showSuggestions && !exitHintText && !noMatchLine && !escHint && !isMultiLine && historyIndex === -1 && !ghostText && (
+        {searchLine === null && !showSuggestions && !exitHintText && !noMatchLine && !escHint && !isMultiLine && historyIndex === -1 && !ghostText && (
           <Text dimColor>
             {keymapFooterHint('ink-app', { ctrlO: ctrlOLabel(pastes.ctrlOTarget(text)) })}
           </Text>
         )}
-        {ghostText && !showSuggestions && historyIndex === -1 && (
+        {searchLine === null && ghostText && !showSuggestions && historyIndex === -1 && (
           <Text dimColor>
             Tab or → accept prediction • Esc dismiss • type to replace
           </Text>
@@ -1456,6 +1503,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
   const [showHelp, setShowHelp] = useState(false);
   const [showConfigMenu, setShowConfigMenu] = useState(false);
   const [showThinking, setShowThinking] = useState(false);
+  const [retryLine, setRetryLine] = useState<string | null>(null);   // a provider call is waiting to be retried (cleared when the retry starts / the turn ends)
   const [autoApprove, setAutoApprove] = useState(initialAutoApprove);
   const [currentModel, setCurrentModel] = useState(modelId || 'loading...');
   // undefined = the LIBRARY decides (model card + CORTEX_PROFILE levers), exactly as a headless turn; Tab asks for 'high' explicitly
@@ -1649,7 +1697,10 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
   // What was sent, for the Up / Down history of the box. (It used to be read from `history` items of type User, but a sent prompt lives there
   // as an 'orchestrator' item, so the list was always empty and Up never recalled anything.)
-  const [sentHistory, setSentHistory] = useState<string[]>([]);
+  // The list starts from the history file (core promptHistory, newest last; CORTEX_TUI_HISTORY=off = this session only) and grows with every prompt sent.
+  const sentRef = useRef<string[] | null>(null);
+  if (sentRef.current === null) sentRef.current = loadPromptHistory();
+  const [sentHistory, setSentHistory] = useState<string[]>(sentRef.current);
   const userMessages: readonly string[] = sentHistory;
 
 
@@ -1696,6 +1747,9 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
         // One-line notices from the library (e.g. the automatic project library says once that it built a library for this folder).
         orchestratorClient.setNoticeCallback((text) => addItem({ type: MessageType.Info, infoContent: text }, Date.now()));
+
+        // The retry line: a rate limit / transient error being retried shows on the spinner row until the retry starts (core formatRetryLine).
+        orchestratorClient.setRetryCallback((n) => setRetryLine(n ? formatRetryLine(n) : null));
 
         setClient(orchestratorClient);
         setInitialized(true);
@@ -2776,6 +2830,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
         return;
       }
       if (showConfigMenu) {
+        if (configMenuFilter.open) return;   // the menu's filter box takes this Esc (clears the filter); the next one closes the menu
         setShowConfigMenu(false);
         return;
       }
@@ -2894,13 +2949,14 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     reasoningEffortRef.current = reasoningEffort;
     supportsReasoningRef.current = supportsReasoning;
   }, [streamingState, reasoningEffort, supportsReasoning]);
+  useEffect(() => { if (streamingState !== StreamingState.Streaming) setRetryLine(null); }, [streamingState]);   // the retry line never outlives its turn
 
   const handleSlashCommandRef = useRef(handleSlashCommand);
   useEffect(() => { handleSlashCommandRef.current = handleSlashCommand; }, [handleSlashCommand]);
 
   // Handle message submission - stable callback for EnhancedInput memo
   const handleSubmit = useCallback(async (text: string, prefillProvenance: 'none' | 'shown' | 'inserted' = 'none') => {
-    if (text.trim()) setSentHistory((prev) => (prev[prev.length - 1] === text ? prev : [...prev.slice(-199), text]));
+    if (text.trim()) { sentRef.current = pushHistory(sentRef.current ?? [], text); setSentHistory(sentRef.current); }
     // If currently streaming, queue the message for later (provenance rides
     // the queue — though ghosts only render at Idle, so it's near-always 'none')
     if (streamingStateRef.current === StreamingState.Streaming) {
@@ -2935,6 +2991,14 @@ export const CortexApp: React.FC<CortexAppProps> = ({
       prefillProvenance,
     });
   }, [submitQuery, addItem]); // Minimal dependencies for stable reference
+
+  // What a PERSON sent from the box: written to the history file once (core promptHistory: masked, capped, owner-only; not for the --prompt argument, a
+  // scheduled prompt or any other injected text, which never come through here), then handled as always.
+  const handleSubmitFromBox = useCallback((text: string, prefillProvenance: 'none' | 'shown' | 'inserted') => {
+    const list = sentRef.current ?? [];
+    if (text.trim() && list[list.length - 1] !== text) appendPromptHistory(text);
+    return handleSubmit(text, prefillProvenance);
+  }, [handleSubmit]);
 
   // Auto-send initial prompt (from --prompt flag) once initialized
   const hasSentInitialPrompt = useRef(false);
@@ -3133,6 +3197,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
             isStreaming={true}
             showThinking={showThinking}
             streamStartTime={streamStartTime}
+            retryLine={retryLine}
             siblingRows={(pendingApproval ? 18 : 0) + (subAgents.size > 0 ? subAgents.size + 4 : 0)}
           />
         )}
@@ -3379,7 +3444,7 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
       {/* Input - enabled during streaming to allow message queuing */}
       <EnhancedInput
-        onSubmit={handleSubmit}
+        onSubmit={handleSubmitFromBox}
         disabled={!!pendingApproval || showThemePicker || showModelPicker || showSecrets || showSignins || showSessionPicker || showSystemMessageManager}
         placeholder={streamingState === StreamingState.Streaming ? midTurnHint() : undefined}
         initialText={startupTextRef.current}
