@@ -105,7 +105,7 @@ export interface CortexAppProps {
 /** True while the "/" command menu is open: Tab belongs to the menu (complete), never to the reasoning toggle. */
 const slashMenuOpen = { current: false };
 /** The input box tells the app whether it holds text (Ctrl+C at an idle prompt clears it first) and how to clear it. */
-export const composerBridge: { hasText: boolean; clear: () => void; showHint: (text: string | null) => void; togglePaste: () => boolean } = { hasText: false, clear: () => {}, showHint: () => {}, togglePaste: () => false };
+export const composerBridge: { hasText: boolean; hasDraft: boolean; clear: () => void; showHint: (text: string | null) => void; togglePaste: () => boolean } = { hasText: false, hasDraft: false, clear: () => {}, showHint: () => {}, togglePaste: () => false };
 /** Ink paints at most every 50 ms (20 fps) and a throttled frame can still be queued: wait this long so a frame drawn after a state change has reached the terminal. */
 const FRAME_SETTLE_MS = 110;
 const settleFrame = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, FRAME_SETTLE_MS));
@@ -659,6 +659,7 @@ export const EnhancedInput: React.FC<{
   const [cursorRow, cursorCol] = buffer.cursor;
   const showSuggestions = suggestions.length > 0 && text.startsWith('/');
   composerBridge.hasText = text.length > 0;
+  composerBridge.hasDraft = text.trim().length > 0;   // the in-session scheduler: a draft holds a due job back until the person has been quiet for the long grace
   composerBridge.showHint = (t) => setExitHintText(t);
   composerBridge.clear = () => { buffer.setText(''); pastes.clear(); undo.reset(); setSuggestions([]); setSuggestionIndex(0); setHistoryIndex(-1); setOriginalValue(''); triggerUpdate(); };
   // Ctrl+O (app-level key handler): a collapsed paste in the box is expanded (an expanded one collapsed again) before the key means documents (core PasteStore.toggleAt)
@@ -3091,6 +3092,9 @@ export const CortexApp: React.FC<CortexAppProps> = ({
     if (!initialized) return;
     const sched = new InSessionScheduler({
       isIdle: () => schedIdleRef.current && streamingStateRef.current === StreamingState.Idle,
+      // a draft in the box no longer blocks a job forever: core (scheduleDraft.ts) lets it run after CORTEX_SCHEDULE_DRAFT_GRACE_MIN of no keystrokes;
+      // the box is not touched by the scheduled turn (it is submitted straight to the session), so the draft is still there when the turn ends
+      draftPresent: () => composerBridge.hasDraft,
       lastUserActivityMs: () => lastKeystrokeRef.current,
       sessionId: () => clientRef.current?.getSessionId?.() ?? undefined,
       notify: (line) => addItem({ type: MessageType.Info, infoContent: ` ${line}` }, Date.now()),

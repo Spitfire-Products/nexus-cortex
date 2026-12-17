@@ -22,6 +22,11 @@ for the ticker, once after the machine boots. Without `--every` the job runs onl
 ## Who runs a job: the window or the ticker
 - **While a TUI window (fuzzycortex) is open, it is the runner.** It runs a due job as a turn in its own session once it has been idle for
   about a minute. `cortex schedule list` then shows `runner: fuzzycortex window (pid …)`.
+- **A draft in the input box does not block a job forever.** With an empty box a due job starts after a minute without keystrokes. With text in the
+  box it waits until you have typed nothing for `CORTEX_SCHEDULE_DRAFT_GRACE_MIN` minutes (default 10; `0` = never run over a draft, the job then waits
+  for the box to empty), then runs; when the scheduled turn has ended the draft is back in the box, text and cursor, and one muted line says
+  "scheduled job ran while a draft was waiting; the draft is back in the box". Text you type during that turn follows the draft. The same rule applies
+  in fuzzycortex and neoncortex.
 - **With no window open, the ticker runs it.** The ticker is the OS scheduler calling `cortex schedule run-due` every 60 seconds: a launchd job
   at `~/Library/LaunchAgents/com.nexus-cortex.schedule.plist` on macOS, a crontab line on Linux. It stands down while a window owns the
   schedule. Its log is `~/.cortex/schedule.log`.

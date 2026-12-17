@@ -40,6 +40,10 @@ match in the box without sending it, `Esc` puts back what you had typed. Up / Do
 prompt stored masked, nothing longer than 4,000 characters (a pasted file) and nothing a schedule sent for you. `CORTEX_TUI_HISTORY=off` turns the file off.
 In `/config`, start typing (or press `/`) to filter the settings by name or description.
 
+A scheduled job (`cortex schedule`, see docs/schedule.md) starts in an open window once you have been quiet for a minute. Text left in the box does not
+block it for good: with a draft in the box the job waits until you have typed nothing for `CORTEX_SCHEDULE_DRAFT_GRACE_MIN` minutes (default 10; `0` = never
+run over a draft), runs, and the draft is back in the box with its cursor when the scheduled turn has ended (one muted line says so). Same in both terminal UIs.
+
 See the [main README](https://github.com/Spitfire-Products/nexus-cortex#readme) for usage, architecture, and the full package list.
 
 Apache-2.0 © Spitfire-Products

@@ -15,7 +15,7 @@ import {
   KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel, ComposerUndo, undoKeyAction,
   reverseSearchOpen, reverseSearchType, reverseSearchBackspace, reverseSearchOlder, reverseSearchCurrent, reverseSearchLabel,
   type ReverseSearch,
-  type InputEvent, type KeyEvent, type EditState, type IdleExitArm,
+  type InputEvent, type KeyEvent, type EditState, type IdleExitArm, type ComposerDraft,
 } from '@nexus-cortex/core';
 import { layoutComposer, composerCap, COMPOSER_INDENT } from './composerLayout.js';
 import { enableBracketedPaste, disableBracketedPaste } from './bracketedPaste.js';
@@ -49,6 +49,10 @@ export interface RawInputOptions {
   onEscape?: () => void;
   /** Text already in the input line when it opens, cursor at its end (what was typed during the turn that just ended). */
   initialValue?: string;
+  /** Where the cursor stands in `initialValue` (default: its end). A draft put back after a scheduled turn keeps its cursor. */
+  initialCursor?: number;
+  /** ms epoch of the last keystroke the person made before this box opened (default: now). A draft that was left alone keeps counting its quiet time. */
+  initialLastKeyMs?: number;
   /**
    * Raw bytes typed before this box existed (the start-up): replayed through the key handler once the box is up, as if they were typed
    * into it (ui/earlyKeys.ts). Return sends, an arrow moves, a long paste collapses.
@@ -79,7 +83,11 @@ let searchLine: string | null = null;
  * The question waiting for input right now, if any (2026-11-14: the in-session scheduler submits a due job as a turn only while the box
  * is EMPTY and the user has been quiet; inject() resolves the pending question with the job's prompt exactly as if it had been typed).
  */
-export interface ActiveRawQuestion { isEmpty(): boolean; lastKeyMs: number; inject(text: string): void }
+export interface ActiveRawQuestion {
+  isEmpty(): boolean; lastKeyMs: number; inject(text: string): void;
+  /** What the box holds now (collapsed pastes expanded) and where the cursor stands: the scheduler keeps it across a job that runs over a draft. */
+  draft(): ComposerDraft;
+}
 let activeQuestion: ActiveRawQuestion | null = null;
 export const activeRawQuestion = (): ActiveRawQuestion | null => activeQuestion;
 
@@ -259,7 +267,7 @@ function printableText(text: string): string {
 export function rawQuestion(options: RawInputOptions): Promise<string> {
   return new Promise((resolve) => {
     let input = options.initialValue ?? '';
-    let cursorPos = input.length;
+    let cursorPos = Math.max(0, Math.min(input.length, Math.trunc(options.initialCursor ?? input.length)));
     let kill = '';
     let historyIndex = -1;  // -1 means not browsing history
     let draft = '';         // what was typed before the first Up into the history
@@ -631,7 +639,8 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
 
     const me: ActiveRawQuestion = {
       isEmpty: () => !input.trim(),
-      lastKeyMs: Date.now(),
+      draft: () => { const full = pastes.expand(input); return full === input ? { text: input, cursor: cursorPos } : { text: full, cursor: full.length }; },
+      lastKeyMs: options.initialLastKeyMs ?? Date.now(),
       inject: (text: string) => {
         if (activeQuestion !== me) return;
         rsearch = null; searchLine = null;

@@ -28,7 +28,7 @@ export const GENIE_NOT_INSTALLED =
   '(for example `npm i -g <tarball or git URL>`, into the same prefix as nexus-cortex) and run the command again.';
 
 /** Printed under the paragraph by `cortex genie --help` when the package is absent. */
-export const GENIE_PASSTHROUGH_NOTE = 'Once installed, everything you type after `cortex genie` is passed to the package unchanged, and its output and exit code are returned as they are.';
+export const GENIE_PASSTHROUGH_NOTE = 'Usage: cortex genie [arguments…]\n\nOnce installed, everything you type after `cortex genie` is passed to the package unchanged, and its output and exit code are returned as they are.';
 
 /** Exit code when the package is not installed (the same value the other optional surfaces use for "not installed"). */
 export const GENIE_EXIT_NOT_INSTALLED = 2;

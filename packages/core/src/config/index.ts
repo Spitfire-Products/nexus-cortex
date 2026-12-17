@@ -29,3 +29,4 @@ export * from './secretProviders.js';
 export * from './localBrowser.js';
 export { installConsoleRedaction, redactLogText } from './logRedaction.js';
 export * from './schedule.js';
+export * from './scheduleDraft.js';

@@ -13,6 +13,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { execFile, spawnSync } from 'child_process';
+import { draftGraceMs, scheduleRunDecision, DRAFT_BACK_LINE, type ScheduleRunDecision } from './scheduleDraft.js';
 
 /** Env lever: a shell command template that turns a LEGACY `mailOnly` job into a `when` gate (`{name}` = the job's `mailName`, shell-quoted). */
 export const MAIL_PEEK_CMD_ENV = 'CORTEX_SCHEDULE_MAIL_PEEK_CMD';
@@ -197,12 +198,17 @@ export function releaseScheduleOwner(file = scheduleOwnerFile()): void {
 
 // ── the in-session scheduler (a TUI runs it) ────────────────────────────────────────────────────────────────────────────────────────
 export interface InSessionSchedulerHooks {
-  /** true when no turn is running, no dialog is open and the input box is empty. */
+  /** true when no turn is running and no dialog is open (the input box may hold a draft: see draftPresent). */
   isIdle: () => boolean;
+  /**
+   * true when the input box holds text the person has not sent. Such a draft blocks a due job only until the person has been quiet for the
+   * long grace (CORTEX_SCHEDULE_DRAFT_GRACE_MIN, default 10 minutes; 0 = never run over a draft): scheduleDraft.ts. Absent = no draft concept.
+   */
+  draftPresent?: () => boolean;
   /** ms epoch of the user's last keystroke (a job never starts while someone is typing). */
   lastUserActivityMs: () => number;
   /** Submit the prompt as a turn in the open session; resolve when the turn ends (reject = the turn failed). */
-  runTurn: (prompt: string, job: ScheduleJob) => Promise<void>;
+  runTurn: (prompt: string, job: ScheduleJob, ctx?: { overDraft: boolean }) => Promise<void>;
   sessionId?: () => string | undefined;
   /** One-line notices for the transcript / status bar (never the prompt text of a secret job). */
   notify?: (line: string) => void;
@@ -211,6 +217,7 @@ export interface InSessionSchedulerOptions {
   ui: string;                 // 'fuzzycortex' | 'neoncortex'
   tickMs?: number;            // default 30 s
   idleGraceMs?: number;       // the user must have been quiet this long (default 60 s)
+  draftGraceMs?: number;      // quiet this long = a job runs although the box holds a draft (default: CORTEX_SCHEDULE_DRAFT_GRACE_MIN, 10 min; 0 = never)
   startupGraceMs?: number;    // no job starts this long after launch unless the session choice settled first (default 90 s; 0 = off)
   file?: string; ownerFile?: string;
   /** Runs one gate command; default whenGateAsync (exit 0 AND prints something). */
@@ -263,7 +270,7 @@ export class InSessionScheduler {
   private startedAtMs: number | undefined;   // runAtStart jobs are due once after this
   private settled = false;                   // the session choice is made: a prompt, /resume or /continue completed
   private resumed = false;
-  private readonly o: Required<Omit<InSessionSchedulerOptions, 'file' | 'ownerFile'>> & { file: string; ownerFile: string };
+  private readonly o: Required<Omit<InSessionSchedulerOptions, 'file' | 'ownerFile' | 'draftGraceMs'>> & { file: string; ownerFile: string; draftGraceMs?: number };
   constructor(private readonly h: InSessionSchedulerHooks, opts: InSessionSchedulerOptions) {
     this.o = { tickMs: 30_000, idleGraceMs: 60_000, startupGraceMs: STARTUP_GRACE_MS, when: whenGateAsync, env: process.env, now: Date.now, file: schedulesFile(), ownerFile: scheduleOwnerFile(), ...opts } as any;
   }
@@ -281,6 +288,17 @@ export class InSessionScheduler {
   stop(): void { if (this.timer) clearInterval(this.timer); this.timer = null; if (this.owning) releaseScheduleOwner(this.o.ownerFile); this.owning = false; }
   get owns(): boolean { return this.owning; }
 
+  /** May a job start now? (a turn / dialog / draft / quiet time; the start-up grace is checked separately.) */
+  private decide(): ScheduleRunDecision {
+    if (this.running || !this.h.isIdle()) return 'busy';
+    return scheduleRunDecision({
+      draftPresent: this.h.draftPresent?.() ?? false,
+      quietMs: this.o.now() - this.h.lastUserActivityMs(),
+      idleGraceMs: this.o.idleGraceMs,
+      draftGraceMs: this.o.draftGraceMs ?? draftGraceMs(this.o.env),
+    });
+  }
+
   /** One tick: refresh the heartbeat, then run at most ONE due job when idle. Exposed for tests. */
   async tick(): Promise<'not-owner' | 'busy' | 'none' | string> {
     const now = this.o.now();
@@ -288,19 +306,22 @@ export class InSessionScheduler {
     if (owned && !this.owning) this.h.notify?.(`schedule: this ${this.o.ui} window runs your scheduled jobs while it is open`);
     this.owning = owned;
     if (!owned) return 'not-owner';
-    if (this.running || !this.h.isIdle() || now - this.h.lastUserActivityMs() < this.o.idleGraceMs) return 'busy';
+    if (this.decide() === 'busy') return 'busy';
     if (startupGraceHolds(now, this.startedAtMs, this.settled, this.o.startupGraceMs)) return 'busy';
     const due = dueJobs(loadJobs(this.o.file), now, { startedAtMs: this.startedAtMs });
     for (const j of due) {
       if (!(await scheduleGateAsync(j, this.o.when, this.o.env))) continue;
-      // re-check after the (slow) gate: the user may have started typing or a turn may have begun
-      if (this.running || !this.h.isIdle() || this.o.now() - this.h.lastUserActivityMs() < this.o.idleGraceMs) return 'busy';
+      // re-check after the (slow) gate: the user may have started typing (a keystroke cancels the run) or a turn may have begun
+      const again = this.decide();
+      if (again === 'busy') return 'busy';
+      const overDraft = again === 'run-over-draft';
       this.running = true;
       stampJob(this.o.file, j.tag, { lastRunMs: this.o.now(), lastRunner: `tui:${process.pid}` });   // stamp BEFORE: a crash never re-fires in a loop
       this.h.notify?.(`schedule: running ${j.tag}`);
       let rc = 0;
-      try { await this.h.runTurn(scheduledTurnPrompt(j, { sessionId: this.h.sessionId?.(), resumed: this.resumed, startedAtMs: this.startedAtMs }), j); } catch { rc = 1; }
+      try { await this.h.runTurn(scheduledTurnPrompt(j, { sessionId: this.h.sessionId?.(), resumed: this.resumed, startedAtMs: this.startedAtMs }), j, { overDraft }); } catch { rc = 1; }
       finally { this.running = false; }
+      if (overDraft) this.h.notify?.(DRAFT_BACK_LINE);   // the turn has ended: the window has put the draft back
       stampJob(this.o.file, j.tag, { lastRc: rc });
       return j.tag;
     }

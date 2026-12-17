@@ -29,7 +29,7 @@ import { showHelpOverlay } from '../../ui/InkHelpOverlay.js';
 import type { ModelDisplayInfo, RetryNotice } from '@nexus-cortex/core';
 import { formatRetryLine } from '@nexus-cortex/core';
 import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
-import { InSessionScheduler, installInternalLogFilter, INTERRUPTED_LINE } from '@nexus-cortex/core';
+import { InSessionScheduler, installInternalLogFilter, INTERRUPTED_LINE, restoreDraftAfterTurn, type ComposerDraft } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine, modelFacingToolUseIds, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { resolveSessionModel, type Platform } from '@nexus-cortex/cli/dist/themes/colors.js';
 import { showInteractiveMenu } from '../../ui/InkMenuPicker.js';
@@ -1890,6 +1890,11 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
 
   // Text typed in the composer during a turn and not sent: the next prompt opens with it (cursor at the end).
   let carriedInput = '';
+  // ... and the draft a scheduled job ran over (core scheduleDraft.ts): the next box opens with it, cursor where it was, and keeps counting the
+  // person's quiet time from their last real keystroke (the job's own turn is not a keystroke).
+  let carriedCursor: number | undefined;
+  let carriedLastKeyMs: number | undefined;
+  let scheduledDraft: (ComposerDraft & { lastKeyMs: number }) | null = null;
   const prompt = async () => {
     // Use raw terminal input with persistent status line below
     // readline shares stdin with the raw prompt and echoed the Enter key as a line break BEFORE the prompt erased its frame: the cursor sat one row
@@ -1905,13 +1910,15 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
         onToggleDocuments,
         onEscape,
         initialValue: carriedInput,
+        initialCursor: carriedCursor,
+        initialLastKeyMs: carriedLastKeyMs,
         initialKeys: takeEarlyKeys(),   // '' after the first prompt
       });
     } finally {
       (rl as any).output = process.stdout;
     }
     const userInput = rawText.trim();
-    carriedInput = '';
+    carriedInput = ''; carriedCursor = undefined; carriedLastKeyMs = undefined;
 
     // Handle empty input - just reprompt
     if (!userInput) {
@@ -1982,7 +1989,13 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
       runCommand: (line) => handleSlashCommand(parseSlashCommand(line), theme, rl, async () => {}),
     });
 
-    carriedInput = persistentInput.takeUnsubmitted();
+    const typedDuringTurn = persistentInput.takeUnsubmitted();
+    if (scheduledDraft) {
+      // a scheduled job ran while a draft waited in the box: the draft comes back (text + cursor), then what was typed meanwhile
+      const back = restoreDraftAfterTurn(scheduledDraft, typedDuringTurn);
+      carriedInput = back.text; carriedCursor = back.cursor; carriedLastKeyMs = scheduledDraft.lastKeyMs;
+      scheduledDraft = null;
+    } else carriedInput = typedDuringTurn;
     prompt();
   };
 
@@ -2462,16 +2475,20 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
   }
 
   // In-session scheduler (2026-11-14, operator: a first-class team member works through its TUI): while this window is open it OWNS
-  // ~/.cortex/schedules.json — a due job (mail poll, loops) is submitted as a turn in THIS session when the input box is empty and the
-  // user has been quiet; the OS ticker stands down meanwhile. Core: @nexus-cortex/core config/schedule.ts. Off: CORTEX_TUI_SCHEDULER=off.
+  // ~/.cortex/schedules.json — a due job (mail poll, loops) is submitted as a turn in THIS session when the user has been quiet (an input box
+  // holding a draft waits for the long grace, then the draft is put back: core scheduleDraft.ts); the OS ticker stands down meanwhile. Core: @nexus-cortex/core config/schedule.ts. Off: CORTEX_TUI_SCHEDULER=off.
   const scheduler = new InSessionScheduler({
-    isIdle: () => { const q = activeRawQuestion(); return !!q && q.isEmpty() && !persistentInput.isCapturing() && !scheduledTurnDone; },
+    isIdle: () => { const q = activeRawQuestion(); return !!q && !persistentInput.isCapturing() && !scheduledTurnDone; },
+    // a draft in the box no longer blocks a job forever: core (scheduleDraft.ts) lets it run after CORTEX_SCHEDULE_DRAFT_GRACE_MIN of no keystrokes
+    draftPresent: () => { const q = activeRawQuestion(); return !!q && !q.isEmpty(); },
     lastUserActivityMs: () => activeRawQuestion()?.lastKeyMs ?? Date.now(),
     sessionId: () => client.getSessionId?.() ?? undefined,
     notify: (line) => { if (!activeRawQuestion()) console.log(theme.dimmed(`[i] ${line}`)); },
-    runTurn: (text) => new Promise<void>((resolve) => {
+    runTurn: (text, _job, ctx) => new Promise<void>((resolve) => {
       const q = activeRawQuestion();
       if (!q) { resolve(); return; }
+      // over a draft: keep it BEFORE inject() resolves the box with the job's prompt (that would drop the text); prompt() puts it back
+      if (ctx?.overDraft) scheduledDraft = { ...q.draft(), lastKeyMs: q.lastKeyMs };
       scheduledTurnDone = resolve;
       q.inject(text);
     }),
