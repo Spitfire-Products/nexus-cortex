@@ -19,6 +19,7 @@
  */
 import { defaultCanonStore } from './storePath.js';
 import { sidecarFiles } from './sidecar.js';
+import { IdleCollapser, IDLE_RULE_VERSION, loadIdleTags, resolveIdleOptions, type IdleOptions } from './canonIdle.js';
 import { PlainPartWriter, SegmentedWriter, fileLinesExact, hasOldParts, isSegmentChunk, logicalPathOf, orderChunks, resolveSealBytes, segmentDetectorFor } from './canonSegments.js';
 import { requireCanonRepo, redactRepoUrl, canonGit, guardedAddAll, guardedPush, atomicClone, requireFullSurfaceStore, withStoreLock } from './canonRepo.js';
 import * as os from 'node:os';
@@ -37,6 +38,12 @@ export interface CanonTranslateOptions {
   repoUrl?: string;
   /** Seal size of an output's open tail part (default env CANON_SEAL_BYTES, else 256 KB). */
   sealBytes?: number;
+  /** Collapse runs of idle scheduled turns (scheduled cron exchanges that did nothing) into one `canon-idle-span`
+   *  record in the canonical line (canonIdle.ts). Default ON; off with false or env CANON_IDLE_COLLAPSE=0. The native tier is never touched. */
+  idleCollapse?: boolean;
+  /** ISO instant: only records stamped at or after it are collapsed (forward-only). Default: env CANON_IDLE_COLLAPSE_FROM, else
+   *  canon/IDLE_COLLAPSE.json in the store (written by the first run: now + 10 min, so nothing already stored is ever rewritten). */
+  idleCollapseFrom?: string;
 }
 
 export interface CanonTranslateResult {
@@ -49,6 +56,8 @@ export interface CanonTranslateResult {
   bytesWritten?: number;
   /** Sealed output parts that no longer matched (rewritten from there; each logged). Normally empty. */
   diverged?: string[];
+  /** Idle-turn collapse totals of this run (zeros when nothing collapsed or the switch is off). */
+  idle?: { spans: number; exchanges: number; blocked: number; recordsCollapsed: number; bytesCollapsed: number; eventsCollapsed: number; eventBytesCollapsed: number };
 }
 
 async function canonTranslateUnlocked(o: CanonTranslateOptions = {}): Promise<CanonTranslateResult> {
@@ -61,6 +70,8 @@ const PART_BYTES = 25 * 1024 * 1024;
 const SEAL_BYTES = resolveSealBytes(o.sealBytes, PART_BYTES);
 let bytesWritten = 0;
 const divergedOut: string[] = [];
+let idleOpts: IdleOptions = resolveIdleOptions({ enabled: false });
+const idleTotals = { spans: 0, exchanges: 0, blocked: 0, recordsCollapsed: 0, bytesCollapsed: 0, eventsCollapsed: 0, eventBytesCollapsed: 0 };
 const SCRIPT_VERSION = 'a3.17'; // bump to force full re-translate
 
 const MESSAGE_TYPES = new Set(['user', 'assistant', 'system', 'file-history-snapshot']);
@@ -283,7 +294,7 @@ async function translateFile(lf: LogicalFile, harness: 'claude-code' | 'nexus-co
   // (~2.5 GB) on the 824 MB faee1cf3 session, whose api-request-blob records alone are > 1 GB. Same push/length surface as before.
   const eventsTmp = eventsAbs + '.tmp';
   let eventsFd: number | null = null; let eventsN = 0; let eventsBytes = 0;
-  const events = {
+  const rawEvents = {
     push(l: string) { if (eventsFd === null) { fs.mkdirSync(path.dirname(eventsTmp), { recursive: true }); eventsFd = fs.openSync(eventsTmp, 'w'); } eventsBytes += fs.writeSync(eventsFd, l + '\n'); eventsN++; },
     get length() { return eventsN; },
   };
@@ -302,10 +313,17 @@ async function translateFile(lf: LogicalFile, harness: 'claude-code' | 'nexus-co
   const tmpAbs = destAbs + '.tmp';
   const outStream = fs.createWriteStream(tmpAbs);
   let outBytes = 0;
-  const out = {
+  const rawOut = {
     write(s: string) { outBytes += Buffer.byteLength(s); return outStream.write(s); },
     end(cb: (e?: any) => void) { outStream.end(cb); },
   };
+  // IDLE COLLAPSE (canonIdle.ts): canonical records and sidecar events pass through the collapser, which holds a scheduled-turn window
+  // until its exchange is settled and then writes either a canon-idle-span record or the raw lines. Off = the writers directly.
+  const collapser = idleOpts.enabled && Number.isFinite(idleOpts.fromMs)
+    ? new IdleCollapser({ write: (s) => { rawOut.write(s); }, pushEvent: (l) => rawEvents.push(l), markCut: () => { eventCuts.push(eventsBytes); }, harness, nativeRel: ctx.nativeRel, options: idleOpts })
+    : null;
+  const out: { write(s: string): unknown; end(cb: (e?: any) => void): void } = collapser ? { write: (s: string) => collapser.record(s), end: (cb) => rawOut.end(cb) } : rawOut;
+  const events: { push(l: string): void; readonly length: number } = collapser ? { push: (l: string) => collapser.event(l), get length() { return rawEvents.length; } } : rawEvents;
   // Stability marks (see finalizeSegmented): output/event bytes from here on may still change in a later run.
   let stableOut = -1, stableEv = -1;
   const lastPart = lf.parts.length - 1;
@@ -458,7 +476,7 @@ async function translateFile(lf: LogicalFile, harness: 'claude-code' | 'nexus-co
       continue;
     }
     if (rec && rec.timestamp) lastTs = rec.timestamp; // track for synthetic-record fallback
-    if (detectBoundary && lineNo > 1 && detectBoundary(rec)) eventCuts.push(eventsBytes);
+    if (detectBoundary && lineNo > 1 && detectBoundary(rec)) { if (collapser) collapser.cut(); else eventCuts.push(eventsBytes); }
     if (harness === 'gemini-cli') {
       // Buffered — the chats format is a mini event-sourced log (see
       // HARNESS_ONBOARDING.md Appendix C): header + {$set:{...}} patches +
@@ -747,6 +765,9 @@ async function translateFile(lf: LogicalFile, harness: 'claude-code' | 'nexus-co
   markUnstable();   // whatever is flushed from here on depends on records that may still arrive
   flushAsst();
   flushRes();
+  // The collapser still holds the trailing window (a growing idle span, or an exchange still being answered). Everything it writes now
+  // lies at or past the markUnstable() offsets above, so it sits in the open tail part and is simply recomputed on the next run.
+  if (collapser) { collapser.finish(lineNo); for (const k of Object.keys(idleTotals) as (keyof typeof idleTotals)[]) idleTotals[k] += collapser.stats[k]; }
   await new Promise<void>((res, rej) => out.end((e: any) => (e ? rej(e) : res())));
   if (msgCount === 0 && events.length === 0 && fileErrors.length === 0) {
     // nothing translatable (e.g. empty file) — visible, not silent
@@ -852,6 +873,16 @@ session dir uuidv7 (first 48 bits = ms epoch), marked \`timestamp_source\`.
 Per-session \`events.jsonl\` telemetry (tool names/timings/phases, no content)
 → the \`.events.jsonl\` sidecar, verbatim. All native fields retained (superset).
 
+## Idle scheduled turns (canon-idle-span)
+A run of ≥ 2 consecutive IDLE scheduled exchanges — a scheduled turn (marked by the harness, or led by a configured tag from
+\`CANON_IDLE_TAGS\` / \`canon/IDLE_TAGS.json\`) whose exchange had no effect (read-only tool calls only,
+no write/edit, no mail send, no agent launch, no cron change, short final reply) — and hook-blocked-prompt notices whose reason starts with a configured tag are
+replaced in canon/ by ONE record: \`type system, subtype canon_idle_span, kind canon-idle-span\`, content "Nothing new between <first PT
+time> and <last PT time> (America/Los_Angeles): N monitor checks, …". \`idleSpan\` carries UTC ISO first/last timestamps (the store
+convention), per-tag counts, the native logical-file line range it stands for (the raw exchange stays in /native, untouched), first/last
+uuid and what was dropped from the events sidecar. Forward-only (canon/IDLE_COLLAPSE.json epoch), append-only (a growing span lives in
+the open tail part), switch CANON_IDLE_COLLAPSE=0. Definition: packages/canon/src/canonIdle.ts.
+
 ## Provenance
 \`provenance.ref\` = git BLOB SHA (12 hex) of the native file (or .part chunk)
 containing the source line — content-stable, so re-translating unchanged natives
@@ -894,6 +925,21 @@ Until then their absence is stated here rather than implied.
   requireFullSurfaceStore(STORE, 'canon-translate');
   const git = canonGit(STORE, 'canon-translate');
   blobs = blobMap();
+  // Idle-collapse epoch (forward-only): nothing stamped before it is ever collapsed, so no part already stored changes. First run with
+  // the feature on writes canon/IDLE_COLLAPSE.json = now + 10 min; env CANON_IDLE_COLLAPSE_FROM / option idleCollapseFrom override it.
+  const idleTags = loadIdleTags(STORE);   // canon/IDLE_TAGS.json (+ env CANON_IDLE_TAGS inside resolveIdleOptions); empty by default
+  idleOpts = resolveIdleOptions({ enabled: o.idleCollapse, fromIso: o.idleCollapseFrom, fileTags: idleTags });
+  if (idleOpts.enabled && !Number.isFinite(idleOpts.fromMs)) {
+    const ep = path.join(STORE, 'canon', 'IDLE_COLLAPSE.json');
+    let from: string | undefined;
+    try { from = JSON.parse(fs.readFileSync(ep, 'utf8')).from; } catch { /* first run */ }
+    if (!from && !DRY) {
+      from = new Date(Date.now() + 10 * 60_000).toISOString();
+      fs.mkdirSync(path.dirname(ep), { recursive: true });
+      fs.writeFileSync(ep, JSON.stringify({ from, rule: IDLE_RULE_VERSION, note: 'idle scheduled turns stamped at or after `from` are collapsed in canon/ (canonIdle.ts); earlier records are never touched' }, null, 2) + '\n');
+    }
+    idleOpts = resolveIdleOptions({ enabled: true, fromIso: from, fileTags: idleTags });
+  }
 
   const claudeFiles = discover(path.join(STORE, 'native', 'claude-code'), 'claude-code');
   const cortexFiles = discover(path.join(STORE, 'native', 'nexus-cortex'), 'nexus-cortex');
@@ -908,12 +954,13 @@ Until then their absence is stated here rather than implied.
 
   const translated = Object.values(stats).reduce((n, s) => n + s.files, 0);
   const repairNote = dupResults + orphanRepairs > 0 ? `, ${orphanRepairs} orphan-repair(s), ${dupResults} dup result(s) dropped` : '';
-  const summary = `${translated} translated, ${unchanged} unchanged, ${errors.length} error(s)${repairNote}`;
+  const idleNote = idleTotals.spans ? `, ${idleTotals.spans} idle span(s) (${idleTotals.exchanges} exchange(s) + ${idleTotals.blocked} gate notice(s), ${((idleTotals.bytesCollapsed + idleTotals.eventBytesCollapsed) / 1e6).toFixed(2)} MB collapsed)` : '';
+  const summary = `${translated} translated, ${unchanged} unchanged, ${errors.length} error(s)${repairNote}${idleNote}`;
   if (divergedOut.length) errors.push(...divergedOut.map((d) => `output diverged (rewritten from there): ${d}`));
 
   if (DRY) {
     console.log(`[canon-translate DRY] would translate ${translated} logical file(s), ${unchanged} unchanged`);
-    return { translated, unchanged, errors, summary, pushed: false, bytesWritten, diverged: divergedOut };
+    return { translated, unchanged, errors, summary, pushed: false, bytesWritten, diverged: divergedOut, idle: idleTotals };
   }
 
   if (translated || errors.length) {
@@ -965,7 +1012,7 @@ Until then their absence is stated here rather than implied.
   if (errors.length) {
     for (const e of errors.slice(0, 10)) console.error('  error:', e);
   }
-  return { translated, unchanged, errors, summary: `${summary}, ${(bytesWritten / 1e6).toFixed(2)} MB output written`, pushed, bytesWritten, diverged: divergedOut };
+  return { translated, unchanged, errors, summary: `${summary}, ${(bytesWritten / 1e6).toFixed(2)} MB output written`, pushed, bytesWritten, diverged: divergedOut, idle: idleTotals };
 }
 
 /** Translate under the store's single-writer lock (withStoreLock). */

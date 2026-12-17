@@ -11,7 +11,7 @@
  */
 
 import {
-  decideMidTurn, midTurnHint, KeyTokenizer, applyEditKey, PasteStore, shouldCollapsePaste, pasteAtoms,
+  decideMidTurn, midTurnHint, KeyTokenizer, applyEditKey, PasteStore, shouldCollapsePaste, pasteAtoms, ComposerUndo, undoKeyAction,
   type InputEvent, type KeyEvent,
 } from '@nexus-cortex/core';
 import { enableBracketedPaste, disableBracketedPaste } from './bracketedPaste.js';
@@ -69,6 +69,8 @@ export class PersistentInput {
   private currentInput: string = '';
   private kill: string = '';
   private pastes = new PasteStore();
+  // Ctrl+Z / Alt+Z while a turn streams (core ComposerUndo, the model both composers share); the cursor of this one-row box is always at the end
+  private undo = new ComposerUndo();
   private tokenizer = new KeyTokenizer();
   private holdTimer: ReturnType<typeof setTimeout> | null = null;
   private spinnerTimer: ReturnType<typeof setInterval> | null = null;
@@ -120,6 +122,7 @@ export class PersistentInput {
     enableBracketedPaste();
 
     this.tokenizer = new KeyTokenizer();
+    this.undo.reset({ text: this.currentInput, cursor: this.currentInput.length });   // text kept from the last turn is where the history starts
     this.inputHandler = (data: Buffer) => this.handleInput(data);
     process.stdin.on('data', this.inputHandler);
     this.installComposer();
@@ -348,14 +351,27 @@ export class PersistentInput {
       if (ev.kind === 'paste') { text = text.replace(/\n+$/, ''); if (shouldCollapsePaste(text)) text = this.pastes.add(text); }
       if (!text) return;
       this.currentInput += text;
+      this.observeInput(ev);
       this.refreshInputRow();
       return;
     }
     this.handleKey(ev);
   }
 
+  /** Tell the undo history what the line is now (the cursor of this box is always at the end). */
+  private observeInput(how: InputEvent | 'replace'): void {
+    this.undo.observe({ text: this.currentInput, cursor: this.currentInput.length }, how);
+  }
+
   private handleKey(ev: KeyEvent): void {
     const k = ev.key;
+    // Ctrl+Z undo / Alt+Z redo (never a suspend: raw mode hands the byte to us, and the process ignores SIGTSTP in the other modes)
+    const act = undoKeyAction(ev);
+    if (act) {
+      const snap = act === 'undo' ? this.undo.undo() : this.undo.redo();
+      if (snap) { this.currentInput = snap.text; this.refreshInputRow(); }
+      return;
+    }
     // Ctrl+C - clean exit (let the signal handler in interactive.ts handle cleanup)
     if (ev.ctrl && !ev.alt && k === 'c') {
       if (this.options.onInterrupt?.()) return;
@@ -384,7 +400,7 @@ export class PersistentInput {
     if (ev.ctrl && !ev.alt && k === 'o') {
       // the same rule as the idle box (core PasteStore.toggleAt): a collapsed paste in the typed line first, the documents otherwise
       const r = this.pastes.toggleAt(this.currentInput, this.currentInput.length);
-      if (r) { this.currentInput = r.text; this.refreshInputRow(); return; }
+      if (r) { this.currentInput = r.text; this.observeInput('replace'); this.refreshInputRow(); return; }
       this.options.onToggleDocuments?.();
       return;
     }
@@ -395,6 +411,7 @@ export class PersistentInput {
         const line = this.pastes.expand(this.currentInput);
         this.currentInput = '';
         this.pastes.clear();
+        this.undo.reset();   // sent: nothing of it can be undone back into the box
         this.refreshInputRow();
         recordSent(line);   // what the person typed during the turn is part of their history too (file + Up / Ctrl+R)
         // A slash command typed mid-turn is never chat: it waits for the turn to end (or is refused) and says so in one line.
@@ -427,7 +444,7 @@ export class PersistentInput {
     if (!r.handled) return;
     this.currentInput = r.state.text;
     this.kill = r.state.kill ?? this.kill;
-    if (this.currentInput !== before) this.refreshInputRow();
+    if (this.currentInput !== before) { this.observeInput(ev); this.refreshInputRow(); }
   }
 
   private notifyLine(text: string): void {
@@ -443,6 +460,7 @@ export class PersistentInput {
     const text = this.pastes.expand(this.currentInput);
     this.currentInput = '';
     this.pastes.clear();
+    this.undo.reset();
     return text;
   }
 

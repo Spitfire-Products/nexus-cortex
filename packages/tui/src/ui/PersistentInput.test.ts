@@ -368,3 +368,38 @@ describe('the retry line on the spinner row', () => {
     s.pi.clearThinking(); s.pi.stopCapture(); vi.useRealTimers();
   });
 });
+
+describe('mid-turn composer: Ctrl+Z / Alt+Z (core undo history)', () => {
+  it('undoes typing a word at a time, redoes with Alt+Z, and a sent (queued) line cannot be undone back into the box', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('first '); s.feed('second');
+    s.feed('\x1a');
+    expect(s.pi.takeUnsubmitted()).toBe('first ');
+    s.feed('one '); s.feed('two'); s.feed('\x1a'); s.feed('\x1a'); s.feed('\x1bz');
+    expect((s.pi as any).currentInput).toBe('one ');
+    s.feed('\r');                                   // queued
+    expect(s.pi.getQueuedMessages()).toEqual(['one ']);
+    s.feed('\x1a');                                 // nothing to undo after sending
+    expect((s.pi as any).currentInput).toBe('');
+    s.pi.stopCapture();
+  });
+  it('kills and pastes are single steps and the row shows the result', () => {
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('alpha beta'); s.feed('\x17');           // Ctrl+W
+    expect((s.pi as any).currentInput).toBe('alpha ');
+    s.feed('\x1a');
+    expect((s.pi as any).currentInput).toBe('alpha beta');
+    s.feed('\x1b[200~PASTE\x1b[201~');
+    s.feed('\x1a');
+    expect((s.pi as any).currentInput).toBe('alpha beta');
+    expect(s.written.join('')).toContain('alpha beta');
+    s.pi.stopCapture();
+  });
+  it('Ctrl+Z raises no signal (raw mode hands the byte to the composer)', () => {
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const s = setup(); restoreFn = s.restore; start(s);
+    s.feed('\x1a'); s.feed('x\x1a\x1a');
+    expect(kill).not.toHaveBeenCalled();
+    s.pi.stopCapture();
+  });
+});

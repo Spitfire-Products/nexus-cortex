@@ -82,7 +82,9 @@ const TAGS = /<(system-reminder|task-notification|local-command-[a-z]+|command-[
 const WS = /\s+/g;
 const HEAD_LOOKS_LIKE_MESSAGE = /"(?:type|role)"\s*:\s*"(?:user|assistant)"/;
 /** A typed turn that starts like this is a machine turn (scheduler, hook, compaction), not a person. */
-const MACHINE_PREFIX = ['[scheduled', '[mail poll', '[session-monitor', '[idle ', '[SYSTEM NOTIFICATION', '[cron', '[loop-tick', 'This session is being continued', 'Caveat: The messages below', '[Request interrupted', 'Base directory for this skill', '<command-', '<local-command', 'API Error', 'Stop hook feedback', 'UserPromptSubmit hook'];
+/** Extra machine-turn prefixes of the operator's own scheduled prompts: env CANON_IDLE_TAGS (the same lever the idle-turn collapse reads), comma-separated. */
+const EXTRA_MACHINE_PREFIX = (process.env.CANON_IDLE_TAGS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+const MACHINE_PREFIX = [...EXTRA_MACHINE_PREFIX, '[scheduled', '[idle ', '[SYSTEM NOTIFICATION', '[cron', '[loop-tick', 'This session is being continued', 'Caveat: The messages below', '[Request interrupted', 'Base directory for this skill', '<command-', '<local-command', 'API Error', 'Stop hook feedback', 'UserPromptSubmit hook'];
 
 /** Complete lines of the concatenated parts, in order. Lines that do not look like a user/assistant record are dropped WITHOUT being held in memory. A torn last line is skipped. */
 export async function* nativeLines(paths: string[]): AsyncGenerator<string> {

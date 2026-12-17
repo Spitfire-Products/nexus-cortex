@@ -377,6 +377,42 @@ by `canon init` with inline documentation.
 translation adapter is the one per-harness task — protocol, defect-class
 catalog, and acceptance bar in **[HARNESS_ONBOARDING.md](HARNESS_ONBOARDING.md)**.
 
+## Idle scheduled turns collapse into one record (2026-12-17)
+
+A session with session crons stores hundreds of exchanges a day in which nothing happened. `canon translate` now replaces a RUN of such
+exchanges in the canonical tier (`canon/…`) with one `canon-idle-span` record. The native tier is never touched: the raw exchange is still in
+`native/…`, and the span names the native lines it stands for.
+
+**Idle scheduled turn (mechanical, same for every harness, read off the canonical record).** A *scheduled turn* is a user turn that the harness
+marks as scheduled (Claude Code: an `isMeta` user record with `turnOrigin: "scheduled"`, written after a `system/scheduled_task_fire` record) or
+whose text starts with one of your *configured tags*. Tags are a lever, not a default: the built-in list is empty. Set `CANON_IDLE_TAGS`
+(comma-separated prefixes, e.g. `"[nightly-check],[quiet-poll]"`) and/or put `{"tags": ["[nightly-check]", "[quiet-poll]"]}` in `canon/IDLE_TAGS.json`
+in the store (read on every translate run). Tags are needed for harnesses that write no scheduled marker, and to recognise the notice a
+prompt-blocking hook leaves ("UserPromptSubmit operation blocked by hook: <reason>"): only a notice whose reason starts with a configured tag
+is treated as a scheduled-prompt notice. The *exchange* is the scheduled-task record, the turn, and everything up to the next user turn.
+The exchange is *idle* when: every tool call is read-only
+(Read / Grep / Glob / list / tool search / BashOutput / CronList, or a shell command whose every part is on the read-only allow-list: date, ls,
+cat, head, tail, grep, df, ps, find without -exec, sed without -i, git status/log/diff, tmux ls, `job.sh ls|tail`, `mail.py read|peek`,
+`vastai show`, …; any redirect to a file, background `&`, heredoc or command substitution is an effect); no MCP tool, no agent launch, no cron
+change, no mail SEND, no background command; the final assistant reply is at most `CANON_IDLE_MAX_REPLY` characters (600); the exchange is at
+most `CANON_IDLE_MAX_BYTES` (96 KB) and is settled (not still being answered at the end of the file). Anything else is kept whole.
+
+**Span record.** `{type: "system", subtype: "canon_idle_span", kind: "canon-idle-span", uuid: "idle-span-<first collapsed uuid>", content:
+"Nothing new between 2026-12-10 08:07:00 PST and 2026-12-10 11:47:12 PST (America/Los_Angeles): 8 \"nightly-check\" turns, 3 \"quiet-poll\"
+turns; 5 of them were stopped by the gate before the model saw them.", idleSpan: {firstTs, lastTs (UTC ISO-8601 "Z", the store convention),
+tz, counts per tag, exchanges, blockedNotices, native: {file, lineStart, lineEnd} (1-based lines of the concatenated native parts),
+firstUuid, lastUuid, recordsCollapsed, bytesCollapsed, eventsCollapsed: {n, bytes}}, provenance}`. The record after a span has its `parentUuid`
+re-pointed at the span (chain integrity). Events-sidecar lines inside a collapsed span are not written to `<id>.events.jsonl` (counted in the span).
+
+**Append-only.** Translate re-derives the whole session each run; records stamped before the epoch in `canon/IDLE_COLLAPSE.json`
+(`{"from": ISO}`, written by the first run as now + 10 min; `CANON_IDLE_COLLAPSE_FROM` overrides) are never collapsed, so no part already
+stored changes (forward-only). A span that is still growing at the end of the native session is written as unstable output: it stays in the
+open tail part (≤ 256 KB), is rewritten there on the next sync while it grows (same uuid, same prefix), and seals only after a later record
+closes it. Sealed parts are never rewritten. Changing the thresholds above between runs makes a later run differ from what is stored: the
+writer then logs a divergence and rewrites from the first differing part, as for any translate change. Switch off: `CANON_IDLE_COLLAPSE=0`
+(or `canonTranslate({ idleCollapse: false })`). To re-translate history with it, delete `canon/IDLE_COLLAPSE.json` and set
+`CANON_IDLE_COLLAPSE_FROM=1970-01-01` — a deliberate, large rewrite; see the dry-run numbers before doing so.
+
 ## Scope, honestly
 
 Canon fully solves the **transcript** layer of cross-harness portability. Three

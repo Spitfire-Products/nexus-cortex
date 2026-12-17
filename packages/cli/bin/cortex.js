@@ -140,6 +140,8 @@ const COMMANDER_SUBCOMMANDS = new Set([
   'ask', 'data',
   // optional library / data surfaces for the agent (2026-12-10)
   'librarian', 'ontology',
+  // an optional, separately licensed package, passed through unchanged (2026-12-17)
+  'genie',
   // one plain model answer for stdin (2026-12-16)
   'complete',
 ]);
@@ -338,6 +340,9 @@ LIBRARY & DATA (optional packages: cortex librarian install / cortex ontology in
   cortex ontology connect --sqlite <f>   Connect a database read-only; also: status, detect, approve <name>, sources, remove
   cortex ontology proposals <source>     Changes the agent or usage proposed; then: review <source> <id> --accept|--reject, certify <source> <kind>.<id>, learn <source>, replay <source> last
   In the terminal UI: /ask and /data. After enable, restart the session so the agent gets the tools.
+
+SOURCE DOCUMENT TO PROCEDURE (optional, separately licensed package; not on the public registry):
+  cortex genie <args…>                   Passed to the installed package unchanged (output and exit code too); without it: what it is and how to install it
 
 PR MANAGEMENT:
   cortex --pr review owner/repo 123      Review a PR with parallel agents

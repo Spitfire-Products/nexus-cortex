@@ -42,9 +42,9 @@ describe('buildHelpDocument', () => {
     const sub = doc.find((r) => r.kind === 'sub')!;
     expect(sub.text.startsWith('      picker')).toBe(true);
   });
-  it('carries the key list of the surface: Ctrl+J first, the terminal facts, Ctrl+Z only in neoncortex', () => {
+  it('carries the key list of the surface: Ctrl+J first, the terminal facts, Ctrl+Z undo in both', () => {
     const chalk = buildHelpDocument(100, { registry: stub, surface: 'chalk' }).map((r) => r.text.trim()).join(' ').replace(/\s+/g, ' ');   // rows wrap: read them as one text
-    expect(chalk).toMatch(/Ctrl\+J New line/); expect(chalk).toMatch(/Shift\+Enter only where your terminal sends it/); expect(chalk).not.toMatch(/Ctrl\+Z/);
+    expect(chalk).toMatch(/Ctrl\+J New line/); expect(chalk).toMatch(/Shift\+Enter only where your terminal sends it/); expect(chalk).toMatch(/Ctrl\+Z Undo/); expect(chalk).toMatch(/Alt\+Z Redo/);
     expect(buildHelpDocument(100, { registry: stub, surface: 'ink-app' }).map((r) => r.text).join('\n')).toMatch(/Ctrl\+Z\s+Undo/);
   });
   it('the real registry builds a document with no row wider than 80', () => {

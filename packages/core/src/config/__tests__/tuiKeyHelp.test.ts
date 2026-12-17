@@ -24,9 +24,12 @@ describe('keyHelpFor', () => {
   it('Ctrl+O is the paste first, the documents otherwise (the same words everywhere)', () => {
     for (const surface of ['chalk', 'ink-app'] as const) expect(text(surface)).toMatch(/Ctrl\+O Expand a collapsed paste.*document previews/);
   });
-  it('Ctrl+Z (undo) and Ctrl+L belong only to the surfaces that implement them', () => {
-    expect(text('ink-app')).toMatch(/Ctrl\+Z Undo/); expect(text('chalk')).not.toMatch(/Ctrl\+Z/);
-    expect(text('chalk')).toMatch(/Ctrl\+L/);
+  it('Ctrl+Z (undo) and Alt+Z (redo) are listed for both composers; the small Ink chat has neither', () => {
+    for (const surface of ['chalk', 'ink-app'] as const) {
+      expect(text(surface)).toMatch(/Ctrl\+Z Undo the last edit/); expect(text(surface)).toMatch(/Alt\+Z Redo/);
+      expect(text(surface)).toMatch(/Ctrl\+L/);
+    }
+    expect(text('ink-chat')).not.toMatch(/Ctrl\+Z/); expect(text('ink-chat')).not.toMatch(/Alt\+Z/);
   });
   it('no blank row at the start or end and never two in a row', () => {
     for (const surface of ['chalk', 'ink-app', 'ink-chat'] as const) {

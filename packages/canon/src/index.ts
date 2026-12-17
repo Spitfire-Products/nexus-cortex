@@ -17,6 +17,8 @@ export type { CanonInitOptions, CanonInitResult } from './canonInit.js';
 export { canonSync } from './canonSync.js';
 export type { CanonSyncOptions, CanonSyncResult } from './canonSync.js';
 export { canonTranslate } from './canonTranslate.js';
+export { IdleCollapser, SCHEDULED_TAGS, loadIdleTags, IDLE_RULE_VERSION, resolveIdleOptions, isReadOnlyShell, isReadOnlyToolUse, renderSpanText } from './canonIdle.js';
+export type { IdleOptions, IdleStats } from './canonIdle.js';
 export type { CanonTranslateOptions, CanonTranslateResult } from './canonTranslate.js';
 export { canonList, canonPull, canonPullNative, canonPullNativeAll, canonSegments, claudeProjectSlug, discoverCanonSessions, findNativeSessions, stripThinkingSignatures } from './canonPull.js';
 export type { CanonSegmentsOptions, CanonSegmentsResult } from './canonPull.js';

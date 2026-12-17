@@ -27,6 +27,13 @@ npm install @nexus-cortex/tui
 placeholder for the text and, pressed again, back. With no pasted block in the box it expands / collapses the document previews. The
 footer says which one it will do. Keys typed while the terminal UI is still starting are kept and appear in the box.
 
+`Ctrl+Z` undoes the last edit in the box, in both terminal UIs and in the line you type while a turn is running; **`Alt+Z` redoes it** (also `Ctrl+Shift+Z`, but only in
+a terminal that sends it apart from `Ctrl+Z`: Terminal.app and most others send the same byte for both, so there it is undo only; `Alt+Z` needs the Option
+setting from point 2). Typing goes back a word at a time (a pause, a cursor move or a space ends a step); a paste (a collapsed block is one step), a delete or kill
+(`Ctrl+W` / `Ctrl+U` / `Ctrl+K`), a `Ctrl+Y`, a history recall (Up / Down, `Ctrl+R` accept), `Esc Esc` or `Ctrl+C` clearing the box and Tab completion are each one step,
+so you can walk back to what you had typed. 200 steps are kept; sending the message starts a new history. `Ctrl+Z` never suspends the program (`Ctrl+Y` stays "put
+back what was deleted").
+
 `Ctrl+R` searches the prompts you sent: type to narrow (`(reverse-i-search)`term': match`), `Ctrl+R` again for the next older match, `Enter` puts the
 match in the box without sending it, `Esc` puts back what you had typed. Up / Down and `Ctrl+R` reach back across restarts: what you sent is kept in
 `prompt-history.jsonl` under the Cortex home (`~/.cortex` or `$CORTEX_HOME/.cortex`): the newest 1000 prompts, readable by you only, a secret-looking

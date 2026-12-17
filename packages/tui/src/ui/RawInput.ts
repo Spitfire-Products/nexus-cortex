@@ -12,7 +12,7 @@ import { syncFrame } from './syncOutput.js';
 import { liftForResize, dividerWidth, type DrawnFrame } from './frameLayout.js';
 import {
   decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, decideIdleEsc, rightAlignedHint, ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS,
-  KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel,
+  KeyTokenizer, applyEditKey, moveVertical, insertAt, PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel, ComposerUndo, undoKeyAction,
   reverseSearchOpen, reverseSearchType, reverseSearchBackspace, reverseSearchOlder, reverseSearchCurrent, reverseSearchLabel,
   type ReverseSearch,
   type InputEvent, type KeyEvent, type EditState, type IdleExitArm,
@@ -271,6 +271,8 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
     let lastEscHintMs = 0;
     const pastes = new PasteStore();
     const editOpts = { atoms: pasteAtoms };
+    // Ctrl+Z / Alt+Z (core ComposerUndo, the same model neoncortex and the mid-turn composer use): every handled event is observed below
+    const undo = new ComposerUndo({ text: input, cursor: cursorPos });
     // every draw of this question names what Ctrl+O would do right now (collapse / expand a paste, or the documents)
     const draw = (lift: string = ''): void => { ctrlOWords = ctrlOLabel(pastes.ctrlOTarget(input)); drawInputFrame(input, cursorPos, options, lift); };
 
@@ -466,7 +468,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
         const nowMs = Date.now();
         const what = decideIdleExit(k, input.length > 0, armed, nowMs);
         if (what === 'clear') {
-          input = ''; cursorPos = 0; historyIndex = -1; pastes.clear(); armed = null; setHint(null); lastEscHintMs = 0;
+          input = ''; cursorPos = 0; historyIndex = -1; armed = null; setHint(null); lastEscHintMs = 0;   // the pasted blocks stay known: Ctrl+Z may bring a placeholder back
           slashCommandAutocomplete.hide();
           redraw();
           return;
@@ -495,7 +497,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
         const action = decideIdleEsc({ hasText: input.length > 0, menuOpen: slashCommandAutocomplete.isVisible(), lastHintMs: lastEscHintMs, nowMs: now });
         if (action === 'close-menu') { slashCommandAutocomplete.hide(); redraw(); return; }
         if (action === 'hint') { lastEscHintMs = now; setHint(ESC_CLEAR_HINT); redraw(); return; }
-        if (action === 'clear') { input = ''; cursorPos = 0; historyIndex = -1; pastes.clear(); lastEscHintMs = 0; setHint(null); redraw(); return; }
+        if (action === 'clear') { input = ''; cursorPos = 0; historyIndex = -1; lastEscHintMs = 0; setHint(null); redraw(); return; }
         return;
       }
       // any other key ends the "esc again" window
@@ -579,7 +581,7 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       if (drawTimeout === null && input === before) redraw(); else scheduleRedraw();
     };
 
-    const handleEvent = (ev: InputEvent) => {
+    const handleEventInner = (ev: InputEvent) => {
       if (ev.kind === 'key') { handleKey(ev); return; }
       if (rsearch) {
         const t = printableText(ev.text).replace(/\n/g, ' ');
@@ -604,6 +606,27 @@ export function rawQuestion(options: RawInputOptions): Promise<string> {
       textChanged(before);
       // For several characters at once do an immediate redraw to keep the cursor in sync; for one character use the debounced redraw
       if (text.length > 1) redraw(); else scheduleRedraw();
+    };
+
+    // One entry for every event: Ctrl+Z / Alt+Z are the history's; everything else goes to the handlers above and is then observed (the box as
+    // it is now against the last recorded state; core undoHistory decides what is a step). While Ctrl+R is open the box shows a match, not an
+    // edit: nothing is recorded until the search ends, then the result (accepted match or the draft) is one step against the draft.
+    const handleEvent = (ev: InputEvent) => {
+      if (!rsearch) {
+        const act = undoKeyAction(ev);
+        if (act) {
+          if (armed) { armed = null; setHint(null); }
+          if (lastEscHintMs) { lastEscHintMs = 0; if (transientHint) setHint(null); }
+          const snap = act === 'undo' ? undo.undo() : undo.redo();
+          if (snap) { input = snap.text; cursorPos = snap.cursor; historyIndex = -1; updateAutocomplete(); }
+          redraw();
+          return;
+        }
+      }
+      const wasSearching = rsearch !== null;
+      handleEventInner(ev);
+      if (!active || rsearch) return;   // sent (a new box starts a new history) / a search is open
+      undo.observe({ text: input, cursor: cursorPos }, wasSearching ? 'replace' : ev);
     };
 
     const me: ActiveRawQuestion = {

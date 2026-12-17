@@ -18,6 +18,8 @@ import { dirname, join, basename } from 'path';
 import { realpathSync } from 'fs';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
+// Ctrl+Z is undo in the composer, never a suspend: a listener replaces the default stop action (see src/ui/noSuspend.ts; inline so it is live before any import)
+try { process.on('SIGTSTP', () => {}); } catch { /* no such signal on this platform */ }
 
 // Parse CLI arguments (pure — no imports needed)
 const args = process.argv.slice(2);

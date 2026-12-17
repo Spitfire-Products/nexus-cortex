@@ -95,8 +95,18 @@ when nobody is asked.
 `/help` in either TUI lists the keys. **`Ctrl+J` is the new-line key** (works everywhere; `Shift+Enter` only where the terminal sends it,
 which Terminal.app and a default iTerm2 profile do not). `Alt+B` / `Alt+F` need Option sent as Escape (Terminal.app "Use Option as Meta
 key", iTerm2 Left Option key = "Esc+"). `Home` / `End` are never sent by Terminal.app: use `Ctrl+A` / `Ctrl+E`. `Ctrl+O` expands a
-collapsed long paste in the box (again: collapses it), and otherwise toggles the document previews. Details:
+collapsed long paste in the box (again: collapses it), and otherwise toggles the document previews. **`Ctrl+Z` undoes the last edit** in the box (typing goes
+back a word at a time; a paste, a delete or kill, a history recall, a clear are one step each) and **`Alt+Z` redoes it** (`Ctrl+Shift+Z` too, in a terminal that
+sends it apart from `Ctrl+Z`); `Ctrl+Z` never suspends the program. Details:
 [packages/tui/README.md](../packages/tui/README.md#keys-and-terminal-setup).
+
+### Source document to procedure (`cortex genie`, optional)
+
+`cortex genie <arguments>` turns a source document into a checked, step-by-step procedure with revisions. It is a separately licensed private package that is
+not on the public package registry, so nexus-cortex does not depend on it and never fetches it. If you are entitled to it, install it from the source your vendor
+gave you (for example `npm i -g <tarball or git URL>`, into the same prefix as nexus-cortex). When it is installed, everything you type after `cortex genie` goes to
+it unchanged, and its output and exit code come back as they are (`cortex genie --help` shows its own help). When it is not installed, `cortex genie` prints one
+paragraph saying so and exits with 2; `cortex genie --help` prints the paragraph and exits 0. Nothing about it is added to a model request.
 
 ### Saved browser sign-ins
 

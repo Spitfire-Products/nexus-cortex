@@ -10,6 +10,8 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { existsSync } from 'fs';
 import http from 'http';
+// Ctrl+Z is undo in the composer, never a suspend: a listener replaces the default stop action (see src/ui/noSuspend.ts; inline so it is live before any import)
+try { process.on('SIGTSTP', () => {}); } catch { /* no such signal on this platform */ }
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);

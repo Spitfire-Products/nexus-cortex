@@ -18,6 +18,7 @@ import { renderCompactHeader, type StatusLineState } from '../../ui/SplashScreen
 import { runningVersionLabel } from '../../ui/runningVersion.js';
 import { rawQuestion, activeRawQuestion } from '../../ui/RawInput.js';
 import { startEarlyKeys, takeEarlyKeys } from '../../ui/earlyKeys.js';
+import { keepOutOfBackground } from '../../ui/noSuspend.js';
 import { aboutLines } from '../../ui/aboutLines.js';
 import { createPersistentInput } from '../../ui/PersistentInput.js';
 import { drainAfterTurn } from '../../ui/turnQueue.js';
@@ -63,6 +64,7 @@ function generateDiffPreview(oldString: string, newString: string, filePath: str
 
 export async function interactiveChat(options: ChatOptions): Promise<void> {
   // Keys typed from now until the first composer exists are kept (raw mode: no echo into the banner) and replayed into it.
+  keepOutOfBackground();   // Ctrl+Z is undo in the composer, never a suspend (also in the cooked-mode moments)
   const keepingEarlyKeys = startEarlyKeys();
   // Internal log lines ("[INIT] ...", a failed optional auto-connect) stay off the screen in a terminal; full text with DEBUG=true.
   installInternalLogFilter();

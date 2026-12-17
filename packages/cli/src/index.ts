@@ -637,6 +637,18 @@ program
     process.exit(await runSurface('ontology', action, { ...options, ...(command.optsWithGlobals().json ? { json: true } : {}) }, args));
   });
 
+// `cortex genie <args…>` (operator 2026-12-17): a pass-through to an optional, separately licensed package that is not on the public registry.
+// Answered before commander parses (see the bottom of this file): the arguments reach the package exactly as typed.
+program
+  .command('genie [args...]')
+  .description('Turn a source document into a checked, step-by-step procedure with revisions — a pass-through to an optional, separately licensed package that is not on the public registry (arguments are passed on unchanged; without the package: what it is and how an entitled user installs it)')
+  .allowUnknownOption()
+  .helpOption(false)
+  .action(async () => {
+    const { rawGenieArgs, runGenieCommand } = await import('./commands/genie/index.js');
+    process.exit(await runGenieCommand(rawGenieArgs(process.argv.slice(2)) ?? []));
+  });
+
 // One plain model answer for text on stdin (2026-12-16): for scripts and other programs. No tools, no session context.
 program
   .command('complete')
@@ -1655,6 +1667,13 @@ program.exitOverride((err) => {
   }
   process.exit(0);
 });
+
+// `cortex genie …` never goes through commander: program-level flags (--json, --debug) would be taken from its arguments, and the update check would run first.
+{
+  const { rawGenieArgs, runGenieCommand } = await import('./commands/genie/index.js');
+  const genieArgs = rawGenieArgs(process.argv.slice(2));
+  if (genieArgs) process.exit(await runGenieCommand(genieArgs));
+}
 
 // Parse command line (async: actions and the preAction update check are async)
 program.parseAsync(process.argv).catch((err) => {

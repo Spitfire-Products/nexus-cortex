@@ -17,6 +17,8 @@ import { dirname, join, basename } from 'path';
 import { existsSync, realpathSync } from 'fs';
 import http from 'http';
 import { createRequire } from 'node:module';
+// Ctrl+Z is undo in the composer, never a suspend: a listener replaces the default stop action (see src/ui/noSuspend.ts; inline so it is live before any import)
+try { process.on('SIGTSTP', () => {}); } catch { /* no such signal on this platform */ }
 // L-11: @nexus-cortex/core's barrel costs ~1s to load — imported DYNAMICALLY
 // below so the first-paint banner beats it (static imports hoist).
 

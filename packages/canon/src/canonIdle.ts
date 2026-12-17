@@ -2,16 +2,18 @@
  * canonIdle — collapse IDLE SCHEDULED TURNS in the canonical line (2026-12-17; owner: "keep deleting the intermediate cron and mail
  * blocks and replace with 'nothing new to report between xx:xx:xx and xx:xx:xx'").
  *
- * A session with session crons (a `[session-monitor]` every 20 minutes, `[idle cache-warm]` pings, `[mail poll]`) stores hundreds of
+ * A session with scheduled turns (a cron prompt every 20 minutes, a keep-warm ping, a mailbox check) stores hundreds of
  * exchanges a day in which nothing happened: the cron prompt, a read-only look at job state / mail, a one-line reply, the harness's
  * bookkeeping around it (hook attachments, queue operations, api-request telemetry). This module replaces a RUN of such exchanges in
  * the CANONICAL tier (`canon/…`, never `native/…`) with ONE `canon-idle-span` record.
  *
  * DEFINITION (mechanical; same for every harness the translator handles, because it reads the canonical record, not the native one)
- *   scheduled turn   a user turn (a `user` record that is not a tool result, summary or sidechain; for Claude Code also an `isMeta`
- *                    user record whose `turnOrigin` is `scheduled`) whose text starts with one of SCHEDULED_TAGS
- *                    ([session-monitor…, [idle cache-warm], [desktop-feedback loop], [mail poll], [work-loop], [sentinel-daily],
- *                    [harness-loop]; extend with CANON_IDLE_TAGS="[x],[y]")
+ *   scheduled turn   a user turn (a `user` record that is not a tool result, summary or sidechain) that EITHER the harness marks as
+ *                    scheduled (Claude Code: an `isMeta` user record whose `turnOrigin` is `scheduled`, preceded by a
+ *                    `system/scheduled_task_fire` record) OR whose text starts with one of the CONFIGURED tags: env CANON_IDLE_TAGS
+ *                    (comma-separated prefixes, e.g. "[nightly-check],[quiet-poll]") and/or `canon/IDLE_TAGS.json` in the store
+ *                    ({"tags": [...]}). The built-in tag list is EMPTY; a harness without its own marker (nexus-cortex, grok, gemini)
+ *                    needs the configured tags.
  *   exchange         the scheduled-task record the harness wrote just before it (Claude Code `system/scheduled_task_fire`), the user
  *                    turn, and every record up to the next user turn (assistant, tool results, stop-hook / duration system records)
  *   idle exchange    a scheduled turn whose exchange has NO effect: every tool call is read-only (Read / Grep / Glob / list / tool
@@ -19,13 +21,13 @@
  *                    READ or peek, `vastai show`, read-only git …); no file write or edit, no mail SEND, no agent launch, no cron
  *                    change, no background command, no MCP tool; the final assistant reply is at most CANON_IDLE_MAX_REPLY chars (600);
  *                    the whole exchange is at most CANON_IDLE_MAX_BYTES (96 KB); it is complete (not still being answered at EOF)
- *   blocked notice   the gate's own `system` record "UserPromptSubmit operation blocked by hook: [session-monitor|mail poll|cache-warm]
- *                    …" (promptSubmitEnding.kind blocked_by_hook): idle by construction
+ *   blocked notice   a hook-blocked prompt's `system` record ("UserPromptSubmit operation blocked by hook: <reason>",
+ *                    promptSubmitEnding.kind blocked_by_hook) whose reason starts with a configured tag: idle by construction
  *   span             a run of ≥ CANON_IDLE_MIN_RUN (2) consecutive idle exchanges / blocked notices. Anything else breaks the run and
  *                    is kept whole (a human prompt, a monitor turn that did work, a compaction boundary, a record that fails the test).
  *
  * THE SPAN RECORD (type system, subtype canon_idle_span, kind canon-idle-span): content = "Nothing new between <first PT time> and
- * <last PT time> (America/Los_Angeles): N monitor checks, M cache-warm pings, K mail polls …"; idleSpan.{firstTs,lastTs} are UTC ISO-8601
+ * <last PT time> (America/Los_Angeles): N "nightly-check" turns, M "quiet-poll" turns …"; idleSpan.{firstTs,lastTs} are UTC ISO-8601
  * ("Z"), the store's timestamp convention; idleSpan.counts per tag, .blockedNotices, .native = {file, lineStart, lineEnd} = the native
  * logical-file lines the span stands for (concatenate the native parts of that session in order; lines are 1-based), .firstUuid/.lastUuid,
  * .eventsCollapsed. uuid = `idle-span-<first collapsed uuid>` (deterministic, stable while the span grows). The record after a span has
@@ -44,11 +46,12 @@
  *
  * @module canon/canonIdle
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { TOOL_CONCEPTS } from './canonTools.js';
 
-export const SCHEDULED_TAGS: string[] = [
-  '[session-monitor', '[idle cache-warm]', '[desktop-feedback loop]', '[mail poll]', '[work-loop]', '[sentinel-daily]', '[harness-loop]',
-];
+/** Built-in tag prefixes: none. Scheduled turns are recognised from the harness's own marker; tags come from configuration only. */
+export const SCHEDULED_TAGS: string[] = [];
 export const IDLE_RULE_VERSION = 'v1';
 export const IDLE_TZ = 'America/Los_Angeles';
 
@@ -62,7 +65,15 @@ export interface IdleOptions {
   tags: string[];
 }
 
-export function resolveIdleOptions(o: Partial<IdleOptions> & { fromIso?: string } = {}, env: NodeJS.ProcessEnv = process.env): IdleOptions {
+/** Tag prefixes stored in the store: `canon/IDLE_TAGS.json` = {"tags": ["[nightly-check]", …]}. Missing / unreadable = none. */
+export function loadIdleTags(store: string): string[] {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(store, 'canon', 'IDLE_TAGS.json'), 'utf8'));
+    return Array.isArray(j?.tags) ? j.tags.filter((t: unknown) => typeof t === 'string' && t.trim()).map((t: string) => t.trim()) : [];
+  } catch { return []; }
+}
+
+export function resolveIdleOptions(o: Partial<IdleOptions> & { fromIso?: string; fileTags?: string[] } = {}, env: NodeJS.ProcessEnv = process.env): IdleOptions {
   const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
   const extra = (env.CANON_IDLE_TAGS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   const fromIso = o.fromIso ?? env.CANON_IDLE_COLLAPSE_FROM;
@@ -73,7 +84,7 @@ export function resolveIdleOptions(o: Partial<IdleOptions> & { fromIso?: string 
     maxReplyChars: o.maxReplyChars ?? num(env.CANON_IDLE_MAX_REPLY, 600),
     maxExchangeBytes: o.maxExchangeBytes ?? num(env.CANON_IDLE_MAX_BYTES, 96 * 1024),
     minRun: o.minRun ?? Math.max(2, Math.floor(num(env.CANON_IDLE_MIN_RUN, 2))),
-    tags: o.tags ?? [...SCHEDULED_TAGS, ...extra],
+    tags: o.tags ?? [...new Set([...SCHEDULED_TAGS, ...(o.fileTags ?? []), ...extra])],
   };
 }
 
@@ -208,38 +219,31 @@ function isTurnStart(o: any): boolean {
   if (o.isMeta && o.turnOrigin !== 'scheduled') return false;     // injected context (skill bodies …) is part of an exchange, not a turn
   return true;
 }
-/** Short tag name of a scheduled turn's text, or null. */
+/** True when the harness itself marks the user turn as scheduled (Claude Code: isMeta + turnOrigin scheduled). */
+export function harnessScheduled(o: any): boolean { return !!o && o.type === 'user' && o.turnOrigin === 'scheduled'; }
+/** Short key of a tag-led text, or null when the text starts with none of the configured tags. */
 export function scheduledTag(text: string, tags: string[]): string | null {
   const t = text.trimStart();
   for (const tag of tags) if (t.startsWith(tag)) return normTag(t.slice(0, 40));
   return null;
 }
+/** `[some-tag] rest` → `some-tag` (lower-cased, non-alphanumerics folded to '-'); no bracket → `scheduled`. */
 function normTag(s: string): string {
-  const m = s.match(/^\[([^\]\[]+)\]?/);
-  const n = (m?.[1] ?? s).toLowerCase();
-  if (n.startsWith('session-monitor')) return 'monitor';
-  if (n.includes('cache-warm')) return 'cache-warm';
-  if (n.startsWith('mail poll')) return 'mail-poll';
-  if (n.startsWith('desktop-feedback')) return 'desktop-feedback';
-  return n.replace(/[^a-z0-9]+/g, '-');
+  const m = s.match(/^\s*\[([^\]\[]+)\]?/);
+  const n = (m?.[1] ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return n || 'scheduled';
 }
 function blockedNoticeTag(o: any, tags: string[]): string | null {
   if (!o || o.type !== 'system') return null;
   const kind = o.promptSubmitEnding?.ending?.kind;
   const reason: string = o.promptSubmitEnding?.ending?.reason ?? (typeof o.content === 'string' ? o.content.split('\n').slice(1).join('\n') : '');
   if (kind !== 'blocked_by_hook' && !/blocked by hook/.test(String(o.content ?? ''))) return null;
-  const m = String(reason).trimStart().match(/^\[(session-monitor[^\]]*|mail poll|idle cache-warm|cache-warm|desktop-feedback loop)\]/);
-  return m ? normTag('[' + m[1] + ']') : (scheduledTag(String(reason), tags));
+  return scheduledTag(String(reason), tags);       // only a hook reason that starts with a configured tag is a scheduled-prompt notice
 }
-const TRIGGER = /"(?:content|text)":"\s*\[(?:session-monitor|idle cache-warm|desktop-feedback loop|mail poll|work-loop|sentinel-daily|harness-loop)/;
+const escRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ── span building ─────────────────────────────────────────────────────────────
 
-const LABEL: Record<string, [string, string]> = {
-  monitor: ['monitor check', 'monitor checks'], 'cache-warm': ['cache-warm ping', 'cache-warm pings'], 'mail-poll': ['mail poll', 'mail polls'],
-  'desktop-feedback': ['desktop-feedback poll', 'desktop-feedback polls'], 'work-loop': ['work-loop pass', 'work-loop passes'],
-  'sentinel-daily': ['sentinel pass', 'sentinel passes'], 'harness-loop': ['harness-loop pass', 'harness-loop passes'],
-};
 function ptParts(iso: string): { text: string; utc: string } {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return { text: iso, utc: iso };
@@ -249,9 +253,9 @@ function ptParts(iso: string): { text: string; utc: string } {
 }
 export function renderSpanText(s: { firstTs: string; lastTs: string; counts: Record<string, number>; blockedNotices: number }): string {
   const a = ptParts(s.firstTs), b = ptParts(s.lastTs);
-  const parts = Object.entries(s.counts).map(([t, n]) => `${n} ${(LABEL[t] ?? [t, t])[n === 1 ? 0 : 1]}`);
+  const parts = Object.entries(s.counts).map(([t, n]) => `${n} "${t}" turn${n === 1 ? '' : 's'}`);
   const blocked = s.blockedNotices ? `; ${s.blockedNotices} of them were stopped by the gate before the model saw them` : '';
-  return `Nothing new between ${a.text} and ${b.text} (${IDLE_TZ}): ${parts.join(', ') || 'no checks'}${blocked}.`;
+  return `Nothing new between ${a.text} and ${b.text} (${IDLE_TZ}): ${parts.join(', ') || 'no turns'}${blocked}.`;
 }
 
 interface Entry { k: 'rec' | 'ev' | 'cut'; line: string; obj?: any; bytes: number }
@@ -288,14 +292,18 @@ export class IdleCollapser {
   private runCuts: Entry[] = [];
   private collapsedTo = new Map<string, string>();
   private lastRecLine = 0;
-  constructor(private readonly d: IdleCollapserDeps) {}
+  private readonly tagRe: RegExp | null;
+  constructor(private readonly d: IdleCollapserDeps) {
+    const tags = d.options.tags.filter(Boolean);
+    this.tagRe = tags.length ? new RegExp('"(?:content|text)":"\\s*(?:' + tags.map(escRe).join('|') + ')') : null;   // cheap pre-filter on the head of a line
+  }
   private get o() { return this.d.options; }
 
   /** A canonical record (a JSON line WITH its trailing '\n'). */
   record(line: string): void {
     const held = !!(this.cand || this.fire || this.run.length);
     let obj: any = undefined;
-    if (line.length <= 400_000 && (held || line.indexOf('scheduled_task_fire') >= 0 || line.indexOf('blocked by hook') >= 0 || TRIGGER.test(line.slice(0, 6000)))) {
+    if (line.length <= 400_000 && (held || line.indexOf('scheduled_task_fire') >= 0 || line.indexOf('blocked by hook') >= 0 || line.indexOf('"turnOrigin":"scheduled"') >= 0 || (this.tagRe !== null && this.tagRe.test(line.slice(0, 6000))))) {
       try { obj = JSON.parse(line); } catch { obj = undefined; }
     }
     if (!obj || typeof obj !== 'object') { this.closeAll(this.lastRecLine + 1); this.emitRaw({ k: 'rec', line, bytes: Buffer.byteLength(line) }); return; }
@@ -312,7 +320,7 @@ export class IdleCollapser {
     }
     if (isTurnStart(obj)) {
       this.closeCand(false);
-      const tag = eligible ? scheduledTag(textOf(obj), this.o.tags) : null;
+      const tag = eligible ? (scheduledTag(textOf(obj), this.o.tags) ?? (harnessScheduled(obj) ? normTag(textOf(obj)) : null)) : null;
       if (tag) {
         const entries = [...(this.fire ?? this.takePre()), ent]; this.fire = null;
         this.cand = this.newElem(tag, false, entries, obj, ts) as Cand;
@@ -326,6 +334,10 @@ export class IdleCollapser {
       this.closeCand(false);
       const entries = [...(this.fire ?? this.takePre()), ent]; this.fire = null;
       this.addElem(this.newElem(noticeTag, true, entries, obj, ts)); return;
+    }
+    if (obj.type === 'system' && (obj.promptSubmitEnding?.ending?.kind === 'blocked_by_hook' || /blocked by hook/.test(String(obj.content ?? '')))) {
+      // a hook-blocked prompt that is not a configured scheduled tag: a new prompt attempt, so it ends any open exchange and is kept whole
+      this.closeCand(false); this.closeAll(myLine); this.emitRaw(ent); return;
     }
     const breaker = (obj.type === 'system' && obj.subtype === 'compact_boundary') || !!obj.isCompactSummary
       || !(obj.type === 'user' || obj.type === 'assistant' || obj.type === 'system' || obj.type === 'file-history-snapshot');

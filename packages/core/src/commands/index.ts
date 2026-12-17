@@ -118,6 +118,11 @@ export {
   type SetupSurface,
 } from './surfaceSetup.js';
 export { type BinaryRun } from './runOptionalBinary.js';
+// `cortex genie <args…>`: a pass-through to an optional, separately licensed package (never imported, never a dependency)
+export {
+  runGenie, resolveGenie, genieAvailable, GENIE_PACKAGE, GENIE_NOT_INSTALLED, GENIE_PASSTHROUGH_NOTE, GENIE_EXIT_NOT_INSTALLED,
+  type GenieTarget, type GenieResolveOptions, type RunGenieOptions,
+} from './genieSurface.js';
 
 // Ask your data (`cortex data` + TUI `/data`) and the one `/ask` router over documents + data: spawn the optional nexus-ontology / nexus-librarian binaries
 export {
@@ -157,6 +162,10 @@ export {
   applyEditKey, insertAt, moveVertical, wordLeft, wordRight, prevIndex, nextIndex,
   type EditState, type EditOptions, type EditResult as LineEditResult,
 } from './lineEditor.js';
+export {
+  ComposerUndo, undoInit, undoReset, undoBreak, undoRecord, undoUndo, undoRedo, undoKeyAction, editKindFor, UNDO_CAP, UNDO_PAUSE_MS,
+  type UndoSnapshot, type UndoKind, type UndoOptions, type UndoState, type UndoStep,
+} from './undoHistory.js';
 export { decideIdleEsc, rightAlignedHint, ESC_CLEAR_WINDOW_MS, ESC_CLEAR_HINT, INTERRUPTED_LINE, type IdleEscAction, type IdleEscState } from './idleKeys.js';
 export { PasteStore, shouldCollapsePaste, pasteAtoms, ctrlOLabel, PASTE_COLLAPSE_LINES, PASTE_COLLAPSE_CHARS, type CtrlOTarget } from './pasteCollapse.js';
 export { rankSlashEntries, scoreSlashEntry, noSlashMatchLine, ellipsize, type SlashEntry } from './slashRanking.js';

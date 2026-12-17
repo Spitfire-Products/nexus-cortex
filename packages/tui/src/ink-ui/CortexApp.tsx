@@ -58,8 +58,8 @@ import { InSessionScheduler } from '@nexus-cortex/core';
 import { decideMidTurn, midTurnHint, decideIdleExit, idleExitHint, CTRL_C_EXIT_WINDOW_MS, installInternalLogFilter, type IdleExitArm } from '@nexus-cortex/core';
 import {
   KeyTokenizer, applyEditKey, moveVertical, PasteStore, shouldCollapsePaste, pasteAtoms, decideIdleEsc,
-  ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS, INTERRUPTED_LINE, BRACKETED_PASTE_ON, BRACKETED_PASTE_OFF, noSlashMatchLine,
-  type InputEvent, type KeyEvent, type EditState,
+  ESC_CLEAR_HINT, ESC_CLEAR_WINDOW_MS, INTERRUPTED_LINE, BRACKETED_PASTE_ON, BRACKETED_PASTE_OFF, noSlashMatchLine, ComposerUndo, undoKeyAction,
+  type InputEvent, type KeyEvent, type EditState, type UndoKind,
 } from '@nexus-cortex/core';
 import { mergeAppendOnly, type PrintedLedger } from './appendOnly.js';
 import { HistoryStatic } from './HistoryStatic.js';
@@ -611,6 +611,12 @@ export const EnhancedInput: React.FC<{
     if (initialText) bufferRef.current.setText(initialText);
   }
   const buffer = bufferRef.current;
+  // Ctrl+Z / Alt+Z: the core undo history (the model fuzzycortex and the mid-turn composer use too). Every handled key / text / paste is observed
+  // (handleKey / handleText below); the buffer keeps no history of its own.
+  const undoRef = useRef<ComposerUndo | null>(null);
+  if (!undoRef.current) undoRef.current = new ComposerUndo({ text: buffer.text, cursor: buffer.cursorIndex() });
+  const undo = undoRef.current;
+  const observe = (how: InputEvent | UndoKind) => undo.observe({ text: buffer.text, cursor: buffer.cursorIndex() }, how);
 
   // Force re-render when buffer changes
   const [, forceUpdate] = useState({});
@@ -654,12 +660,13 @@ export const EnhancedInput: React.FC<{
   const showSuggestions = suggestions.length > 0 && text.startsWith('/');
   composerBridge.hasText = text.length > 0;
   composerBridge.showHint = (t) => setExitHintText(t);
-  composerBridge.clear = () => { buffer.setText(''); pastes.clear(); setSuggestions([]); setSuggestionIndex(0); setHistoryIndex(-1); setOriginalValue(''); triggerUpdate(); };
+  composerBridge.clear = () => { buffer.setText(''); pastes.clear(); undo.reset(); setSuggestions([]); setSuggestionIndex(0); setHistoryIndex(-1); setOriginalValue(''); triggerUpdate(); };
   // Ctrl+O (app-level key handler): a collapsed paste in the box is expanded (an expanded one collapsed again) before the key means documents (core PasteStore.toggleAt)
   composerBridge.togglePaste = () => {
     const r = pastes.toggleAt(buffer.text, buffer.cursorIndex());
     if (!r) return false;
     buffer.replace(r.text, r.cursor);
+    observe('replace');
     triggerUpdate();
     return true;
   };
@@ -713,8 +720,8 @@ export const EnhancedInput: React.FC<{
     if (on) escHintTimer.current = setTimeout(() => { escHintTimer.current = null; lastEscHintRef.current = 0; setEscHint(false); }, ESC_CLEAR_WINDOW_MS);
   }, []);
 
-  const resetComposition = useCallback(() => {
-    pastes.clear();
+  const resetComposition = useCallback((forgetPastes: boolean = true) => {
+    if (forgetPastes) pastes.clear();   // a cleared box keeps its pasted blocks known: Ctrl+Z may bring a placeholder back
     setHistoryIndex(-1);
     setOriginalValue('');
     setSuggestions([]);
@@ -747,7 +754,7 @@ export const EnhancedInput: React.FC<{
     triggerUpdate();
   }, [buffer, triggerUpdate]);
 
-  const handleKey = useCallback((ev: KeyEvent) => {
+  const handleKeyCore = useCallback((ev: KeyEvent) => {
     const state = stateRef.current;
     const k = ev.key;
     if (rsearchRef.current) {
@@ -780,6 +787,7 @@ export const EnhancedInput: React.FC<{
           // can still anchor the next real message after e.g. /model).
           onSubmit(selected.fullPath, 'none');
           buffer.setText('');
+          undo.reset();
           resetComposition();
         }
       } else if (buffer.text.slice(0, buffer.cursorIndex()).endsWith('\\')) {
@@ -797,6 +805,7 @@ export const EnhancedInput: React.FC<{
         const sent = pastes.expand(buffer.text);   // a collapsed paste is sent in full
         onSubmit(sent, provenance);
         buffer.setText('');
+        undo.reset();   // sent: nothing of it can be undone back into the box
         resetComposition();
         if (ghostText) setGhostText(null);
       }
@@ -835,7 +844,7 @@ export const EnhancedInput: React.FC<{
       const now = Date.now();
       const action = decideIdleEsc({ hasText: buffer.text.length > 0, menuOpen: false, lastHintMs: lastEscHintRef.current, nowMs: now });
       if (action === 'hint') { lastEscHintRef.current = now; showEscHint(true); }
-      else if (action === 'clear') { buffer.setText(''); lastEscHintRef.current = 0; showEscHint(false); resetComposition(); triggerUpdate(); }
+      else if (action === 'clear') { buffer.setText(''); lastEscHintRef.current = 0; showEscHint(false); resetComposition(false); triggerUpdate(); }
       return;
     }
 
@@ -882,9 +891,6 @@ export const EnhancedInput: React.FC<{
       }
     }
 
-    // Ctrl+Z - undo (the buffer's own history)
-    if (ev.ctrl && !ev.alt && k === 'z') { buffer.undo(); triggerUpdate(); return; }
-
     // Alt/Ctrl + Up/Down: five lines
     if ((k === 'up' || k === 'down') && (ev.alt || ev.ctrl)) {
       let st: EditState = { text: buffer.text, cursor: buffer.cursorIndex() };
@@ -900,7 +906,27 @@ export const EnhancedInput: React.FC<{
     killRef.current = r.state.kill ?? killRef.current;
     if (r.state.text !== buffer.text) { ghostText && setGhostText(null); buffer.replace(r.state.text, r.state.cursor); edited(); }
     else { buffer.replace(r.state.text, r.state.cursor); triggerUpdate(); }
-  }, [buffer, ghostText, onSubmit, userMessages, triggerUpdate, resetComposition, showEscHint, editOpts, endSearch, showSearch]);
+  }, [buffer, undo, ghostText, onSubmit, userMessages, triggerUpdate, resetComposition, showEscHint, editOpts, endSearch, showSearch]);
+
+  // The one entry for a key: Ctrl+Z / Alt+Z (Ctrl+Shift+Z where the terminal sends it apart) are the undo history's; every other key goes to
+  // handleKeyCore and the box as it is afterwards is observed (core undoHistory decides what is a step). While Ctrl+R is open the box shows
+  // a match, not an edit: nothing is recorded until the search ends, then the result is one step against the draft.
+  const handleKey = useCallback((ev: KeyEvent) => {
+    if (!rsearchRef.current) {
+      const act = undoKeyAction(ev);
+      if (act) {
+        if (lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
+        const snap = act === 'undo' ? undo.undo() : undo.redo();
+        if (snap) { setGhostText(null); buffer.replace(snap.text, snap.cursor); setHistoryIndex(-1); }
+        triggerUpdate();
+        return;
+      }
+    }
+    const wasSearching = rsearchRef.current !== null;
+    handleKeyCore(ev);
+    if (rsearchRef.current) return;
+    observe(wasSearching ? 'replace' : ev);
+  }, [buffer, undo, handleKeyCore, showEscHint, triggerUpdate]);
 
   const handleText = useCallback((text: string, isPaste: boolean) => {
     if (lastEscHintRef.current) { lastEscHintRef.current = 0; showEscHint(false); }
@@ -915,9 +941,10 @@ export const EnhancedInput: React.FC<{
     if (ghostText) setGhostText(null);
     const ins = isPaste && shouldCollapsePaste(clean) ? pastes.add(clean) : clean;
     buffer.insert(ins, { isPaste });
+    observe(isPaste ? 'paste' : 'type');
     if (stateRef.current.historyIndex !== -1) setHistoryIndex(-1);
     triggerUpdate();
-  }, [buffer, ghostText, pastes, triggerUpdate, showEscHint, endSearch, showSearch]);
+  }, [buffer, undo, ghostText, pastes, triggerUpdate, showEscHint, endSearch, showSearch]);
 
   useEffect(() => {
     if (!stdin || disabled) return;

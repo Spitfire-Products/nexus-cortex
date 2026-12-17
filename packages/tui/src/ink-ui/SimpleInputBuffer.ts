@@ -6,7 +6,6 @@
  * - Text insertion with proper cursor positioning
  * - Paste support via bracketed paste mode
  * - Multi-line editing
- * - Undo support
  *
  * This is a simplified version that doesn't require the complex
  * gemini-cli infrastructure.
@@ -16,7 +15,6 @@ export interface InputBufferState {
   lines: string[];
   cursorRow: number;
   cursorCol: number;
-  undoStack: { lines: string[]; cursorRow: number; cursorCol: number }[];
 }
 
 export interface InputBuffer {
@@ -37,10 +35,9 @@ export interface InputBuffer {
   moveHome: () => void;
   moveEnd: () => void;
   newline: () => void;
-  undo: () => void;
   /** The cursor as an index into `text` (what the shared core line editor works with). */
   cursorIndex: () => number;
-  /** Replace the text and put the cursor at `index` (one undo step). */
+  /** Replace the text and put the cursor at `index`. */
   replace: (text: string, index: number) => void;
 }
 
@@ -52,25 +49,11 @@ export function createInputBuffer(): InputBuffer {
     lines: [''],
     cursorRow: 0,
     cursorCol: 0,
-    undoStack: [],
   };
 
   const getText = (): string => state.lines.join('\n');
 
-  const pushUndo = () => {
-    state.undoStack.push({
-      lines: [...state.lines],
-      cursorRow: state.cursorRow,
-      cursorCol: state.cursorCol,
-    });
-    // Limit undo stack size
-    if (state.undoStack.length > 100) {
-      state.undoStack.shift();
-    }
-  };
-
   const setText = (text: string) => {
-    pushUndo();
     state.lines = text.split('\n');
     if (state.lines.length === 0) state.lines = [''];
     // Move cursor to end
@@ -79,7 +62,6 @@ export function createInputBuffer(): InputBuffer {
   };
 
   const insert = (text: string, options?: { isPaste?: boolean }) => {
-    pushUndo();
 
     // Normalize line endings for any text with newlines
     const normalizedText = text
@@ -129,14 +111,12 @@ export function createInputBuffer(): InputBuffer {
 
   const backspace = () => {
     if (state.cursorCol > 0) {
-      pushUndo();
-      const currentLine = state.lines[state.cursorRow];
+        const currentLine = state.lines[state.cursorRow];
       state.lines[state.cursorRow] =
         currentLine.slice(0, state.cursorCol - 1) + currentLine.slice(state.cursorCol);
       state.cursorCol--;
     } else if (state.cursorRow > 0) {
-      pushUndo();
-      const currentLine = state.lines[state.cursorRow];
+        const currentLine = state.lines[state.cursorRow];
       const prevLine = state.lines[state.cursorRow - 1];
       state.cursorCol = prevLine.length;
       state.lines[state.cursorRow - 1] = prevLine + currentLine;
@@ -148,12 +128,10 @@ export function createInputBuffer(): InputBuffer {
   const del = () => {
     const currentLine = state.lines[state.cursorRow];
     if (state.cursorCol < currentLine.length) {
-      pushUndo();
-      state.lines[state.cursorRow] =
+        state.lines[state.cursorRow] =
         currentLine.slice(0, state.cursorCol) + currentLine.slice(state.cursorCol + 1);
     } else if (state.cursorRow < state.lines.length - 1) {
-      pushUndo();
-      state.lines[state.cursorRow] = currentLine + state.lines[state.cursorRow + 1];
+        state.lines[state.cursorRow] = currentLine + state.lines[state.cursorRow + 1];
       state.lines.splice(state.cursorRow + 1, 1);
     }
   };
@@ -161,7 +139,6 @@ export function createInputBuffer(): InputBuffer {
   const deleteWordLeft = () => {
     if (state.cursorCol === 0 && state.cursorRow === 0) return;
 
-    pushUndo();
     const line = state.lines[state.cursorRow] || '';
 
     // If at start of line, join with previous line
@@ -260,7 +237,6 @@ export function createInputBuffer(): InputBuffer {
   };
 
   const newline = () => {
-    pushUndo();
     const currentLine = state.lines[state.cursorRow];
     const before = currentLine.slice(0, state.cursorCol);
     const after = currentLine.slice(state.cursorCol);
@@ -277,7 +253,6 @@ export function createInputBuffer(): InputBuffer {
   };
 
   const replace = (text: string, index: number) => {
-    pushUndo();
     state.lines = text.split('\n');
     if (state.lines.length === 0) state.lines = [''];
     let left = Math.max(0, Math.min(text.length, index));
@@ -285,15 +260,6 @@ export function createInputBuffer(): InputBuffer {
     while (row < state.lines.length - 1 && left > state.lines[row]!.length) { left -= state.lines[row]!.length + 1; row++; }
     state.cursorRow = row;
     state.cursorCol = left;
-  };
-
-  const undo = () => {
-    const prev = state.undoStack.pop();
-    if (prev) {
-      state.lines = prev.lines;
-      state.cursorRow = prev.cursorRow;
-      state.cursorCol = prev.cursorCol;
-    }
   };
 
   return {
@@ -314,7 +280,6 @@ export function createInputBuffer(): InputBuffer {
     moveHome,
     moveEnd,
     newline,
-    undo,
     cursorIndex,
     replace,
   };

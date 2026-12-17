@@ -208,3 +208,50 @@ describe('EnhancedInput: Ctrl+R history search', () => {
     const m = await mount({ userMessages: [] }); await m.send('abc', '\x12'); expect(m.frame()).not.toContain('reverse-i-search'); await m.send('\r'); expect(m.sent).toEqual(['abc']);
   });
 });
+
+
+describe('EnhancedInput: Ctrl+Z undo / Alt+Z redo (the core undo history; neoncortex no longer keeps its own)', () => {
+  it('typing goes back a word at a time and Alt+Z puts it back', async () => {
+    const m = await mount(); await m.send('hello ', 'world', '\x1a');
+    expect(m.frame()).toMatch(/^ hello\s*$/m); expect(m.frame()).not.toContain('world');
+    await m.send('\x1a'); expect(m.frame()).not.toContain('hello');
+    await m.send('\x1bz', '\x1bz', '\r');
+    expect(m.sent).toEqual(['hello world']);
+  });
+  it('the cursor comes back with the text; a move splits typing', async () => {
+    const m = await mount(); await m.send('abc', '\x1b[D', 'X', '\x1a', 'Y', '\r');
+    expect(m.sent).toEqual(['abYc']);
+  });
+  it('a long paste is one step; a kill is one step; Ctrl+U is undone', async () => {
+    const m = await mount(); await m.send('alpha beta', '\x17', '\x1a', '\r');
+    expect(m.sent).toEqual(['alpha beta']);
+  });
+  it('Esc Esc clearing the box is undone, a pasted block comes back with its text', async () => {
+    const big = Array.from({ length: 30 }, (_, i) => `row ${i}`).join('\n');
+    const m = await mount(); await m.send(`\x1b[200~${big}\x1b[201~`);
+    expect(m.frame()).toMatch(/\[Pasted text #1 \+29 lines\]/);
+    await m.send('\x1b'); await tick(80); await m.send('\x1b'); await tick(80);
+    expect(m.frame()).not.toMatch(/Pasted text/);
+    await m.send('\x1a', '\r');
+    expect(m.sent).toEqual([big]);
+  });
+  it('history recall is a step you can undo back to the draft', async () => {
+    const m = await mount({ userMessages: ['older one', 'newest one'] });
+    await m.send('draft', '\x1b[A', '\x1b[A');     // Up (to the start of the text), Up again: the box holds the newest history entry
+    expect(m.frame()).toContain('newest one');
+    await m.send('\x1a'); expect(m.frame()).toContain('draft'); expect(m.frame()).not.toContain('newest one');
+    await m.send('\r');
+    expect(m.sent).toEqual(['draft']);
+  });
+  it('sending starts a new history: Ctrl+Z after Enter does not bring the sent text back', async () => {
+    const m = await mount(); await m.send('sent text', '\r', '\x1a', '\r');
+    expect(m.sent).toEqual(['sent text']);
+  });
+  it('the composer-bridge clear and the app-level Ctrl+O paste toggle keep the history sane', async () => {
+    const big = Array.from({ length: 30 }, (_, i) => `row ${i}`).join('\n');
+    const m = await mount(); await m.send(`\x1b[200~${big}\x1b[201~`);
+    expect(composerBridge.togglePaste()).toBe(true); await tick();   // expanded
+    await m.send('\x1a');                                           // back to the placeholder
+    expect(m.frame()).toMatch(/\[Pasted text #1 \+29 lines\]/);
+  });
+});

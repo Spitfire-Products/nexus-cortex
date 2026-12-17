@@ -398,3 +398,68 @@ describe('rawQuestion: keys typed before the box existed (initialKeys) are repla
     expect(r.result).toBe(body);
   });
 });
+
+describe('rawQuestion Ctrl+Z / Alt+Z: undo and redo of the box (core undo history), never a suspend', () => {
+  const setupUndo = () => { vi.useFakeTimers(); vi.setSystemTime(100000); const t = fakeTty(80); restoreFn = t.restore; const kill = vi.spyOn(process, 'kill').mockImplementation(() => true); return { t, kill }; };
+  const key = (s: string) => { process.stdin.emit('data', Buffer.from(s)); vi.advanceTimersByTime(20); };
+  const send = async (p: Promise<string>) => { key('\r'); return p; };
+
+  it('typed text goes back a word at a time, the box shows it, and Alt+Z puts it back', async () => {
+    const { t, kill } = setupUndo();
+    const p = rawQuestion(options());
+    for (const c of 'hello world') key(c);
+    t.written.length = 0;
+    key('\x1a');
+    expect(plain(t.written.join(''))).toContain(' > hello ');
+    expect(plain(t.written.join(''))).not.toContain('hello world');
+    key('\x1a');
+    key('\x1bz');                                   // redo: "hello "
+    key('\x1bz');                                   // redo: "hello world"
+    expect(kill).not.toHaveBeenCalled();            // no signal of any kind came out of the key
+    expect(await send(p)).toBe('hello world');
+  });
+  it('undo twice then typing continues from the older text (the redo list is dropped)', async () => {
+    setupUndo();
+    const p = rawQuestion(options());
+    for (const c of 'one two') key(c);
+    key('\x1a'); key('\x1a');                       // ""
+    for (const c of 'X') key(c);
+    key('\x1bz');                                   // nothing to redo
+    expect(await send(p)).toBe('X');
+  });
+  it('a bracketed paste is one step; Ctrl+U (a kill) is one step', async () => {
+    setupUndo();
+    const p = rawQuestion(options());
+    key('ab'); key('\x1b[200~PASTED\x1b[201~'); key('\x15');   // Ctrl+U clears the line
+    key('\x1a');                                    // back: abPASTED
+    key('\x1a');                                    // back: ab
+    key('\x1bz');                                   // forward: abPASTED
+    expect(await send(p)).toBe('abPASTED');
+  });
+  it('Esc Esc clearing the box is undone by Ctrl+Z; a long paste block comes back WITH its text', async () => {
+    setupUndo();
+    const p = rawQuestion(options());
+    const big = Array.from({ length: 30 }, (_, i) => `row ${i}`).join('\n');
+    key(`\x1b[200~${big}\x1b[201~`);
+    key('\x1b'); vi.advanceTimersByTime(50); key('\x1b'); vi.advanceTimersByTime(50);   // esc, esc: cleared
+    key('\x1a');
+    expect(await send(p)).toBe(big);                // the placeholder was expanded on send: the pasted text is still known
+  });
+  it('Ctrl+C clearing the box is undone by Ctrl+Z', async () => {
+    setupUndo();
+    const p = rawQuestion(options());
+    key('draft'); key('\x03'); key('\x1a');
+    expect(await send(p)).toBe('draft');
+  });
+  it('a cursor move splits typing: the Ctrl+Z restores the cursor where the step began', async () => {
+    setupUndo();
+    const p = rawQuestion(options());
+    key('abc'); key('\x1b[D'); key('X'); key('\x1a'); key('Y');   // abXc -> abc (cursor 2) -> abYc
+    expect(await send(p)).toBe('abYc');
+  });
+  it('the early-key replay can undo too (initialKeys are keys like any other)', async () => {
+    setupUndo();
+    const p = rawQuestion({ ...options(), initialKeys: 'foo bar\x1ahello' });
+    expect(await send(p)).toBe('hello');
+  });
+});
