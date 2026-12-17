@@ -42,7 +42,7 @@ function getCurrentValue(key: string, loader: SettingsLoader): string {
 function formatDisplayValue(setting: SettingMetadata, value: string): string {
   if (setting.secret && value) {
     return value.length > 8
-      ? value.substring(0, 4) + '...' + value.substring(value.length - 4)
+      ? `set (${value.length} characters, ends …${value.substring(value.length - 2)})`
       : '***configured***';
   }
   return value || '(not set)';

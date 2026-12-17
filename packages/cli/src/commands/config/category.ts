@@ -74,7 +74,7 @@ export async function configCategory(
       let display: string;
       if (s.secret && value) {
         display = value.length > 8
-          ? value.substring(0, 4) + '...' + value.substring(value.length - 4)
+          ? `set (${value.length} characters, ends …${value.substring(value.length - 2)})`
           : '***configured***';
       } else {
         display = value || '(not set)';

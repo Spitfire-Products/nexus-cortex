@@ -9,7 +9,7 @@
  * Used by both neoncortex (inline overlay) and cortex-cli (imperative render).
  */
 
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { render, Box, Text, useInput } from 'ink';
 import { wakeStdinForInk } from './inkStdin.js';
 import {
@@ -90,7 +90,7 @@ function getCurrentValue(key: string, loader: SettingsLoader): string {
 function formatValue(setting: SettingMetadata, value: string): string {
   if (setting.secret && value) {
     return value.length > 8
-      ? value.substring(0, 4) + '...' + value.substring(value.length - 4)
+      ? `set (${value.length} characters, ends …${value.substring(value.length - 2)})`
       : '***';
   }
   if (setting.type === 'boolean') {
@@ -120,7 +120,12 @@ const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig 
   const flatList = useMemo(() => (filter.trim() ? buildFilteredList(filter) : buildFlatList()), [filter]);
   const selectableIndices = flatList.map((item, i) => item.type === 'setting' ? i : -1).filter(i => i >= 0);
   useEffect(() => { configMenuFilter.open = filtering; return () => { configMenuFilter.open = false; }; }, [filtering]);
-  const filterChanged = (next: string) => { setFilter(next); setSelectedIdx(0); setScrollOffset(0); };
+  // Keys can arrive faster than React re-renders (a fast typist, a paste, a driven terminal): the handler must not read the filter from a stale
+  // closure, or the first characters of a burst are lost. The refs hold the latest values; state only drives the render.
+  const filterRef = useRef('');
+  const filteringRef = useRef(false);
+  const filterChanged = (next: string) => { filterRef.current = next; setFilter(next); setSelectedIdx(0); setScrollOffset(0); };
+  const filteringChanged = (on: boolean) => { filteringRef.current = on; configMenuFilter.open = on; setFiltering(on); };
 
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [editMode, setEditMode] = useState(false);
@@ -254,39 +259,39 @@ const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig 
     }
 
     // Filter box (core filterConfigItems): while it is open the keys are text; Esc closes the box (and clears it), the next Esc closes the menu.
-    if (filtering) {
-      if (key.escape) { setFiltering(false); filterChanged(''); return; }
-      if (key.backspace || key.delete) { filterChanged(filter.slice(0, -1)); return; }
-      if (input && !key.ctrl && !key.meta && !key.return && !key.upArrow && !key.downArrow && !key.tab) { filterChanged(filter + input.replace(/[\r\n]+/g, ' ')); return; }
+    if (filteringRef.current) {
+      if (key.escape) { filteringChanged(false); filterChanged(''); return; }
+      if (key.backspace || key.delete) { filterChanged(filterRef.current.slice(0, -1)); return; }
+      if (input && !key.ctrl && !key.meta && !key.return && !key.upArrow && !key.downArrow && !key.tab) { filterChanged(filterRef.current + input.replace(/[\r\n]+/g, ' ')); return; }
     } else if (input && !key.ctrl && !key.meta && !key.escape && !key.return && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow
-      && (input === '/' || !'qQrRdDjk '.includes(input))) {
-      setFiltering(true); filterChanged(input === '/' ? '' : input); return;
+      && (input === '/' || !'qQrRdDjk '.includes(input[0]))) {
+      filteringChanged(true); filterChanged(input === '/' ? '' : input.replace(/[\r\n]+/g, ' ')); return;
     }
 
-    if (key.escape || (!filtering && input === 'q')) {
+    if (key.escape || (!filteringRef.current && input === 'q')) {
       onClose();
       return;
     }
 
-    if (!filtering && (input === 'r' || input === 'R')) {
+    if (!filteringRef.current && (input === 'r' || input === 'R')) {
       setResetConfirm(true);
       setStatusMsg('');
       return;
     }
 
-    if (!filtering && (input === 'd' || input === 'D')) {
+    if (!filteringRef.current && (input === 'd' || input === 'D')) {
       resetOne();
       return;
     }
 
-    if (key.upArrow || (!filtering && input === 'k')) {
+    if (key.upArrow || (!filteringRef.current && input === 'k')) {
       setSelectedIdx(i => {
         const next = i > 0 ? i - 1 : selectableIndices.length - 1;
         const flatIdx = selectableIndices[next]!;
         if (flatIdx < scrollOffset) setScrollOffset(flatIdx > 0 ? flatIdx - 1 : 0);
         return next;
       });
-    } else if (key.downArrow || (!filtering && input === 'j')) {
+    } else if (key.downArrow || (!filteringRef.current && input === 'j')) {
       setSelectedIdx(i => {
         const next = i < selectableIndices.length - 1 ? i + 1 : 0;
         const flatIdx = selectableIndices[next]!;
@@ -294,7 +299,7 @@ const ConfigMenu: React.FC<ConfigMenuProps> = ({ onClose, onUpdateRuntimeConfig 
         if (next === 0) setScrollOffset(0);
         return next;
       });
-    } else if (key.return || (!filtering && input === ' ')) {
+    } else if (key.return || (!filteringRef.current && input === ' ')) {
       toggleOrCycle();
     }
   });
@@ -456,3 +461,4 @@ export async function showConfigMenu(
 
 export { ConfigMenu };
 export default showConfigMenu;
+export { ConfigMenu as ConfigMenuForTest };
