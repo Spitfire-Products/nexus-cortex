@@ -1,6 +1,6 @@
 /**
  * `cortex librarian|ontology status | enable | disable | install` — the optional library/data surfaces (operator 2026-12-10), on the desktop pattern.
- * `cortex librarian add|remove|refresh|scope …` passes through to the `nexus-librarian` binary (set up a library from a directory; the logic lives in the optional package).
+ * `cortex librarian add|remove|refresh|scope|documents …` passes through to the `nexus-librarian` binary (set up a library from a directory; the logic lives in the optional package).
  * Thin wrapper: the switch (NEXUS_LIBRARIAN / NEXUS_ONTOLOGY = on) is persisted to the user's env file exactly like `cortex desktop enable`; what the
  * status says comes from core (surfaceStatusLines). The tools live in the optional, separately licensed @nexus-cortex/librarian / @nexus-cortex/ontology
  * packages (AGPL-3.0-only OR commercial); core never imports them, `install` fetches them from npm beside nexus-cortex (the prefix core resolves from).
@@ -15,7 +15,7 @@ function setSwitch(kind: SurfaceKind, value: 'on' | 'auto' | ''): void {
   process.env[key] = value;
 }
 
-/** `cortex librarian add|remove|refresh|scope …` / `cortex ontology detect|connect|approve|remove|sources …`: a pass-through to the optional package's binary (the setup logic lives there). Prints what it printed; returns its exit code. */
+/** `cortex librarian add|remove|refresh|scope|documents …` / `cortex ontology detect|connect|approve|remove|sources …`: a pass-through to the optional package's binary (the setup logic lives there). Prints what it printed; returns its exit code. */
 export async function runSurfaceSetupVerb(kind: SurfaceKind, verb: string, args: string[], opts: { json?: boolean } = {}): Promise<number> {
   const r = await runSurfaceSetup(kind, verb, [...args, ...(opts.json && !args.includes('--json') ? ['--json'] : [])]);
   if (r.stdout) console.log(r.stdout);
@@ -66,7 +66,7 @@ export async function runSurface(kind: SurfaceKind, action: string | undefined, 
       return 0;
     }
     default:
-      console.error(`usage: cortex ${kind} status | list | install | enable${kind === 'librarian' ? ' [--auto]' : ''} | disable${kind === 'librarian' ? ' | forget [dir] | add <dir> | remove <id> | refresh [id] | scope' : ' | detect [dir] | connect --sqlite <file>|--stdb <database> | approve <name> | remove <name> | sources | certify <source> <kind>.<id> | uncertify <source> <kind>.<id> | proposals <source> | review <source> <id> --accept|--reject | learn <source> | replay <source> <line|id|last>'}`);
+      console.error(`usage: cortex ${kind} status | list | install | enable${kind === 'librarian' ? ' [--auto]' : ''} | disable${kind === 'librarian' ? ' | forget [dir] | add <dir> | remove <id> | refresh [id] | scope | documents [id]' : ' | detect [dir] | connect --sqlite <file>|--stdb <database> | approve <name> | remove <name> | sources | certify <source> <kind>.<id> | uncertify <source> <kind>.<id> | proposals <source> | review <source> <id> --accept|--reject | learn <source> | replay <source> <line|id|last>'}`);
       return 2;
   }
 }

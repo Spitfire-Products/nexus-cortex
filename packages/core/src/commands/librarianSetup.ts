@@ -1,5 +1,5 @@
 /**
- * runLibrarianSetup — `cortex librarian add|remove|refresh|scope …` as a thin pass-through to the optional `nexus-librarian` binary (operator 2026-12-10).
+ * runLibrarianSetup — `cortex librarian add|remove|refresh|scope|documents …` as a thin pass-through to the optional `nexus-librarian` binary (operator 2026-12-10).
  * Kept as the librarian-named entry point; the implementation is the ONE shared runner in surfaceSetup.ts (which also serves `cortex ontology …`).
  */
 import type { AskRunOptions, BinaryRun } from './runOptionalBinary.js';

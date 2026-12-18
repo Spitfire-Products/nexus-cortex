@@ -86,3 +86,54 @@ describe('surfaceStatusLines', () => {
     expect(resolveSurface('librarian', {}).on).toBe(false); expect(resolveSurface('ontology', {}).on).toBe(false);
   });
 });
+
+describe('librarian status: level lines and the file-type note (librarian 0.3+ / old binaries / no binary)', () => {
+  const mk = () => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-')); };
+  const run = async () => (await surfaceStatusLines('librarian', { env: { PATH: dir } })).join('\n');
+  const statusJson = (libs: unknown[]) => JSON.stringify({ cwd: '/work', registered: libs.length, searchedHere: 1, libraries: libs });
+  const lib = (extra: Record<string, unknown>) => ({ id: 'kb', root: '/k', inScope: true, everywhere: false, files: 3, lastIndexed: '2026-12-17T00:00:00Z', otherTypes: { '.xyz': 4 }, ...extra });
+
+  it('one level line per library under the semantic-search line, from `doctor --json`; a library without the field gets none; degraded keeps its level lines', async () => {
+    mk();
+    const doctor = JSON.stringify({ ok: true, corpora: [{ id: 'kb', status: 'ok', level: 2, levelNote: 'word matching + neural embeddings ok' }, { id: 'sop', status: 'off', level: 1, levelNote: 'word matching only: semantic search off for this library' }, { id: 'old', status: 'ok' }] });
+    bin('nexus-librarian', `case "$1" in list) echo '[{"id":"kb"},{"id":"sop"},{"id":"old"}]';; doctor) echo '${doctor}';; *) echo 'x' >&2; exit 2;; esac`);
+    const lines = (await surfaceStatusLines('librarian', { env: { PATH: dir } }));
+    const at = lines.findIndex((l) => l.startsWith('  semantic search: ok'));
+    expect(at).toBeGreaterThan(-1);
+    expect(lines.slice(at + 1)).toEqual(['    kb  level: 2 (word matching + neural embeddings ok)', '    sop  level: 1 (word matching only: semantic search off for this library)']);
+    const deg = JSON.stringify({ ok: false, corpora: [{ id: 'kb', status: 'degraded', degraded: 'absent', level: 1, levelNote: 'word matching only: sgrep absent' }] });
+    bin('nexus-librarian', `case "$1" in list) echo '[{"id":"kb"}]';; doctor) echo '${deg}'; exit 1;; *) exit 2;; esac`);
+    const d = await surfaceStatusLines('librarian', { env: { PATH: dir } }); const i = d.findIndex((l) => /semantic search: DEGRADED — kb \(sgrep not installed\)/.test(l));
+    expect(i).toBeGreaterThan(-1); expect(d[i + 1]).toBe('    kb  level: 1 (word matching only: sgrep absent)');
+  });
+  it('a level without a note prints the number; control characters in the note are flattened; nothing at all when no library carries the field (older binary)', async () => {
+    mk();
+    const noNote = JSON.stringify({ ok: true, corpora: [{ id: 'kb', status: 'ok', level: 2 }, { id: 'weird', status: 'ok', level: 1, levelNote: 'a\u001b[31mb' }] });
+    bin('nexus-librarian', `case "$1" in list) echo '[{"id":"kb"},{"id":"weird"}]';; doctor) echo '${noNote}';; *) exit 2;; esac`);
+    const t = (await run()).split('\n');
+    expect(t).toContain('    kb  level: 2'); expect(t.some((l) => l.includes('\u001b'))).toBe(false); expect(t.find((l) => l.startsWith('    weird'))).toMatch(/^ {4}weird {2}level: 1 \(a .*b\)$/);
+    const old = JSON.stringify({ ok: true, corpora: [{ id: 'kb', status: 'ok' }] });
+    bin('nexus-librarian', `case "$1" in list) echo '[{"id":"kb"}]';; doctor) echo '${old}';; *) exit 2;; esac`);
+    const o = await run(); expect(o).toMatch(/semantic search: ok/); expect(o).not.toMatch(/level:/);
+  });
+  it('no binary on PATH: no level line and no file-type note, status still answers', async () => {
+    mk();
+    const t = await run(); expect(t).toMatch(/corpora: unknown \(the binary is not on PATH\)/); expect(t).not.toMatch(/level:|--ext/);
+  });
+  it('unsupported-type line: names what the binary reports it can read only when the binary shows it (extraction / level present); an old binary gets no claim at all', async () => {
+    mk();
+    const doctor = JSON.stringify({ ok: true, corpora: [{ id: 'kb', status: 'ok' }] });
+    // 0.3+ shape: `level` (and `extraction`) are present
+    bin('nexus-librarian', `case "$1" in status) echo '${statusJson([lib({ level: 1, levelNote: 'word matching only: sgrep absent' })])}';; doctor) echo '${doctor}';; *) echo '[]';; esac`);
+    let t = await run();
+    expect(t).toMatch(/kb: not indexed — unsupported type: 4 \.xyz \(types this library was not told to read: add them with --ext; Word, Excel, PDF and CSV files are read when their type is listed\)/);
+    expect(t).not.toMatch(/are not read in this version/); expect(t).not.toMatch(/PDF, Word and Excel are not read/);
+    // extraction alone is enough to show the binary reads them
+    bin('nexus-librarian', `case "$1" in status) echo '${statusJson([lib({ extraction: { formats: [], complete: true } })])}';; doctor) echo '${doctor}';; *) echo '[]';; esac`);
+    expect(await run()).toMatch(/--ext; Word, Excel, PDF and CSV files are read when their type is listed/);
+    // 0.1.1 shape: neither field -> the types are named and nothing is claimed about what this version reads
+    bin('nexus-librarian', `case "$1" in status) echo '${statusJson([lib({})])}';; doctor) echo '${doctor}';; *) echo '[]';; esac`);
+    t = await run(); const line = t.split('\n').find((l) => /unsupported type/.test(l))!;
+    expect(line).toBe('      kb: not indexed — unsupported type: 4 .xyz'); expect(t).not.toMatch(/--ext/);
+  });
+});

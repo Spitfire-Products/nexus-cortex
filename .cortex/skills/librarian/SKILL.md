@@ -57,6 +57,7 @@ the line is `The built-in nexus-cortex docs also match this question (<file>): a
 | `cortex librarian scope` | what a question from HERE searches, and what it does not |
 | `cortex librarian scope <id> --everywhere` / `--local` | change an existing library's reach, no remove + add |
 | `cortex librarian status` (alias `list`) | every library: root, in scope here, everywhere, files, passages, last indexed, file types left out. `nexus-librarian status --json` is the same as JSON (`libraries[]`, `registered`, `searchedHere`) |
+| `cortex librarian documents [<id>] [--meta key=value] [--sort field] [--csv\|--json]` | one row per document of a library (id, title, revision, dates; librarian 0.5+, needs a `metadata` block for those columns); passed through to `nexus-librarian documents` |
 | `cortex librarian refresh [id]` | re-check files (a question already does this; refresh also re-applies the size limit) |
 | `cortex librarian remove <id> [--delete-index]` | forget a library; the user's documents are never touched |
 | `cortex ask "<question>"` | cited answer; `--all`, `--corpus <id>`, `--search` (passages only), `-k N`, `--json`, `--library` (skip the data side). `--json` prints ONE object: `ask` → `{answer:{text,mode,sources,note?}, sources, hits, searched, notSearched, better?}`; `--search` → `{hits, searched, notSearched, better?}` (0.1.2; before it printed plain text through `cortex`, and a bare array of hits through `nexus-librarian search`) |

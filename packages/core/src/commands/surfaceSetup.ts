@@ -1,5 +1,5 @@
 /**
- * runSurfaceSetup — the ONE pass-through behind `cortex librarian add|remove|refresh|scope …` and `cortex ontology detect|connect|approve|remove|sources …`
+ * runSurfaceSetup — the ONE pass-through behind `cortex librarian add|remove|refresh|scope|documents …` and `cortex ontology detect|connect|approve|remove|sources …`
  * (operator 2026-12-10). The setup logic (path validation, what is skipped or refused, the config write, the read-only connection, the drafted ontology)
  * lives in the optional, separately licensed @nexus-cortex/librarian / @nexus-cortex/ontology packages; core never imports them. This only checks the verb
  * against that surface's list, hands the user's arguments over as an argv ARRAY (never a shell string) through runOptionalBinary, and returns what the
@@ -12,7 +12,8 @@ import { ONTOLOGY_BIN, ONTOLOGY_NOT_INSTALLED } from './askData.js';
 export type SetupSurface = 'librarian' | 'ontology';
 /** The verbs each surface's pass-through accepts (the others — status / install / enable / disable — are handled by the CLI itself). */
 export const SURFACE_SETUP_VERBS = {
-  librarian: ['add', 'remove', 'refresh', 'scope'],
+  // documents (librarian 0.5+): the register of a library's documents (id, title, revision, dates), read-only, from the stored index
+  librarian: ['add', 'remove', 'refresh', 'scope', 'documents'],
   // 0.2.0 (ontology package): certify / uncertify one definition, list and review the changes the agent or usage proposed, learn from usage, replay a logged question — a person's acts, passed through
   ontology: ['detect', 'connect', 'approve', 'remove', 'sources', 'certify', 'uncertify', 'proposals', 'review', 'learn', 'replay'],
 } as const satisfies Record<SetupSurface, readonly string[]>;

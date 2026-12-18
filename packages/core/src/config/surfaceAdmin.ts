@@ -44,23 +44,37 @@ export function resolveSurface(kind: SurfaceKind, env: NodeJS.ProcessEnv = proce
 
 export interface SurfaceStatusOptions { env?: NodeJS.ProcessEnv; run?: AskRunOptions; cwd?: string; home?: string }
 
-/** One line from `nexus-librarian doctor --json` (is the semantic leg answering?), or null: an older binary (unknown verb), no JSON, a timeout — status never fails because doctor did. */
-async function librarianSemanticLine(env: NodeJS.ProcessEnv, run?: AskRunOptions): Promise<string | null> {
+/** One line of printable text from a value the binary printed (no control characters, bounded). */
+const plain = (v: unknown): string => String(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
+/** One line per library from the `level` / `levelNote` fields of `doctor --json` (librarian 0.3+: 1 = word matching, plus sgrep; 2 = the neural leg answers too). A library without the field (an older binary) gets no line. */
+function librarianLevelLines(corpora: Array<{ id?: unknown; level?: unknown; levelNote?: unknown }>): string[] {
+  const lines: string[] = [];
+  for (const c of corpora) {
+    if (!c || (typeof c.level !== 'number' && typeof c.level !== 'string') || c.level === '') continue;
+    const note = typeof c.levelNote === 'string' && c.levelNote.trim() ? ` (${plain(c.levelNote)})` : '';
+    lines.push(`    ${plain(c.id)}  level: ${plain(c.level)}${note}`);
+  }
+  return lines;
+}
+
+/** The semantic-search line from `nexus-librarian doctor --json` (is the semantic leg answering?), then one level line per library when the binary reports it, or null: an older binary (unknown verb), no JSON, a timeout — status never fails because doctor did. */
+async function librarianSemanticLines(env: NodeJS.ProcessEnv, run?: AskRunOptions): Promise<string[] | null> {
   try {
     const r = await runOptionalBinary({ bin: LIBRARIAN_BIN, args: ['doctor', '--json'], notInstalledText: LIBRARIAN_NOT_INSTALLED }, { timeoutMs: 30_000, env, ...run });
     if (r.timedOut || r.notInstalled) return null;
-    const j = JSON.parse(r.stdout) as { corpora?: Array<{ id?: unknown; status?: unknown; degraded?: unknown }>; libraries?: Array<{ id?: unknown; checked?: unknown }> };   // exit 1 = degraded: the JSON is still on stdout
+    const j = JSON.parse(r.stdout) as { corpora?: Array<{ id?: unknown; status?: unknown; degraded?: unknown; level?: unknown; levelNote?: unknown }>; libraries?: Array<{ id?: unknown; checked?: unknown }> };   // exit 1 = degraded: the JSON is still on stdout
     if (!Array.isArray(j.corpora) || !j.corpora.length) return null;
     const bad = j.corpora.filter((c) => c && c.status === 'degraded');
     // 0.1.1 binaries also list EVERY registered library: say how many were checked (doctor only looks at the libraries that cover the current directory unless --all)
     const notChecked = Array.isArray(j.libraries) ? j.libraries.filter((l) => l && l.checked === false).map((l) => String(l.id)) : [];
     const tail = notChecked.length ? `; not checked here: ${notChecked.join(', ')} (out of scope: nexus-librarian doctor --all)` : '';
-    if (bad.length) return `  semantic search: DEGRADED — ${bad.map((c) => `${String(c.id)} (${c.degraded === 'timeout' ? 'not answering in time' : c.degraded === 'absent' ? 'sgrep not installed' : 'sgrep failed'})`).join(', ')}: results use word matching only (details: nexus-librarian doctor)${tail}`;
-    return (j.corpora.some((c) => c && c.status === 'ok') ? '  semantic search: ok' : '  semantic search: off (switched off for the libraries checked)') + (notChecked.length ? ` for ${j.corpora.map((c) => String(c.id)).join(', ')}${tail}` : '');
+    const levels = librarianLevelLines(j.corpora);
+    if (bad.length) return [`  semantic search: DEGRADED — ${bad.map((c) => `${String(c.id)} (${c.degraded === 'timeout' ? 'not answering in time' : c.degraded === 'absent' ? 'sgrep not installed' : 'sgrep failed'})`).join(', ')}: results use word matching only (details: nexus-librarian doctor)${tail}`, ...levels];
+    return [(j.corpora.some((c) => c && c.status === 'ok') ? '  semantic search: ok' : '  semantic search: off (switched off for the libraries checked)') + (notChecked.length ? ` for ${j.corpora.map((c) => String(c.id)).join(', ')}${tail}` : ''), ...levels];
   } catch { return null; }
 }
 
-interface LibraryStatusJson { cwd?: string; registered?: number; searchedHere?: number; libraries?: Array<{ id?: string; root?: string; builtin?: boolean; inScope?: boolean; everywhere?: boolean; files?: number | null; lastIndexed?: string | null; otherTypes?: Record<string, number> }> }
+interface LibraryStatusJson { cwd?: string; registered?: number; searchedHere?: number; libraries?: Array<{ id?: string; root?: string; builtin?: boolean; inScope?: boolean; everywhere?: boolean; files?: number | null; lastIndexed?: string | null; otherTypes?: Record<string, number>; extraction?: unknown; level?: unknown }> }
 /** Every registered library with its scope, from `nexus-librarian status --json` (0.1.1+); null when the binary is older or says nothing usable (the caller falls back to the plain count). */
 async function librarianLibraryLines(env: NodeJS.ProcessEnv, run?: AskRunOptions): Promise<string[] | null> {
   try {
@@ -70,7 +84,9 @@ async function librarianLibraryLines(env: NodeJS.ProcessEnv, run?: AskRunOptions
     const n = j.libraries.length; const cwd = j.cwd ?? process.cwd();
     const lines = [`  corpora: ${n} registered; a question from ${cwd} searches ${j.searchedHere ?? j.libraries.filter((l) => l.inScope).length} of them`];
     for (const l of j.libraries) lines.push(`    ${String(l.id)}  in scope here: ${l.inScope ? 'yes' : 'NO'}  everywhere: ${l.builtin ? 'no' : l.everywhere ? 'yes' : 'no'}  ${l.files == null ? 'not indexed yet' : `${l.files} files, indexed ${String(l.lastIndexed ?? '?')}`}  (${l.builtin ? 'built-in docs' : l.root ? `root ${l.root}` : 'hand-written entry, no root'})`);
-    for (const l of j.libraries) { const ot = Object.entries(l.otherTypes ?? {}).sort((a, b) => b[1] - a[1]); if (ot.length) lines.push(`      ${String(l.id)}: not indexed — unsupported type: ${ot.slice(0, 6).map(([x, n]) => `${n} ${x}`).join(', ')}${ot.length > 6 ? ', …' : ''} (PDF, Word and Excel are not read in this version)`); }
+    // `extraction` / `level` only exist in a librarian that reads Word, Excel, PDF and CSV files (0.2+): say that only when the binary shows it; an older one gets no claim about what it reads
+    const reads = j.libraries.some((l) => l.extraction !== undefined || l.level !== undefined);
+    for (const l of j.libraries) { const ot = Object.entries(l.otherTypes ?? {}).sort((a, b) => b[1] - a[1]); if (ot.length) lines.push(`      ${String(l.id)}: not indexed — unsupported type: ${ot.slice(0, 6).map(([x, n]) => `${n} ${x}`).join(', ')}${ot.length > 6 ? ', …' : ''}${reads ? ' (types this library was not told to read: add them with --ext; Word, Excel, PDF and CSV files are read when their type is listed)' : ''}`); }
     const out = j.libraries.filter((l) => !l.inScope && !l.builtin).map((l) => String(l.id));
     if (out.length) lines.push(`    not searched from here: ${out.join(', ')} — cortex ask --all, cortex ask --corpus <id>, or cortex librarian scope <id> --everywhere`);
     return lines;
@@ -120,7 +136,7 @@ export async function surfaceStatusLines(kind: SurfaceKind, opts: SurfaceStatusO
       let n: number | undefined;
       if (detailed) n = Number(/corpora: (\d+)/.exec(detailed[0]!)?.[1] ?? 0); else try { const v = JSON.parse(run!.stdout) as unknown; if (Array.isArray(v)) n = v.length; } catch { /* not JSON */ }
       if (detailed) lines.push(...detailed); else lines.push(n !== undefined ? `  corpora: ${n}` : /No corpora configured|No library is set up/i.test(run!.text) ? '  corpora: 0 — add a folder of documents: cortex librarian add <folder>' : `  corpora: unknown (${run!.text.split('\n')[0] ?? 'no answer'})`);
-      if (n !== undefined && n > 0) { const sem = await librarianSemanticLine(env, opts.run); if (sem) lines.push(sem); }
+      if (n !== undefined && n > 0) { const sem = await librarianSemanticLines(env, opts.run); if (sem) lines.push(...sem); }
     } else lines.push('  corpora: unknown (the binary is not on PATH)');
   } else {
     lines.push('  agent setup tools: data_detect (only looks), data_connect / data_approve / data_remove (when the AGENT calls them you are asked first, like a file write; the commands you type yourself — cortex ontology connect … — do not ask: they are you acting; sub-agents get the surface read-only); a new connection is read-only and its drafted definitions are marked unreviewed until approved');

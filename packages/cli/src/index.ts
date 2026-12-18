@@ -617,9 +617,14 @@ program
 // Optional library / data surfaces for the AGENT (operator 2026-12-10), on the desktop pattern: OFF by default; enable = NEXUS_LIBRARIAN / NEXUS_ONTOLOGY=on.
 program
   .command('librarian [action] [args...]')
-  .description('Your document libraries and the agent tools for them (corpus_list, corpus_search, corpus_answer, corpus_add, …): status | list | install | enable [--auto] | disable | forget [dir]; set a library up from a folder: add <dir> [--dry-run] [--everywhere] [--id x] [--title t] [--ext .md,.txt] [--exclude a,b] [--project] [--force] | scope [<id> --everywhere|--local] | refresh [id] | remove <id> [--delete-index] — needs the optional @nexus-cortex/librarian package')
+  .description('Your document libraries and the agent tools for them (corpus_list, corpus_search, corpus_answer, corpus_add, …): status | list | install | enable [--auto] | disable | forget [dir]; set a library up from a folder: add <dir> [--dry-run] [--everywhere] [--id x] [--title t] [--ext .md,.txt] [--exclude a,b] [--project] [--force] | scope [<id> --everywhere|--local] | refresh [id] | remove <id> [--delete-index]; the register of the documents of a library (id, title, revision, dates): documents [<id>] [--all] [--meta key=value] [--sort field] [--csv|--json] — needs the optional @nexus-cortex/librarian package')
   .option('--json', 'machine-readable output')
   .option('--auto', 'enable: also build a library for a folder you work in, automatically and in the background (NEXUS_LIBRARIAN=auto; terminal sessions only)')
+  .addHelpText('after', `
+documents: one row per document of a library, from the stored index (nothing is opened): path, size, changed and, when the library has a "metadata" block, its id, title, revision, status and dates.
+  cortex librarian documents handbook --sort -revised_date --csv      a library, newest revision first, for a spreadsheet
+  cortex librarian documents --meta status=effective --json           only documents whose metadata matches; --all = every library
+  Every option of the librarian's own command is passed through unchanged: nexus-librarian documents --help`)
   .allowUnknownOption()
   .action(async (action: string | undefined, args: string[], options: { json?: boolean; auto?: boolean }, command: Command) => {
     const { runSurface } = await import('./commands/surface/index.js');

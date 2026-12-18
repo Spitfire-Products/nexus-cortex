@@ -245,7 +245,8 @@ cortex librarian refresh [id]                  # re-check one library, or all of
 cortex librarian remove <id> [--delete-index]  # forget a library; your documents are never touched
 cortex librarian scope                         # what a question from here would search
 cortex librarian scope <id> --everywhere       # searched from every directory;  --local = only from inside its own folder
-cortex librarian status                        # every library: root, in scope here, everywhere, files, last indexed, file types left out
+cortex librarian status                        # every library: root, in scope here, everywhere, files, last indexed, file types left out, and its level (1 = word matching, plus semantic ranking when it answers; 2 = the neural leg answers too) when the installed librarian reports it
+cortex librarian documents [<id>]              # the register of a library's documents: id, title, revision, dates; --meta key=value, --sort field, --csv | --json, --per-document / --dedupe are the librarian's own (nexus-librarian documents --help)
 cortex librarian list                          # the same as status
 nexus-librarian doctor [--all]                 # is search by meaning answering? lists every registered library; --all checks the ones out of scope too
 ```
