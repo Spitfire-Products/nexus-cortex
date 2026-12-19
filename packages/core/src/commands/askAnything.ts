@@ -12,7 +12,7 @@
  * `/data` (askDataFromText) never comes through here and never falls back.
  * Core never imports either package; it only spawns their binaries. Nothing here reaches a model provider.
  */
-import { askLibrary, askLibraryFromText, parseAskInput, LIBRARIAN_NOT_INSTALLED, type AskRequest } from './askLibrary.js';
+import { askLibrary, askLibraryFromText, parseAskInput, LIBRARIAN_NOT_INSTALLED, LIBRARIAN_NO_COMMAND, type AskRequest } from './askLibrary.js';
 import { askData, ontologyConfigured, ONTOLOGY_BIN, type DataStatus } from './askData.js';
 import { findOnPath, type AskResult, type AskRunOptions } from './runOptionalBinary.js';
 
@@ -64,7 +64,7 @@ export async function askAnythingRequest(req: AskRequest, opts: AskAnythingOptio
   }
 
   const lib = await askLibrary(req, runOpts);
-  if (data.status === 'unanswerable' && !lib.ok && lib.text === LIBRARIAN_NOT_INSTALLED) {
+  if (data.status === 'unanswerable' && !lib.ok && (lib.text === LIBRARIAN_NOT_INSTALLED || lib.text === LIBRARIAN_NO_COMMAND)) {
     return { ok: false, text: `[data]\n${data.text}`, exitCode: data.exitCode, source: 'data', status: 'unanswerable' };
   }
   return { ...lib, text: `[library]\n${lib.text}`, source: 'library' };

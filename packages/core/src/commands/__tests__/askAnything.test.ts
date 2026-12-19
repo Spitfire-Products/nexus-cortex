@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { askAnything, askAnythingRequest, DATA_ROUTE_TIMEOUT_MS, DOCS_HINT, type AskAnythingOptions } from '../askAnything.js';
-import { askLibraryFromText, LIBRARIAN_NOT_INSTALLED, ASK_USAGE } from '../askLibrary.js';
+import { askLibraryFromText, LIBRARIAN_NOT_INSTALLED, LIBRARIAN_NO_COMMAND, ASK_USAGE } from '../askLibrary.js';
 import { askDataFromText, ONTOLOGY_NOT_INSTALLED, type DataAnswer } from '../askData.js';
 
 const posix = process.platform !== 'win32';
@@ -33,6 +33,7 @@ function rig(data: DataAnswer | { sh: string } | null, o: { configured?: boolean
   return {
     opts: {
       resolveBinary: () => (o.lib === 'missing' ? null : lib),
+      packageDir: () => null,   // the package is never resolved from the real tree here
       resolveOntologyBinary: () => (data ? ont : null),
       ontologyConfigured: () => o.configured ?? true,
     },
@@ -119,6 +120,14 @@ describe.runIf(posix)('askAnything routing', () => {
     const res = await askAnything('q', r.opts);
     expect(res).toMatchObject({ ok: false, source: 'data', status: 'unanswerable' });
     expect(res.text).toMatch(/^\[data\]\n\[unanswerable\]/);
+    // the package is there but its command is not on PATH: the same rule
+    const r2 = rig(answer('unanswerable', { missing: ['eb_material_costs'], reason: 'missing_table' }), { lib: 'missing' });
+    expect(await askAnything('q', { ...r2.opts, packageDir: () => '/pkg' })).toMatchObject({ ok: false, source: 'data', status: 'unanswerable' });
+  });
+
+  it('no data source and the package present but its command off PATH → the PATH text', async () => {
+    const none = rig(null, { lib: 'missing' });
+    expect(await askAnything('q', { ...none.opts, packageDir: () => '/pkg' })).toEqual({ ok: false, text: LIBRARIAN_NO_COMMAND, exitCode: 2 });
   });
 
   it('data failure (bad config, non-JSON, exit 1) → librarian', async () => {

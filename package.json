@@ -1,6 +1,6 @@
 {
   "name": "nexus-cortex-monorepo",
-  "version": "4.141.56",
+  "version": "4.141.57",
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [

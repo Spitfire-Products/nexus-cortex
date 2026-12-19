@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import {
   askLibrary, askLibraryFromText, parseAskInput, buildLibrarianArgs, librarianAvailable, findOnPath, sanitizeForTerminal,
-  isSafeForWindowsShell, LIBRARIAN_NOT_INSTALLED, ASK_USAGE,
+  isSafeForWindowsShell, LIBRARIAN_NOT_INSTALLED, LIBRARIAN_NO_COMMAND, librarianMissingText, ASK_USAGE,
 } from '../askLibrary.js';
 
 const posix = process.platform !== 'win32';
@@ -84,10 +84,32 @@ describe('askLibrary', () => {
   });
 
   it('not installed → the shared NOT_INSTALLED message, exit 2', async () => {
-    const r = await askLibrary({ question: 'x' }, { resolveBinary: () => null });
+    const r = await askLibrary({ question: 'x' }, { resolveBinary: () => null, packageDir: () => null });
     expect(r).toEqual({ ok: false, text: LIBRARIAN_NOT_INSTALLED, exitCode: 2 });
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-lib-'));
-    expect((await askLibrary({ question: 'x' }, { env: { PATH: dir } })).text).toBe(LIBRARIAN_NOT_INSTALLED);
+    expect((await askLibrary({ question: 'x' }, { env: { PATH: dir }, packageDir: () => null })).text).toBe(LIBRARIAN_NOT_INSTALLED);
+  });
+
+  it('the package is installed but its command is not on PATH → the PATH text (ask, search and /ask text), exit 2', async () => {
+    const pkg = (): string => '/somewhere/@nexus-cortex/librarian';
+    const r = await askLibrary({ question: 'x' }, { resolveBinary: () => null, packageDir: pkg });
+    expect(r).toEqual({ ok: false, text: LIBRARIAN_NO_COMMAND, exitCode: 2 });
+    expect(r.text).toMatch(/package is installed, but its command \(nexus-librarian\) is not on your PATH/);
+    expect(r.text).not.toMatch(/is not installed/); expect(r.text).not.toMatch(/\/somewhere/);
+    expect((await askLibrary({ question: 'x', search: true, corpus: 'c' }, { resolveBinary: () => null, packageDir: pkg })).text).toBe(LIBRARIAN_NO_COMMAND);
+    expect((await askLibraryFromText('--corpus sops where is x', { resolveBinary: () => null, packageDir: pkg })).text).toBe(LIBRARIAN_NO_COMMAND);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ask-lib-'));
+    expect((await askLibrary({ question: 'x' }, { env: { PATH: dir }, packageDir: pkg })).text).toBe(LIBRARIAN_NO_COMMAND);
+  });
+
+  it('the choice is the setup surface\'s own helper (one function)', () => {
+    expect(librarianMissingText(() => '/x')).toBe(LIBRARIAN_NO_COMMAND); expect(librarianMissingText(() => null)).toBe(LIBRARIAN_NOT_INSTALLED);
+  });
+
+  it.runIf(posix)('the command is present → it runs and prints its answer, whatever the package check says', async () => {
+    const bin = fakeBin('echo "answer [1]"');
+    const r = await askLibrary({ question: 'x' }, { resolveBinary: () => bin, packageDir: () => '/pkg' });
+    expect(r).toEqual({ ok: true, text: 'answer [1]', exitCode: 0 });
   });
 
   it.runIf(posix)('hands the question over as ONE argv element, unchanged, and returns captured stdout', async () => {
@@ -143,7 +165,7 @@ describe('askLibrary', () => {
   });
 
   it('a binary that cannot be executed is reported, not thrown', async () => {
-    const r = await askLibrary({ question: 'q' }, { resolveBinary: () => path.join(os.tmpdir(), 'definitely-missing-nexus-librarian') });
+    const r = await askLibrary({ question: 'q' }, { resolveBinary: () => path.join(os.tmpdir(), 'definitely-missing-nexus-librarian'), packageDir: () => null });
     expect(r.ok).toBe(false);
     expect(r.text).toBe(LIBRARIAN_NOT_INSTALLED);   // ENOENT = the binary vanished = not installed
   });

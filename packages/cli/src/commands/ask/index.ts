@@ -16,11 +16,11 @@ export function librarianAvailable(): boolean {
   return coreLibrarianAvailable();
 }
 
-/** Run `cortex ask`: `nexus-ontology` first when it is set up, else `nexus-librarian ask|search …`, with the user's words. Returns the process exit code (2 = not installed / bad usage). */
-export async function runAsk(words: string[], opts: { search?: boolean; corpus?: string; all?: boolean; k?: number; json?: boolean; library?: boolean } = {}): Promise<number> {
+/** Run `cortex ask`: `nexus-ontology` first when it is set up, else `nexus-librarian ask|search …`, with the user's words. Returns the process exit code (2 = not installed / command not on PATH / bad usage). `run` is a test seam (where the binaries and the package resolve from). */
+export async function runAsk(words: string[], opts: { search?: boolean; corpus?: string; all?: boolean; k?: number; json?: boolean; library?: boolean } = {}, run: AskRunOptions = {}): Promise<number> {
   const { library, ...req } = opts;
   // --library / --search / --corpus / -k / --json = the librarian only; otherwise a data source (when set up) is tried first, see core askAnything.
-  const r = await askAnythingRequest({ question: words.join(' '), ...req }, { ...CLI_LIMITS, ...(library ? { libraryOnly: true } : {}) });
+  const r = await askAnythingRequest({ question: words.join(' '), ...req }, { ...CLI_LIMITS, ...run, ...(library ? { libraryOnly: true } : {}) });
   // A data answer that is ambiguous / unanswerable / refused is an answer (stdout, exit 1), not an error.
   if (r.ok || r.source === 'data') { if (r.text) console.log(r.text); } else console.error(r.text);
   return r.exitCode;

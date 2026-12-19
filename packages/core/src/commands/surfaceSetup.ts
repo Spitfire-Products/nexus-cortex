@@ -6,8 +6,7 @@
  * binary printed and its exit code. Nothing here reaches a model provider.
  */
 import { runOptionalBinary, type AskRunOptions, type BinaryRun } from './runOptionalBinary.js';
-import { LIBRARIAN_BIN, LIBRARIAN_NOT_INSTALLED, LIBRARIAN_NO_COMMAND } from './askLibrary.js';
-import { localLibrarianPackageDir } from '../config/localLibrarian.js';
+import { LIBRARIAN_BIN, LIBRARIAN_NOT_INSTALLED, librarianMissingText } from './askLibrary.js';
 import { ONTOLOGY_BIN, ONTOLOGY_NOT_INSTALLED } from './askData.js';
 
 export type SetupSurface = 'librarian' | 'ontology';
@@ -36,10 +35,8 @@ export interface SurfaceSetupOptions extends AskRunOptions {
   packageDir?: () => string | null;
 }
 
-/** What to say when the librarian binary cannot be run: "not installed" only when the package is not there either; a package that resolves with no command on PATH gets its own, accurate text. */
-export function librarianMissingText(packageDir: () => string | null = localLibrarianPackageDir): string {
-  return packageDir() ? LIBRARIAN_NO_COMMAND : LIBRARIAN_NOT_INSTALLED;
-}
+// The choice between "not installed" and "installed, command not on PATH" lives in askLibrary.ts (shared with the ask path); re-exported for existing imports.
+export { librarianMissingText };
 
 /** Run `<bin> <verb> …rest` for the surface; never throws. */
 export function runSurfaceSetup(kind: SetupSurface, verb: string, rest: string[] = [], options: SurfaceSetupOptions = {}): Promise<BinaryRun> {

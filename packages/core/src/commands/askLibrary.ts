@@ -8,6 +8,7 @@
  *
  * Nothing here reaches a model provider: a `/ask` line is handled by the UI before the conversation is touched.
  */
+import { localLibrarianPackageDir } from '../config/localLibrarian.js';
 import { findOnPath, runOptionalBinary, ASK_TIMEOUT_MS, ASK_MAX_OUTPUT_BYTES, ASK_EXIT_USAGE, ASK_EXIT_TIMEOUT, ASK_EXIT_SPAWN_FAILED, sanitizeForTerminal, isSafeForWindowsShell, type AskResult, type AskRunOptions } from './runOptionalBinary.js';
 
 // The generic runner (find binary, async argv-array spawn in its own process group, timeout, output cap, sanitising, never throws) lives in
@@ -74,11 +75,20 @@ export function parseAskInput(text: string): ParsedAskInput {
   return out;
 }
 
+/**
+ * What to say when the librarian binary cannot be run: "not installed" only when the package is not there either; a package that resolves with no
+ * command on PATH gets its own, accurate text. ONE helper for every surface that runs the binary (ask, search, setup verbs).
+ */
+export function librarianMissingText(packageDir: () => string | null = localLibrarianPackageDir): string {
+  return packageDir() ? LIBRARIAN_NO_COMMAND : LIBRARIAN_NOT_INSTALLED;
+}
+
 /** Run `nexus-librarian ask|search …`; never throws. */
 export async function askLibrary(req: AskRequest, opts: AskRunOptions = {}): Promise<AskResult> {
   const question = req.question.trim();
   if (!question) return { ok: false, text: opts.usage ?? ASK_USAGE, exitCode: ASK_EXIT_USAGE };
-  const r = await runOptionalBinary({ bin: LIBRARIAN_BIN, args: buildLibrarianArgs({ ...req, question }), notInstalledText: LIBRARIAN_NOT_INSTALLED }, opts);
+  const { packageDir, ...run } = opts;
+  const r = await runOptionalBinary({ bin: LIBRARIAN_BIN, args: buildLibrarianArgs({ ...req, question }), notInstalledText: librarianMissingText(packageDir) }, run);
   return { ok: r.ok, text: r.text, exitCode: r.exitCode };
 }
 

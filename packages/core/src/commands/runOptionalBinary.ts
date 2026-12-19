@@ -42,6 +42,8 @@ export interface AskRunOptions {
   spawnFn?: typeof spawn;
   /** Environment of the child (default process.env). */
   env?: NodeJS.ProcessEnv;
+  /** Injectable for tests (librarian callers only): where the librarian package resolves from, or null for "not resolvable". Default: beside nexus-cortex. */
+  packageDir?: () => string | null;
 }
 
 /** What one run produced, with the raw captured streams (the caller may need stdout alone, e.g. to parse JSON). */
