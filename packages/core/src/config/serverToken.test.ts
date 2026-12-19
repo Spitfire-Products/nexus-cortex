@@ -123,6 +123,27 @@ describe('the token', () => {
     // no temporary file is left behind
     expect(fs.readdirSync(globalDir()).filter((n) => n.endsWith('.tmp'))).toEqual([]);
   });
+  it('a folder this call creates is owner-only (0700) even when the umask is open', () => {
+    if (process.platform === 'win32') return;
+    removeOwn(globalDir());
+    const before = process.umask(0);
+    try {
+      resolveServerToken(4110);
+    } finally { process.umask(before); }
+    expect(fs.statSync(globalDir()).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(serverTokenPath(4110)).mode & 0o777).toBe(0o600);
+  });
+  it('a folder that already existed keeps its mode (it may hold other files); only the token file is 0600', () => {
+    if (process.platform === 'win32') return;
+    removeOwn(globalDir());
+    fs.mkdirSync(globalDir(), { recursive: true });
+    fs.chmodSync(globalDir(), 0o755);
+    fs.writeFileSync(path.join(globalDir(), 'keep.txt'), 'other content');
+    resolveServerToken(4111);
+    expect(fs.statSync(globalDir()).mode & 0o777).toBe(0o755);
+    expect(fs.statSync(serverTokenPath(4111)).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(path.join(globalDir(), 'keep.txt'), 'utf8')).toBe('other content');
+  });
   it('is stable across restarts', () => {
     const a = resolveServerToken(4103);
     expect(resolveServerToken(4103)).toBe(a);

@@ -15,6 +15,7 @@
 
 import { profileAppliedKeys } from './interactiveProfile.js';
 import { featureAppliedKeys } from './featurePayload.js';
+import { DEFAULT_SERVER_HOST, DEFAULT_SERVER_AUTH } from './serverToken.js';
 
 export interface EffectiveLever {
   key: string;
@@ -403,6 +404,17 @@ const GROUPS: Array<{ group: string; levers: LeverSpec[] }> = [
       { key: 'CORTEX_TMUX_PANE_SIZE', what: 'Fixed pane geometry WxH for tmux sessions created by the harness (new-session -x W -y H; Terminus captures a fixed 160x40 pane; R141). Captures are always 10 KB middle-omitted', codeDefault: '160x40', kind: 'value' },
       { key: 'CORTEX_SUBAGENT_RUNTIME', what: 'Where Task sub-agents run: auto | process | herdr. process = forked IPC child; herdr = sibling herdr pane running the same agent-mode entry (visible, takeover-able, auto-approved). auto = herdr when HERDR_ENV=1 + the herdr terminal backend resolves + the parent auto-approves, else process; Task input `runtime` overrides per dispatch (R147 HB-HERDR-DELEGATES)', codeDefault: 'auto', kind: 'value' },
       { key: 'CORTEX_HERDR_KEEP_DELEGATE_PANES', what: 'Keep herdr delegate panes (and their task/result files) after the sub-agent finishes for operator inspection; 0/false closes them on completion (R147)', codeDefault: '1 (keep)', kind: 'value' },
+    ],
+  },
+  {
+    // The defaults come from the constants the server itself reads, so a change of default (release B: 127.0.0.1 and token) shows up here
+    // and in a config diff without anyone editing this table.
+    group: 'Headless server access (who can reach the server and with what credential)',
+    levers: [
+      { key: 'CORTEX_SERVER_HOST', what: 'The address the headless server listens on. 0.0.0.0 = every network interface; 127.0.0.1 = this machine only. The banner prints a warning whenever the address is not loopback. The default changes to 127.0.0.1 in a coming release; set it explicitly to keep reaching the server from another machine (and pair that with CORTEX_SERVER_AUTH=token and a CORTEX_SERVER_TOKEN)', codeDefault: DEFAULT_SERVER_HOST, kind: 'value' },
+      { key: 'CORTEX_SERVER_AUTH', what: 'Who the headless server lets in. token = every route except the open ones needs the bearer token; loopback = as token, and a plain request from a program on this machine is also accepted without it; off = no token check (refused unless the server is bound to loopback). The default changes to token in a coming release', codeDefault: DEFAULT_SERVER_AUTH, kind: 'value' },
+      { key: 'CORTEX_SERVER_TOKEN', what: 'The server\'s bearer token. Shows only whether it is set, never the value. Unset = a random token the server keeps in a file per port in the global directory (server-<port>.token, owner-only); the command line and the terminal UIs on the same machine read that file. Set it (16 characters or more) when another machine or a container reaches the server on purpose', codeDefault: '(unset — a per-port token file)', kind: 'secret' },
+      { key: 'CORTEX_SERVER_CORS_ORIGINS', what: 'Comma list of exact browser origins (scheme://host[:port]) allowed to call the server from a web page. Unset = none: no CORS headers, and a request that carries an Origin header is refused', codeDefault: '(unset — none)', kind: 'value' },
     ],
   },
   {

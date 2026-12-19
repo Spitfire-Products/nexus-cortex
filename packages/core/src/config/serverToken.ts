@@ -150,7 +150,7 @@ function newToken(): string {
 
 /**
  * The token the SERVER uses on `port`. CORTEX_SERVER_TOKEN wins (and must be at least MIN_EXPLICIT_TOKEN_LENGTH characters).
- * Otherwise read the per-port file, creating it (random 32 bytes, base64url, file 0600, directory 0700 when it has to be made)
+ * Otherwise read the per-port file, creating it (random 32 bytes, base64url, file 0600, directory 0700 when this call has to make it; an existing directory keeps its mode)
  * when it is missing or damaged. Stable across restarts. Throws when no token can be had (unwritable directory).
  */
 export function resolveServerToken(port: number | string, env: Env = process.env): string {
@@ -175,7 +175,13 @@ export function resolveServerToken(port: number | string, env: Env = process.env
     try { if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600); } catch { /* keep going */ }
     return existing;
   }
+  // A folder this call creates is made owner-only (0700, whatever the umask or file system did with the mode above). A folder that was
+  // already there is left exactly as it is (its owner may have chosen the mode and it may hold other files): only the token file is 0600.
+  const dirExisted = fs.existsSync(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!dirExisted) {
+    try { fs.chmodSync(dir, 0o700); } catch { /* best effort; a file system without modes */ }
+  }
   const token = newToken();
   const tmp = path.join(dir, `.server-${port}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   fs.writeFileSync(tmp, token + '\n', { mode: 0o600 });

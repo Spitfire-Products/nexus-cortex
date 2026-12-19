@@ -54,7 +54,9 @@ try {
 // The headless server's credential (CORTEX_SERVER_TOKEN, or the token file the server keeps per port). Added to every request to the server
 // below; harmless while the server does not ask for it (CORTEX_SERVER_AUTH=loopback), required once it does (token). A lean module, not the barrel.
 let __serverHeaders = (_target, base = {}) => base;
-try { ({ serverHeaders: __serverHeaders } = await import('@nexus-cortex/core/config/serverToken.js')); } catch { /* an older core: no credential to add */ }
+let __serverTokenPath = null;
+let __isLoopbackBind = () => true;
+try { ({ serverHeaders: __serverHeaders, serverTokenPath: __serverTokenPath, isLoopbackBind: __isLoopbackBind } = await import('@nexus-cortex/core/config/serverToken.js')); } catch { /* an older core: no credential to add */ }
 function serverFetch(url, init = {}, tokenTarget = url) {
   return fetch(url, { ...init, headers: __serverHeaders(tokenTarget, init.headers || {}) });
 }
@@ -162,7 +164,11 @@ const __firstPositional = __positionals[0];
 // work. Sub-agents go through the bounded Task tool. CORTEX_ALLOW_NESTED_AGENT=true (real env) is the operator override.
 {
   const __parent = process.env.CORTEX_TOOL_PARENT_DEPTH;
-  const __infoOnly = args.some((a) => ['--help', '-h', '--sessions', '--stats', '--list-models', '--models'].includes(a));
+  // 2026-12-19: --shutdown joined the list (it stops a server and starts nothing). --list-models / --models left it: the bin has no such flag, so
+  // `cortex --models` was sent to the model as a prompt, i.e. it started an agent turn from a nested shell. Each flag here ends in
+  // an early return of its own below (help prints and exits; --shutdown, --tmux, --sessions, --stats return before any request is built),
+  // so none of them can reach the turn even when a prompt is given beside them.
+  const __infoOnly = args.some((a) => ['--help', '-h', '--sessions', '--stats', '--shutdown'].includes(a));
   const __launches = !__infoOnly && (!__firstPositional || !COMMANDER_SUBCOMMANDS.has(__firstPositional) || ['autoresearch', 'message', 'tmux'].includes(__firstPositional));
   if (__parent && __launches && process.env.CORTEX_ALLOW_NESTED_AGENT !== 'true') {
     process.stderr.write(`cortex: refused — this command was started by an agent's tool (agent depth ${__parent}), and it would start another agent. `
@@ -381,18 +387,42 @@ async function isServerUp() {
   } catch { return false; }
 }
 
+/** True when the server answered "who are you?" (401) or "not you" (403): the request was refused, nothing was done. */
+const refusedByServer = (resp) => resp && (resp.status === 401 || resp.status === 403);
+
+/** One plain sentence for a refused request: what was refused, which token this command looked for, and what to set. */
+function tokenRefusalMessage(what, resp) {
+  let where = '';
+  try {
+    const u = new URL(BASE_URL);
+    if (__serverTokenPath && __isLoopbackBind(u.hostname)) where = ` and then in the file ${__serverTokenPath(u.port || BASE_PORT)}`;
+  } catch { /* a malformed CORTEX_URL: name only the setting */ }
+  return `[cortex] The server at ${BASE_URL} refused ${what} (HTTP ${resp.status}) because this command could not find the server's token, or was given a wrong one: `
+    + `it looked in CORTEX_SERVER_TOKEN${where}, so set CORTEX_SERVER_TOKEN to the token the server was started with, or run this as the same user on the machine that started it.\n`;
+}
+
 async function shutdownServer() {
   if (!(await isServerUp())) {
     process.stderr.write(`[cortex] No server running on ${BASE_URL}\n`);
     process.exit(0);
   }
+  let resp;
   try {
-    await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) });
-    process.stderr.write(`[cortex] Server shutdown requested\n`);
+    resp = await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) });
   } catch {
     process.stderr.write(`[cortex] Failed to reach server for shutdown\n`);
     process.exit(1);
   }
+  // 2026-12-19: this used to print "requested" for ANY answer, so a refused request (wrong or missing token) looked like a success
+  if (refusedByServer(resp)) {
+    process.stderr.write(tokenRefusalMessage('the shutdown request', resp));
+    process.exit(1);
+  }
+  if (!resp.ok) {
+    process.stderr.write(`[cortex] The server at ${BASE_URL} did not accept the shutdown request (HTTP ${resp.status}).\n`);
+    process.exit(1);
+  }
+  process.stderr.write(`[cortex] Server shutdown requested\n`);
 }
 
 async function startServer() {
@@ -532,8 +562,10 @@ async function ensureKeysOrExit() {
   // that picks the key up — no manual --shutdown dance.
   try {
     if (await isServerUp()) {
-      try { await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* best-effort */ }
-      process.stderr.write('[cortex] Stopped the running server so it will pick up your key on the next run.\n');
+      let drained = null;
+      try { drained = await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* best-effort */ }
+      if (drained && drained.ok) process.stderr.write('[cortex] Stopped the running server so it will pick up your key on the next run.\n');
+      else if (refusedByServer(drained)) process.stderr.write(tokenRefusalMessage('the request to stop it', drained));
     }
   } catch { /* never block on the drain */ }
   const dir = getGlobalCortexDir();
@@ -541,7 +573,7 @@ async function ensureKeysOrExit() {
   let seeded = false;
   if (!existsSync(envPath)) {
     try {
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 }); // owner-only when this call creates it; an existing folder keeps its mode
       // Seed a KEYS-ONLY ~/.cortex/.env (bootstrapEnv normally does this already; this is
       // the fallback for the no-key preflight). Harness defaults are NOT copied here — they
       // ship in .env.defaults and are read live, so the user's file stays sparse and an
@@ -592,7 +624,9 @@ async function ensureServer() {
   if (policy === 'warn') { process.stderr.write(`${msg} — continuing on the OLD server (CORTEX_STALE_SERVER=warn)\n`); return; }
   if (policy === 'fail') { process.stderr.write(`${msg} — refusing (CORTEX_STALE_SERVER=fail). Run: cortex --shutdown\n`); process.exit(2); }
   process.stderr.write(`${msg} — restarting it ${stale ? 'so this turn runs the installed version' : 'in this directory'}\n`);
-  try { await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* it may already be going */ }
+  let restartResp = null;
+  try { restartResp = await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* it may already be going */ }
+  if (refusedByServer(restartResp)) { process.stderr.write(tokenRefusalMessage('the request to restart it', restartResp)); process.exit(2); }
   // wait until the PORT is free, not just until /health stops answering: a server started while the old one still holds the socket hops to
   // port+1 (EADDRINUSE fallback) and this CLI would then talk to nothing (e2e 2026-11-14: new server on 4520, CLI said ready on 4519)
   const { createConnection } = await import('net');
@@ -640,6 +674,13 @@ async function fetchJSON(path, options = {}, timeoutMs = 30000) {
 }
 
 // ── Commands ──────────────────────────────────────────────────────
+
+/** The sessions kept on disk for this project, read directly (no server). */
+async function listSessionsFromFiles() {
+  const { resolveContext, JSONLHistoryStore } = await import('@nexus-cortex/core');
+  const store = new JSONLHistoryStore({ baseDir: resolveContext({ cwd: process.cwd() }).sessionsDir });
+  return await store.listSessions();
+}
 
 /** Print the session list (same text for a server answer and for a read of the session files). */
 function printSessionList(sessions) {
@@ -691,11 +732,21 @@ async function run() {
       const raw = await fetchJSON('/sessions');
       sessions = raw.sessions || raw;
     } else {
-      const { resolveContext, JSONLHistoryStore } = await import('@nexus-cortex/core');
-      const store = new JSONLHistoryStore({ baseDir: resolveContext({ cwd: process.cwd() }).sessionsDir });
-      sessions = await store.listSessions();
+      sessions = await listSessionsFromFiles();
     }
     printSessionList(sessions);
+    return;
+  }
+
+  // --stats is a read too (2026-12-19, field report: from an agent's shell it AUTO-STARTED a server). A server that is up answers; with none
+  // running nothing is started: the newest session on disk is named, without live counters.
+  if (showStats && !showTmux && !(await isServerUp())) {
+    const sessions = await listSessionsFromFiles();
+    if (!Array.isArray(sessions) || sessions.length === 0) { console.log('No active session.'); return; }
+    if (jsonOutput) { console.log(JSON.stringify({ server: 'not running', session: sessions[0] }, null, 2)); return; }
+    const cur = sessions[0];
+    console.log(`Session: ${String(cur.sessionId).substring(0, 8)}... (${cur.messageCount || cur.metadata?.messageCount || '?'} messages)`);
+    console.log(`(no server is running on ${BASE_URL}, so there are no live counters; this command does not start one)`);
     return;
   }
 

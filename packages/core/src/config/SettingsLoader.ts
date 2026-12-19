@@ -200,7 +200,8 @@ export function bootstrapEnv(packageRoot?: string, opts: { interactive?: boolean
   try {
     const target = getGlobalEnvPath();
     if (!fs.existsSync(target)) {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
+      // the folder that will hold the user's keys: owner-only when THIS call creates it (a folder that already exists keeps its mode)
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
       fs.writeFileSync(target, keysOnlyStub(), 'utf-8');
     }
   } catch { /* read-only home — skip; the file just won't exist for this launch */ }
