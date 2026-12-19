@@ -8,7 +8,7 @@ same as browser/desktop (the commercial licence covers per-customer installs). I
 the main export (`deploy-nexus-cortex.sh` --exclude), ignored by changesets, released like desktop (a private release channel + npm).
 
 ## Surfaces (one core, thin faces — the TUIs hold no logic)
-1. **MCP server** (stdio; `nexus-librarian serve --stdio`): tools `corpus_list`, `corpus_search {query, corpus?, k?}`, `corpus_answer {query, corpus?, k?}`.
+1. **MCP server** (stdio; the `nexus-librarian-mcp` command. Since 0.8.0 `nexus-librarian serve` is the separate HTTP endpoint, see the package README "Serve it over HTTP"): tools `corpus_list`, `corpus_search {query, corpus?, k?}`, `corpus_answer {query, corpus?, k?}`.
    MCP first: the harness already injects MCP tools (`serverName__tool`), so no registry/dispatch/inclusion work (skill `cortex-tool-development`)
    and any other MCP host (Claude Code) can use it. A native harness tool is a later decision.
 2. **CLI**: `nexus-librarian list | index [corpus] | search <q> | ask <q> | eval <cases.tsv> | serve`. `cortex ask <q>` and the TUI `/ask <q>` are thin wrappers

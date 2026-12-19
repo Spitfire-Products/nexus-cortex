@@ -68,8 +68,8 @@ if (hfTok) {
 }
 
 // Import middleware and routes
-import { corsMiddleware } from './middleware/cors.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { installSecurity, resolveSecurityConfig, bindPolicyViolation, type SecurityConfig } from './middleware/security.js';
 import { messagesRouter, setServerOrchestrator } from './routes/messages.js';
 import { modelsRouter } from './routes/models.js';
 import { healthRouter } from './routes/health.js';
@@ -84,7 +84,7 @@ import { prRouter } from './routes/pr.js';
 import { configRouter } from './routes/config.js';
 
 // Import core library components
-import { createOrchestrator, DEFAULT_SETTINGS, collectEffectiveConfig, type CortexOrchestrator } from '@nexus-cortex/core';
+import { createOrchestrator, DEFAULT_SETTINGS, collectEffectiveConfig, resolveServerToken, serverTokenPath, isLoopbackBind, SERVER_TOKEN_ENV, type CortexOrchestrator } from '@nexus-cortex/core';
 import { SandboxViewServer, TmuxViewServer, SessionPersistence, TmuxManager } from '@nexus-cortex/executors';
 import { resumeHFSpaceIfManaged, pauseHFSpaceIfManaged } from './hfSpaceLifecycle.js';
 
@@ -95,6 +95,14 @@ export interface ServerConfig {
   yolo?: boolean;  // If true, auto-approve all permissions (headless mode)
   idleTimeoutMs?: number;  // If set, auto-shutdown after this many ms of inactivity
   systemPromptFile?: string;  // Path that replaces the core system_prompt system message (--system-prompt-file)
+  /** Bind address. Default: CORTEX_SERVER_HOST, else 0.0.0.0 (release A; the next release changes it to 127.0.0.1). */
+  host?: string;
+  /** token | loopback | off. Default: CORTEX_SERVER_AUTH, else loopback. */
+  authMode?: 'token' | 'loopback' | 'off';
+  /** Exact browser origins allowed to call the server. Default: CORTEX_SERVER_CORS_ORIGINS, else none (no CORS headers). */
+  corsOrigins?: string[];
+  /** Test hook: the TCP peer address of a request (a deployment never sets it). */
+  peerAddressOf?: (req: import('express').Request) => string | undefined;
 }
 
 export class CortexV4Server {
@@ -110,6 +118,9 @@ export class CortexV4Server {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
   private systemPromptFile?: string;
+  private security: SecurityConfig;
+  private authToken: string | undefined;
+  private peerAddressOf?: ServerConfig['peerAddressOf'];
 
   constructor(config: ServerConfig = {}) {
     this.port = config.port || parseInt(process.env.PORT || '4000', 10);
@@ -118,6 +129,8 @@ export class CortexV4Server {
     this.yolo = config.yolo || false;
     this.idleTimeoutMs = config.idleTimeoutMs || parseInt(process.env.SERVER_IDLE_TIMEOUT || '0', 10);
     this.systemPromptFile = config.systemPromptFile;
+    this.security = resolveSecurityConfig(process.env, { host: config.host, mode: config.authMode, corsOrigins: config.corsOrigins });
+    this.peerAddressOf = config.peerAddressOf;
 
     this.app = express();
     this.setupMiddleware();
@@ -126,6 +139,14 @@ export class CortexV4Server {
   }
 
   private setupMiddleware(): void {
+    // Security first, before any body is parsed: host/origin guard -> CORS (listed origins only) -> credential -> JSON-only.
+    installSecurity(this.app, {
+      config: this.security,
+      getToken: () => this.authToken,
+      getPort: () => this.port,
+      getPeerAddress: this.peerAddressOf,
+    });
+
     // Body parsing. Capture the raw bytes so the PR webhook can verify its HMAC
     // signature against the exact payload GitHub signed — re-serialized JSON would
     // change the bytes and break the MAC.
@@ -137,10 +158,7 @@ export class CortexV4Server {
         },
       }),
     );
-    this.app.use(express.urlencoded({ extended: true, limit: '50mb' }));
-
-    // CORS
-    this.app.use(corsMiddleware);
+    // No form parser (express.urlencoded): no route takes a form, and a cross-site HTML form could otherwise reach /v1/messages.
 
     // Request logging
     if (this.debug) {
@@ -228,7 +246,57 @@ export class CortexV4Server {
     this.app.use(errorHandler);
   }
 
+  /**
+   * Resolve the credential and refuse the combinations that must never run (before anything else starts):
+   * a bad CORTEX_SERVER_AUTH value, `off` on a non-loopback bind, or no usable token on a bind that needs one.
+   */
+  private prepareSecurity(port: number): void {
+    const sec = this.security;
+    let tokenAvailable = false;
+    if (sec.mode !== 'off') {
+      try {
+        this.authToken = resolveServerToken(port);
+        tokenAvailable = true;
+      } catch (err: any) {
+        this.authToken = undefined;
+        console.error(chalk.red(`[AUTH] cannot get a server token: ${err.message}`));
+      }
+    } else {
+      this.authToken = undefined;
+    }
+    const violation = bindPolicyViolation({ host: sec.host, mode: sec.mode, invalidMode: sec.invalidMode, tokenAvailable });
+    if (violation) {
+      console.error(chalk.red(`[FATAL] ${violation}`));
+      throw new Error(violation);
+    }
+  }
+
+  /** The start-up lines about who can reach this server. The token itself is never printed. */
+  private printSecurityBanner(port: number): void {
+    const sec = this.security;
+    const loopback = isLoopbackBind(sec.host);
+    console.log(chalk.gray(`[BIND] listening on ${sec.host}:${port}`));
+    if (sec.mode === 'off') {
+      console.log(chalk.red.bold(`[WARN] CORTEX_SERVER_AUTH=off: NO credential is checked on this server. Anything that can reach 127.0.0.1:${port} can run tools as you.`));
+    } else {
+      const tokenFrom = process.env[SERVER_TOKEN_ENV]?.trim() ? `from ${SERVER_TOKEN_ENV}` : `file ${serverTokenPath(port)}`;
+      console.log(chalk.gray(`[AUTH] ${sec.mode}: ${sec.mode === 'loopback' ? 'a plain request from this machine needs no token; any other request needs' : 'every request needs'} "Authorization: Bearer <token>" (token ${tokenFrom})`));
+    }
+    if (!loopback) {
+      console.log(chalk.yellow.bold(`[WARN] bound to ${sec.host}, not loopback: other machines on the network can reach this server on port ${port}. They need the token; a caller that has it can use every tool.`));
+      console.log(chalk.yellow(`[WARN] The default bind address will change to 127.0.0.1 in the next release. To keep reaching this server from other machines, set CORTEX_SERVER_HOST=${sec.host} explicitly and CORTEX_SERVER_AUTH=token.`));
+    }
+    if (this.yolo) {
+      console.log(chalk.yellow(`[WARN] auto-approve is ON (no terminal): every tool runs without asking. The credential above is what protects this server.`));
+    }
+    if (sec.corsOrigins.length > 0) console.log(chalk.gray(`[CORS] browser origins allowed: ${sec.corsOrigins.join(', ')}`));
+  }
+
   async start(): Promise<void> {
+    // Step 0: credential + bind policy (a refusal here happens before any model or tool is set up)
+    this.prepareSecurity(this.port);
+    const initialPort = this.port;
+
     // Step 1: Initialize persistent orchestrator (if not stateless)
     if (!this.stateless) {
       console.log(chalk.cyan('[INIT] Initializing persistent orchestrator...'));
@@ -306,6 +374,8 @@ export class CortexV4Server {
     if (process.env.ENABLE_DASHBOARD === 'true') {
     console.log(chalk.cyan('[INIT] Starting unified dashboard (sandbox + tmux viewer)...'));
     this.viewServer = SandboxViewServer.getInstance();
+    // the dashboard shares this process's credential; it binds loopback unless CORTEX_SERVER_HOST says otherwise (see SandboxViewServer.policy)
+    this.viewServer.setAccess({ getToken: () => this.authToken });
     await this.viewServer.start();   // port: DASHBOARD_PORT > 4001, walks up to 10 on conflict
 
     // Initialize TmuxViewServer routes (piggybacks on SandboxViewServer)
@@ -392,11 +462,16 @@ export class CortexV4Server {
           return;
         }
 
-        const server = this.app.listen(port, '0.0.0.0', () => {
+        if (port !== initialPort) {
+          // the port hopped: the token file is per port
+          try { this.prepareSecurity(port); } catch (err) { reject(err); return; }
+        }
+        const server = this.app.listen(port, this.security.host, () => {
           this.server = server;
           this.port = port;
 
           console.log(chalk.green(`\n[OK] Nexus Cortex server running on port ${port}`));
+          this.printSecurityBanner(port);
           console.log(chalk.blue(`[ARCH] Core Library Architecture`));
           console.log(chalk.yellow(`[API] API Server: http://localhost:${port}/health`));
           if (this.viewServer) console.log(chalk.yellow(`[VIEW] Dashboard: http://localhost:${this.viewServer.getPort()}`));
@@ -553,6 +628,14 @@ ${chalk.bold.underline('Environment Variables:')}
   RESUME_SESSION_ID  Resume a specific session by UUID
   CORTEX_MODE    "stateless" for per-request sessions (default: persistent)
   SERVER_IDLE_TIMEOUT  Auto-shutdown after N seconds of inactivity (default: 0 = off)
+  CORTEX_SERVER_HOST   Bind address (default 0.0.0.0 in this release, 127.0.0.1 from the next; a non-loopback bind prints a warning)
+  CORTEX_SERVER_AUTH   token | loopback | off (default loopback: a plain request from this machine needs no token)
+  CORTEX_SERVER_TOKEN  The bearer token (default: a random one kept in ~/.cortex/server-<port>.token, mode 0600)
+  CORTEX_SERVER_CORS_ORIGINS  Comma list of browser origins allowed to call the server (default: none, no CORS headers)
+
+${chalk.bold.underline('Reaching the server from another machine, on purpose:')}
+  CORTEX_SERVER_HOST=0.0.0.0 CORTEX_SERVER_AUTH=token CORTEX_SERVER_TOKEN=<long random value> node dist/index.js
+  curl -H 'Authorization: Bearer <that value>' http://<host>:4000/health
 
 ${chalk.bold.underline('Headless Mode (curl):')}
   The server is a stateful agent. Sequential requests share the same session

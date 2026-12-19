@@ -1,6 +1,6 @@
 {
   "name": "@nexus-cortex/core",
-  "version": "4.141.57",
+  "version": "4.141.58",
   "description": "Core orchestration library implementing Claude CLI architecture patterns",
   "type": "module",
   "main": "./dist/index.js",
@@ -26,6 +26,10 @@
       "types": "./dist/system-messages/MessageValidator.d.ts",
       "import": "./dist/system-messages/MessageValidator.js"
     },
+    "./config/serverToken.js": {
+      "types": "./dist/config/serverToken.d.ts",
+      "import": "./dist/config/serverToken.js"
+    },
     "./utils/ContextResolver.js": {
       "types": "./dist/utils/ContextResolver.d.ts",
       "import": "./dist/utils/ContextResolver.js"
@@ -49,8 +53,8 @@
     "@gradio/client": "^2.3.1",
     "@growthbook/growthbook": "1.8.0",
     "@modelcontextprotocol/sdk": "^1.20.2",
-    "@nexus-cortex/executors": "4.141.57",
-    "@nexus-cortex/types": "4.141.57",
+    "@nexus-cortex/executors": "4.141.58",
+    "@nexus-cortex/types": "4.141.58",
     "@types/uuid": "^10.0.0",
     "ajv": "^8.12.0",
     "chokidar": "^3.6.0",

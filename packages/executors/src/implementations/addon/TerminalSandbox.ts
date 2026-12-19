@@ -20,7 +20,8 @@ import { WebSocketServer } from 'ws';
 import { join, dirname } from 'path';
 import { promises as fs } from 'fs';
 import { fileURLToPath } from 'url';
-import { toolChildEnv } from '@nexus-cortex/core';
+import { randomBytes } from 'crypto';
+import { toolChildEnv, resolveSideServerPolicy, checkSideServerRequest } from '@nexus-cortex/core';
 
 // ES module equivalent of __dirname
 const __filename = fileURLToPath(import.meta.url);
@@ -64,6 +65,11 @@ export class TerminalSandbox {
 
   // Port for WebSocket server
   private wsPort: number = 3001;
+
+  // The terminal gives a shell, so its page and its websocket need a credential nobody else holds: a random token per start, put in the
+  // URL the harness's own browser opens and sent back by the page on the websocket. (Bind: loopback unless CORTEX_SERVER_HOST says otherwise.)
+  private accessToken: string = randomBytes(24).toString('base64url');
+  private terminalOpenUrl: string = '';
 
   constructor(config: TerminalConfig = {}) {
     this.config = {
@@ -129,6 +135,19 @@ export class TerminalSandbox {
   private async startWebSocketServer(): Promise<void> {
     const app = express();
 
+    // The shell behind this server is the user's: refuse another site's Origin, a rebinding Host name and a request without the token.
+    const policy = () => ({ ...resolveSideServerPolicy(process.env), token: this.accessToken });
+    app.use((req: any, res: any, next: any) => {
+      const verdict = checkSideServerRequest(policy(), {
+        host: req.headers.host,
+        origin: req.headers.origin,
+        authorization: req.headers.authorization,
+        queryToken: typeof req.query?.token === 'string' ? req.query.token : undefined,
+      });
+      if (verdict.ok) { next(); return; }
+      res.status(verdict.status).send(verdict.message);
+    });
+
     // Serve static terminal HTML client
     const clientPath = join(__dirname, 'terminal-client.html');
     app.get('/', async (req: any, res: any) => {
@@ -144,7 +163,21 @@ export class TerminalSandbox {
     this.server = http.createServer(app);
 
     // WebSocket server for terminal communication
-    this.wss = new WebSocketServer({ server: this.server });
+    this.wss = new WebSocketServer({
+      server: this.server,
+      // the upgrade request: same check as the page (Origin of the page itself or none, loopback Host, the token in the URL)
+      verifyClient: (info: any, cb: (ok: boolean, code?: number, message?: string) => void) => {
+        let queryToken: string | undefined;
+        try { queryToken = new URL(info.req.url || '/', 'http://localhost').searchParams.get('token') ?? undefined; } catch { /* no token */ }
+        const verdict = checkSideServerRequest(policy(), {
+          host: info.req.headers.host,
+          origin: info.origin || undefined,
+          authorization: info.req.headers.authorization,
+          queryToken,
+        });
+        if (verdict.ok) cb(true); else cb(false, verdict.status, verdict.message);
+      },
+    });
 
     this.wss.on('connection', (ws: any) => {
       console.log('Terminal client connected');
@@ -169,8 +202,9 @@ export class TerminalSandbox {
 
     // Start server
     await new Promise<void>((resolve) => {
-      this.server!.listen(this.wsPort, () => {
+      this.server!.listen(this.wsPort, resolveSideServerPolicy(process.env).host, () => {
         this.terminalUrl = `http://localhost:${this.wsPort}`;
+        this.terminalOpenUrl = `${this.terminalUrl}/?token=${this.accessToken}`;
         console.log(`Terminal server running at ${this.terminalUrl}`);
         resolve();
       });
@@ -209,7 +243,7 @@ export class TerminalSandbox {
     this.page = await this.browser.newPage();
 
     // Navigate to terminal client
-    await this.page.goto(this.terminalUrl);
+    await this.page.goto(this.terminalOpenUrl || this.terminalUrl);
 
     // Wait for terminal to be ready
     await this.page.waitForTimeout(1000);
@@ -367,7 +401,8 @@ export class TerminalSandbox {
     fitAddon.fit();
 
     // Connect to WebSocket
-    const ws = new WebSocket('ws://localhost:${this.wsPort}');
+    // same host and port as this page, with the token this page was opened with
+    const ws = new WebSocket('ws://' + location.host + '/?token=' + encodeURIComponent(new URLSearchParams(location.search).get('token') || ''));
 
     ws.onopen = () => {
       console.log('Connected to terminal server');

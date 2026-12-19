@@ -7,6 +7,8 @@ const hasTestsDir = existsSync(new URL('./tests/setup.ts', import.meta.url));
 export default defineConfig({
   test: {
     globals: true,
+    // forked processes, not worker threads: a thread's process.env is a COPY, so setting HOME there never moved os.homedir() (see the setup file)
+    pool: 'forks',
     environment: 'node',
     // tests run from an agent's Bash must not inherit the sub-agent nesting marker (bin/cortex.js refuses nested agent launches)
     env: { CORTEX_TOOL_PARENT_DEPTH: '' },

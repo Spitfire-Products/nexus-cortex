@@ -5,6 +5,7 @@
  */
 
 import { SHIPPED_FALLBACK_MODEL } from '../../themes/colors.js';
+import { serverFetch } from '../../utils/serverFetch.js';
 
 const BASE_URL = process.env.CORTEX_URL || `http://localhost:${process.env.PORT || '4000'}`;
 
@@ -21,7 +22,7 @@ export async function sendSingleMessage(prompt: string, options: SingleMessageOp
 
   // Check server health
   try {
-    const healthResp = await fetch(`${baseUrl}/health`, {
+    const healthResp = await serverFetch(`${baseUrl}/health`, {
       signal: AbortSignal.timeout(3000),
     });
     if (!healthResp.ok) {
@@ -49,7 +50,7 @@ export async function sendSingleMessage(prompt: string, options: SingleMessageOp
   // Send message
   let data: any;
   try {
-    const resp = await fetch(`${baseUrl}/v1/messages`, {
+    const resp = await serverFetch(`${baseUrl}/v1/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

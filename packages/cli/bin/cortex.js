@@ -51,6 +51,14 @@ try {
   bootstrapEnv(__r(__d(__f(import.meta.url)), '..')); // bin/.. = the cli package root
 } catch { /* core unresolvable or read-only fs — proceed with shell env */ }
 
+// The headless server's credential (CORTEX_SERVER_TOKEN, or the token file the server keeps per port). Added to every request to the server
+// below; harmless while the server does not ask for it (CORTEX_SERVER_AUTH=loopback), required once it does (token). A lean module, not the barrel.
+let __serverHeaders = (_target, base = {}) => base;
+try { ({ serverHeaders: __serverHeaders } = await import('@nexus-cortex/core/config/serverToken.js')); } catch { /* an older core: no credential to add */ }
+function serverFetch(url, init = {}, tokenTarget = url) {
+  return fetch(url, { ...init, headers: __serverHeaders(tokenTarget, init.headers || {}) });
+}
+
 // Non-streaming turns send response headers only when the WHOLE turn completes,
 // so node fetch's built-in undici defaults (headersTimeout 300s) kill any slow
 // local-model turn with a bare "fetch failed" BEFORE our AbortSignal (10 min)
@@ -368,7 +376,7 @@ SERVER:
 
 async function isServerUp() {
   try {
-    const resp = await fetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(2000) });
+    const resp = await serverFetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(2000) });
     return resp.ok;
   } catch { return false; }
 }
@@ -379,7 +387,7 @@ async function shutdownServer() {
     process.exit(0);
   }
   try {
-    await fetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) });
+    await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) });
     process.stderr.write(`[cortex] Server shutdown requested\n`);
   } catch {
     process.stderr.write(`[cortex] Failed to reach server for shutdown\n`);
@@ -524,7 +532,7 @@ async function ensureKeysOrExit() {
   // that picks the key up — no manual --shutdown dance.
   try {
     if (await isServerUp()) {
-      try { await fetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* best-effort */ }
+      try { await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* best-effort */ }
       process.stderr.write('[cortex] Stopped the running server so it will pick up your key on the next run.\n');
     }
   } catch { /* never block on the drain */ }
@@ -571,7 +579,7 @@ async function ensureServer() {
   // 2026-11-14 (m2 battery C5/C7): a server started BEFORE `cortex update` keeps serving the OLD harness — no USER.md slot, no new guards —
   // and nothing said so. Compare versions; by default restart a stale server (CORTEX_STALE_SERVER=warn|fail to change that).
   let sv, sp;
-  try { const h = (await (await fetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(3000) })).json())?.server; sv = h?.version; sp = h?.projectPath; } catch { /* treat as unknown */ }
+  try { const h = (await (await serverFetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(3000) })).json())?.server; sv = h?.version; sp = h?.projectPath; } catch { /* treat as unknown */ }
   const cv = cliVersion();
   const stale = isStaleServer(sv, cv);
   // a server bound to ANOTHER project would put this turn's memory, files and session there (m2 battery C4) — same policy as a stale one
@@ -584,7 +592,7 @@ async function ensureServer() {
   if (policy === 'warn') { process.stderr.write(`${msg} — continuing on the OLD server (CORTEX_STALE_SERVER=warn)\n`); return; }
   if (policy === 'fail') { process.stderr.write(`${msg} — refusing (CORTEX_STALE_SERVER=fail). Run: cortex --shutdown\n`); process.exit(2); }
   process.stderr.write(`${msg} — restarting it ${stale ? 'so this turn runs the installed version' : 'in this directory'}\n`);
-  try { await fetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* it may already be going */ }
+  try { await serverFetch(`${BASE_URL}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) }); } catch { /* it may already be going */ }
   // wait until the PORT is free, not just until /health stops answering: a server started while the old one still holds the socket hops to
   // port+1 (EADDRINUSE fallback) and this CLI would then talk to nothing (e2e 2026-11-14: new server on 4520, CLI said ready on 4519)
   const { createConnection } = await import('net');
@@ -598,7 +606,7 @@ async function ensureServer() {
   await startServer();
   // verify the server that answers is the one we wanted (version + project)
   try {
-    const h = (await (await fetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(3000) })).json())?.server;
+    const h = (await (await serverFetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(3000) })).json())?.server;
     if (isStaleServer(h?.version, cv) || wrongProject(h?.projectPath, process.env.PROJECT_PATH || process.cwd())) {
       process.stderr.write(`[cortex] after the restart ${BASE_URL} still answers as ${h?.version} in ${h?.projectPath} — stop it by hand: cortex --shutdown\n`); process.exit(2);
     }
@@ -607,7 +615,7 @@ async function ensureServer() {
 
 async function fetchJSON(path, options = {}, timeoutMs = 30000) {
   try {
-    const resp = await fetch(`${BASE_URL}${path}`, {
+    const resp = await serverFetch(`${BASE_URL}${path}`, {
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
       dispatcher: LONG_TIMEOUT_DISPATCHER,
@@ -698,9 +706,9 @@ async function run() {
     try {
       const viewPort = parseInt(BASE_PORT, 10) + 1;
       const viewUrl = `http://localhost:${viewPort}`;
-      const tmuxResp = await fetch(`${viewUrl}/api/tmux/sessions`, {
+      const tmuxResp = await serverFetch(`${viewUrl}/api/tmux/sessions`, {
         signal: AbortSignal.timeout(10000),
-      });
+      }, BASE_URL);
       if (!tmuxResp.ok) throw new Error(`HTTP ${tmuxResp.status}: ${await tmuxResp.text()}`);
       const resp = await tmuxResp.json();
       const sessions = resp.sessions || [];
@@ -854,7 +862,7 @@ async function run() {
   // turn on it fires SessionStart source=resume). No-op without hooks; an older server without the route is ignored.
   // Plain fetch, not fetchJSON: a timeout here must never exit before the answer is printed.
   try {
-    await fetch(`${BASE_URL}/sessions/current/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'oneshot' }),
+    await serverFetch(`${BASE_URL}/sessions/current/end`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'oneshot' }),
       signal: AbortSignal.timeout(120000), dispatcher: LONG_TIMEOUT_DISPATCHER });
   } catch { /* best-effort */ }
 
@@ -864,7 +872,7 @@ async function run() {
     // newest session — never fatal, the finished answer is always printed (a 30 s /sessions timeout used to exit and lose it).
     if (!data.sessionId) {
       try {
-        const resp = await fetch(`${BASE_URL}/sessions`, { signal: AbortSignal.timeout(30000), dispatcher: LONG_TIMEOUT_DISPATCHER });
+        const resp = await serverFetch(`${BASE_URL}/sessions`, { signal: AbortSignal.timeout(30000), dispatcher: LONG_TIMEOUT_DISPATCHER });
         const raw = resp.ok ? await resp.json() : null;
         const sessions = raw ? (raw.sessions || raw) : null;
         if (Array.isArray(sessions) && sessions.length > 0) data.sessionId = sessions[0].sessionId;

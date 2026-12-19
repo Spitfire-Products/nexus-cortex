@@ -65,6 +65,8 @@ if (process.stdout.isTTY) {
 // cwd/.env > packageRoot/.env > global ~/.cortex/.env (+ .local overrides), never
 // clobbering real injected env. A change to the loader lives in core, not here.
 const { bootstrapEnv } = await import('@nexus-cortex/core');
+// the server's credential (CORTEX_SERVER_TOKEN, or the token file for the port); a lean module, not the barrel
+const { serverHeaders } = await import('@nexus-cortex/core/config/serverToken.js');
 const { loadedFrom: envLoadedFrom } = bootstrapEnv(PKG_ROOT);
 
 // The name this process was invoked as (fuzzycortex, or whatever the bin link is called): the help the CLI prints names it, not "cortex".
@@ -202,7 +204,7 @@ function setupShutdownHandler() {
  */
 async function isServerRunning() {
   return new Promise((resolve) => {
-    const req = http.get(`${finalServerUrl}/health`, (res) => {
+    const req = http.get(`${finalServerUrl}/health`, { headers: serverHeaders(finalServerUrl) }, (res) => {
       resolve(res.statusCode === 200);
     });
 
@@ -353,10 +355,10 @@ async function createNewSession() {
       port: PORT,
       path: '/sessions/new',
       method: 'POST',
-      headers: {
+      headers: serverHeaders(PORT, {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(postData)
-      },
+      }),
       timeout: 5000
     };
 

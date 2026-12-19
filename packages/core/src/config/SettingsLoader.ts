@@ -21,6 +21,15 @@ import { applyFeaturePayload } from './featurePayload.js';
 /**
  * Result of a write operation
  */
+/** A setting name is an environment variable name. Anything else (a newline, regular-expression characters, `=`) never reaches a file or a RegExp. */
+export const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export function isValidEnvKey(key: unknown): key is string {
+  return typeof key === 'string' && key.length <= 128 && ENV_KEY_PATTERN.test(key);
+}
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&');
+}
+
 export interface WriteResult {
   success: boolean;
   error?: string;
@@ -318,6 +327,9 @@ export function writeEnvSetting(
 ): WriteResult {
   const envPath = path.join(projectPath, '.env');
 
+  if (!isValidEnvKey(key)) {
+    return { success: false, error: 'Invalid setting name: use letters, digits and "_" only', newValue: value };
+  }
   // Validate the setting if metadata exists
   const metadata = getSettingMetadata(key);
   if (metadata) {
@@ -354,7 +366,7 @@ export function writeEnvSetting(
   previousValue = env[key];
 
   // Check if key exists in file
-  const keyRegex = new RegExp(`^${key}=.*$`, 'm');
+  const keyRegex = new RegExp(`^${escapeRegExp(key)}=.*$`, 'm');
   const keyExists = keyRegex.test(content);
 
   // Quote value if it contains spaces or special characters
@@ -456,6 +468,9 @@ export function removeEnvSetting(
   key: keyof EnvironmentVariables
 ): WriteResult {
   const envPath = path.join(projectPath, '.env');
+  if (!isValidEnvKey(key)) {
+    return { success: false, error: 'Invalid setting name: use letters, digits and "_" only', newValue: '' };
+  }
   if (!fs.existsSync(envPath)) {
     return { success: true, newValue: '' }; // nothing to remove
   }
@@ -470,7 +485,7 @@ export function removeEnvSetting(
     return { success: true, newValue: '' }; // key not set — nothing to remove
   }
   // Drop the KEY=... line (allow leading whitespace); leave comments/other lines intact.
-  const keyLine = new RegExp(`^[ \\t]*${key}=.*(?:\\r?\\n)?`, 'm');
+  const keyLine = new RegExp(`^[ \\t]*${escapeRegExp(key)}=.*(?:\\r?\\n)?`, 'm');
   const newContent = content.replace(keyLine, '');
   try {
     fs.writeFileSync(envPath, newContent, 'utf-8');

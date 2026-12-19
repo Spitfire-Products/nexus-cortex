@@ -30,3 +30,6 @@ export * from './localBrowser.js';
 export { installConsoleRedaction, redactLogText } from './logRedaction.js';
 export * from './schedule.js';
 export * from './scheduleDraft.js';
+
+// 2026-12-19 headless server credential (token file / CORTEX_SERVER_TOKEN) + the loopback helpers the server and its clients share
+export * from './serverToken.js';

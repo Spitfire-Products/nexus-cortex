@@ -72,6 +72,8 @@ and web page reads via WebFetch. Web **search** and **browse** turn on when a se
 
 The server the CLI auto-starts persists in the background and **self-stops after 60s idle**. To run a long-lived, interactive server yourself, use `cortex-server` — it stays up until you stop it, and (being a real terminal) prompts for tool approval there.
 
+The server checks who is calling: the harness's own clients send a per-machine token automatically, a web page cannot reach it, and to reach it from another machine on purpose you set `CORTEX_SERVER_HOST`, `CORTEX_SERVER_AUTH=token` and `CORTEX_SERVER_TOKEN` — see [Who can reach the server](docs/user-guide.md#who-can-reach-the-server).
+
 ## Optional: local browser and desktop control
 
 Two add-on packages give the agent more reach. Neither is needed for coding work, and both are separately licensed (AGPL-3.0-only or

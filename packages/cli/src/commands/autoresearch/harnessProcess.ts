@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { HarnessRunner, HarnessRunResult } from '@nexus-cortex/core';
 import { getLongTimeoutDispatcher } from '../../utils/lazyDispatcher.js';
+import { serverFetch } from '../../utils/serverFetch.js';
 
 // undici's default headersTimeout (300s) kills graded runs against slow arms —
 // small self-hosted models routinely take 6-7 min per multi-tool task. Give the
@@ -28,7 +29,7 @@ export function serverRunner(serverUrl: string, model: string | undefined): Harn
     async run(prompt: string, opts?: { model?: string }): Promise<HarnessRunResult> {
       const useModel = opts?.model ?? model;
       const started = Date.now();
-      const resp = await fetch(`${serverUrl}/v1/messages`, {
+      const resp = await serverFetch(`${serverUrl}/v1/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: useModel, messages: [{ role: 'user', content: prompt }] }),
@@ -142,7 +143,7 @@ export async function startServer(
   while (Date.now() < deadline) {
     if (exited) { throw new Error(`server (${dir}) exited before ready: ${stderr.slice(-400)}`); }
     try {
-      const r = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) });
+      const r = await serverFetch(`${url}/health`, { signal: AbortSignal.timeout(2000) });
       if (r.ok) return { url, stop };
     } catch { /* not up yet */ }
     await sleep(500);

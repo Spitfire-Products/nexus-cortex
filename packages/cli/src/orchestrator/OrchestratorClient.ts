@@ -16,6 +16,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import type { CortexOrchestrator, SubAgentEventCallback } from '@nexus-cortex/core';
 import { getLongTimeoutDispatcher } from '../utils/lazyDispatcher.js';
+import { withServerAuth } from '@nexus-cortex/core/config/serverToken.js';
 
 // Non-streaming server turns send headers only at completion; node fetch's
 // undici defaults (headersTimeout 300s) kill slow local-model turns as bare
@@ -129,6 +130,12 @@ export class OrchestratorClient {
    */
   setPreviewRenderer(renderer: (request: { toolName: string; toolInput: any; reason: string; timestamp: Date }) => void): void {
     this.options.previewRenderer = renderer;
+  }
+
+  /** Every request to the harness server goes through here so it carries the server's credential (CORTEX_SERVER_TOKEN, or the token file for the port). */
+  private authedFetch(url: string, init?: RequestInit): Promise<Response> {
+    const withAuth = withServerAuth(url, init);
+    return withAuth === undefined ? fetch(url) : fetch(url, withAuth);   // no token and no init: exactly `fetch(url)`, as before
   }
 
   /**
@@ -281,7 +288,7 @@ export class OrchestratorClient {
     }
 
     try {
-      const response = await fetch(`${this.serverUrl}/health`);
+      const response = await this.authedFetch(`${this.serverUrl}/health`);
       if (!response.ok) {
         throw new Error(`Server health check failed: ${response.status}`);
       }
@@ -379,7 +386,7 @@ export class OrchestratorClient {
    * Send message in server mode
    */
   private async sendMessageServer(content: string | any[], options: MessageOptions): Promise<any> {
-    const response = await fetch(`${this.serverUrl}/v1/messages`, {
+    const response = await this.authedFetch(`${this.serverUrl}/v1/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -521,7 +528,7 @@ export class OrchestratorClient {
       return;
     }
 
-    const response = await fetch(`${this.serverUrl}/sessions/new`, {
+    const response = await this.authedFetch(`${this.serverUrl}/sessions/new`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -559,7 +566,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       await this.orchestrator.switchModel(modelId, { reason });
     } else {
-      const response = await fetch(`${this.serverUrl}/sessions/current/model`, {
+      const response = await this.authedFetch(`${this.serverUrl}/sessions/current/model`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ modelId, reason })
@@ -593,7 +600,7 @@ export class OrchestratorClient {
         throw new Error('No active session');
       }
 
-      const response = await fetch(`${this.serverUrl}/sessions/${sessionId}/cache/metrics`);
+      const response = await this.authedFetch(`${this.serverUrl}/sessions/${sessionId}/cache/metrics`);
       if (!response.ok) {
         throw new Error('Failed to fetch cache metrics');
       }
@@ -649,7 +656,7 @@ export class OrchestratorClient {
         context: m.source === 'default' ? `default (no autoApprove in ${globalUiConfigPath()})` : `${globalUiConfigPath()} (${m.source})`,
       };
     }
-    const response = await fetch(`${this.serverUrl}/approval/mode`);
+    const response = await this.authedFetch(`${this.serverUrl}/approval/mode`);
     if (!response.ok) {
       throw new Error('Failed to get approval mode');
     }
@@ -679,7 +686,7 @@ export class OrchestratorClient {
         path: file,
       };
     }
-    const response = await fetch(`${this.serverUrl}/approval/mode`, {
+    const response = await this.authedFetch(`${this.serverUrl}/approval/mode`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ autoApproveActions: autoApprove })
@@ -697,7 +704,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       await this.orchestrator.enableYoloMode();
     } else {
-      const response = await fetch(`${this.serverUrl}/approval/yolo/enable`, {
+      const response = await this.authedFetch(`${this.serverUrl}/approval/yolo/enable`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
@@ -714,7 +721,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       await this.orchestrator.disableYoloMode();
     } else {
-      const response = await fetch(`${this.serverUrl}/approval/yolo/disable`, {
+      const response = await this.authedFetch(`${this.serverUrl}/approval/yolo/disable`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
@@ -806,7 +813,7 @@ export class OrchestratorClient {
       const { listProfilePolicies } = await import('@nexus-cortex/core');
       return listProfilePolicies(root, profile);
     } else {
-      const response = await fetch(`${this.serverUrl}/permissions/policies`);
+      const response = await this.authedFetch(`${this.serverUrl}/permissions/policies`);
       if (!response.ok) {
         throw new Error('Failed to get policies');
       }
@@ -825,7 +832,7 @@ export class OrchestratorClient {
       const url = sessionId
         ? `${this.serverUrl}/permissions/audit/${sessionId}`
         : `${this.serverUrl}/permissions/audit`;
-      const response = await fetch(url);
+      const response = await this.authedFetch(url);
       if (!response.ok) {
         throw new Error('Failed to get audit log');
       }
@@ -841,7 +848,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       return await this.orchestrator.getAuditStatistics();
     } else {
-      const response = await fetch(`${this.serverUrl}/permissions/audit/statistics`);
+      const response = await this.authedFetch(`${this.serverUrl}/permissions/audit/statistics`);
       if (!response.ok) {
         throw new Error('Failed to get audit statistics');
       }
@@ -856,7 +863,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       return await this.orchestrator.getAllDeniedOperations();
     } else {
-      const response = await fetch(`${this.serverUrl}/permissions/denied`);
+      const response = await this.authedFetch(`${this.serverUrl}/permissions/denied`);
       if (!response.ok) {
         throw new Error('Failed to get denied operations');
       }
@@ -877,7 +884,7 @@ export class OrchestratorClient {
       const { grantToolInProfile } = await import('@nexus-cortex/core');
       return grantToolInProfile(root, profile, toolName);
     } else {
-      const response = await fetch(`${this.serverUrl}/permissions/tool/${toolName}`, {
+      const response = await this.authedFetch(`${this.serverUrl}/permissions/tool/${toolName}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'grant' })
@@ -899,7 +906,7 @@ export class OrchestratorClient {
       const { revokeToolInProfile } = await import('@nexus-cortex/core');
       return revokeToolInProfile(root, profile, toolName);
     } else {
-      const response = await fetch(`${this.serverUrl}/permissions/tool/${toolName}`, {
+      const response = await this.authedFetch(`${this.serverUrl}/permissions/tool/${toolName}`, {
         method: 'DELETE'
       });
       if (!response.ok) {
@@ -915,7 +922,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       this.orchestrator.registerPolicy(policy);
     } else {
-      const response = await fetch(`${this.serverUrl}/permissions/policies`, {
+      const response = await this.authedFetch(`${this.serverUrl}/permissions/policies`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ policy })
@@ -933,7 +940,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       return this.orchestrator.unregisterPolicy(policyName);
     } else {
-      const response = await fetch(`${this.serverUrl}/permissions/policies/${policyName}`, {
+      const response = await this.authedFetch(`${this.serverUrl}/permissions/policies/${policyName}`, {
         method: 'DELETE'
       });
       if (!response.ok) {
@@ -951,7 +958,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       return await this.orchestrator.createCheckpoint({ description: name });
     } else {
-      const response = await fetch(`${this.serverUrl}/checkpoints`, {
+      const response = await this.authedFetch(`${this.serverUrl}/checkpoints`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name })
@@ -967,7 +974,7 @@ export class OrchestratorClient {
     if (this.mode === 'direct' && this.orchestrator) {
       return this.orchestrator.listCheckpoints();
     } else {
-      const response = await fetch(`${this.serverUrl}/checkpoints`);
+      const response = await this.authedFetch(`${this.serverUrl}/checkpoints`);
       const result = await response.json();
       return result.checkpoints || [];
     }
@@ -1026,7 +1033,7 @@ export class OrchestratorClient {
       }));
     } else {
       // Server mode - HTTP API call
-      const response = await fetch(`${this.serverUrl}/models`);
+      const response = await this.authedFetch(`${this.serverUrl}/models`);
       if (!response.ok) {
         throw new Error('Failed to fetch models');
       }
@@ -1049,7 +1056,7 @@ export class OrchestratorClient {
       const serverInfo = this.orchestrator.getMcpServerInfo();
       return { enabled: true, servers: serverInfo };
     } else {
-      const response = await fetch(`${this.serverUrl}/mcp/servers`);
+      const response = await this.authedFetch(`${this.serverUrl}/mcp/servers`);
       if (!response.ok) {
         throw new Error('Failed to fetch MCP servers');
       }
@@ -1084,7 +1091,7 @@ export class OrchestratorClient {
 
       return { sessions: [session] };
     } else {
-      const response = await fetch(`${this.serverUrl}/sessions`);
+      const response = await this.authedFetch(`${this.serverUrl}/sessions`);
       if (!response.ok) {
         throw new Error('Failed to fetch sessions');
       }
@@ -1124,7 +1131,7 @@ export class OrchestratorClient {
       };
     } else {
       const queryParams = grouped ? '?grouped=true' : '';
-      const response = await fetch(`${this.serverUrl}/tools${queryParams}`);
+      const response = await this.authedFetch(`${this.serverUrl}/tools${queryParams}`);
       if (!response.ok) {
         throw new Error('Failed to fetch tools');
       }
@@ -1147,7 +1154,7 @@ export class OrchestratorClient {
 
       return tool;
     } else {
-      const response = await fetch(`${this.serverUrl}/tools/${toolName}`);
+      const response = await this.authedFetch(`${this.serverUrl}/tools/${toolName}`);
       if (!response.ok) {
         if (response.status === 404) {
           throw new Error(`Tool '${toolName}' not found`);
@@ -1175,7 +1182,7 @@ export class OrchestratorClient {
       return model;
     } else {
       // Server mode - HTTP API call
-      const response = await fetch(`${this.serverUrl}/models/${modelId}`);
+      const response = await this.authedFetch(`${this.serverUrl}/models/${modelId}`);
       if (!response.ok) {
         if (response.status === 404) {
           throw new Error(`Model '${modelId}' not found`);
@@ -1213,7 +1220,7 @@ export class OrchestratorClient {
       }
     } else {
       // Server mode - HTTP API call
-      const response = await fetch(`${this.serverUrl}/mcp/servers/${serverName}/enable`, {
+      const response = await this.authedFetch(`${this.serverUrl}/mcp/servers/${serverName}/enable`, {
         method: 'POST'
       });
       if (!response.ok) {
@@ -1247,7 +1254,7 @@ export class OrchestratorClient {
       }
     } else {
       // Server mode - HTTP API call
-      const response = await fetch(`${this.serverUrl}/mcp/servers/${serverName}/disable`, {
+      const response = await this.authedFetch(`${this.serverUrl}/mcp/servers/${serverName}/disable`, {
         method: 'POST'
       });
       if (!response.ok) {
@@ -1276,7 +1283,7 @@ export class OrchestratorClient {
       return value;
     } else {
       // Server mode - HTTP API call
-      const response = await fetch(`${this.serverUrl}/config/${key}`);
+      const response = await this.authedFetch(`${this.serverUrl}/config/${key}`);
       if (!response.ok) {
         if (response.status === 404) {
           throw new Error(`Configuration key '${key}' not found`);
@@ -1308,7 +1315,7 @@ export class OrchestratorClient {
       process.env[key] = value;
     } else {
       // Server mode - HTTP API call
-      const response = await fetch(`${this.serverUrl}/config/${key}`, {
+      const response = await this.authedFetch(`${this.serverUrl}/config/${key}`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json'
@@ -1357,7 +1364,7 @@ export class OrchestratorClient {
         allSettings: safeSettings
       };
     } else {
-      const response = await fetch(`${this.serverUrl}/config`);
+      const response = await this.authedFetch(`${this.serverUrl}/config`);
       if (!response.ok) {
         throw new Error('Failed to get configuration');
       }
@@ -1373,7 +1380,7 @@ export class OrchestratorClient {
       const { SETTINGS_METADATA } = await import('@nexus-cortex/core');
       return SETTINGS_METADATA.map((s: any) => s.key);
     } else {
-      const response = await fetch(`${this.serverUrl}/config/keys`);
+      const response = await this.authedFetch(`${this.serverUrl}/config/keys`);
       if (!response.ok) {
         throw new Error('Failed to list config keys');
       }
@@ -1415,7 +1422,7 @@ export class OrchestratorClient {
         };
       });
     } else {
-      const response = await fetch(`${this.serverUrl}/system-messages`);
+      const response = await this.authedFetch(`${this.serverUrl}/system-messages`);
       if (!response.ok) {
         throw new Error('Failed to list system messages');
       }
@@ -1441,7 +1448,7 @@ export class OrchestratorClient {
 
       return readFileSync(messagePath, 'utf-8');
     } else {
-      const response = await fetch(`${this.serverUrl}/system-messages/${filename}`);
+      const response = await this.authedFetch(`${this.serverUrl}/system-messages/${filename}`);
       if (!response.ok) {
         throw new Error(`Failed to get system message: ${filename}`);
       }

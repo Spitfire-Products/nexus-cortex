@@ -6,6 +6,7 @@
 import { getCurrentVersion, runUpdate } from '../lifecycle/updateCheck.js';
 import { OPTIONAL_KINDS, OPTIONAL_PACKAGES, installedOptionalPackages, installedOptionalVersions, latestPublished, splitOptionalUpdates, runCortex, setupArgs } from '../lifecycle/optionalPackages.js';
 import { ThemeManager } from '../themes/ThemeManager.js';
+import { serverFetch } from '../utils/serverFetch.js';
 
 export async function updateCli(opts: { browser?: boolean; desktop?: boolean } = {}): Promise<void> {
   const theme = ThemeManager.getTheme();
@@ -57,9 +58,9 @@ export async function updateCli(opts: { browser?: boolean; desktop?: boolean } =
   // call starts the NEW one. The CLI's stale-server check (4.137.1) also catches it; this makes the update itself leave nothing old behind.
   const base = process.env.CORTEX_URL || `http://localhost:${process.env.PORT || '4000'}`;
   try {
-    const h = await fetch(`${base}/health`, { signal: AbortSignal.timeout(2000) });
+    const h = await serverFetch(`${base}/health`, { signal: AbortSignal.timeout(2000) });
     if (h.ok) {
-      await fetch(`${base}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) });
+      await serverFetch(`${base}/shutdown`, { method: 'POST', signal: AbortSignal.timeout(5000) });
       console.log(theme.colors.muted(`Stopped the running server on ${base} — the next cortex call starts the updated one.`));
     }
   } catch { /* no server running */ }

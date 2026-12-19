@@ -3,10 +3,20 @@
  * Exposes session CRUD operations and checkpoint management
  */
 import { Router, Request, Response } from 'express';
-import { isSessionStartSource } from '@nexus-cortex/core';
+import { isSessionStartSource, isValidSessionId } from '@nexus-cortex/core';
 import { getServerOrchestrator } from './messages.js';
 
 export const sessionsRouter = Router();
+
+// A session id names a file on disk, so every route that takes one refuses an id that is not letters, digits, `_` and `-`
+// (no `../`, no absolute path) before doing anything. The store checks again where the path is built.
+sessionsRouter.param('id', (_req: Request, res: Response, next, id: string) => {
+  if (!isValidSessionId(id)) {
+    res.status(400).json({ error: { type: 'invalid_request_error', message: 'Invalid session id' } });
+    return;
+  }
+  next();
+});
 
 /**
  * POST /sessions/new

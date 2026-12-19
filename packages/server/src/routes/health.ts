@@ -25,6 +25,15 @@ healthRouter.get('/health/config', (_req: Request, res: Response) => {
 });
 
 healthRouter.get('/health', (req: Request, res: Response) => {
+  // Without a credential the answer is only "up, and which version" (status + server.name + server.version): the project path,
+  // node version, model list and key flags are for a caller the server has identified (the auth middleware sets res.locals.cortexAuth;
+  // a router mounted without that middleware, as the unit tests do, answers in full).
+  const auth = res.locals?.cortexAuth as { credentialed?: boolean } | undefined;
+  if (auth && auth.credentialed === false) {
+    res.json({ status: 'healthy', server: { name: 'Nexus Cortex', version: SERVER_VERSION } });
+    return;
+  }
+
   const registry = new ModularModelRegistry();
   const modelIds = registry.listModels();
 

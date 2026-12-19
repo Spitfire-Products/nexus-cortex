@@ -6,6 +6,7 @@ import { Box, Text } from 'ink';
 import SelectInput from 'ink-select-input';
 import Spinner from 'ink-spinner';
 import { ThemeManager } from '@nexus-cortex/cli/dist/themes/ThemeManager.js';
+import { withServerAuth } from '@nexus-cortex/core/config/serverToken.js';
 
 interface SystemMessageBrowserProps {
   serverUrl?: string;
@@ -40,7 +41,7 @@ export const SystemMessageBrowser: React.FC<SystemMessageBrowserProps> = ({
   const fetchMessages = async () => {
     try {
       setLoading(true);
-      const response = await fetch(`${serverUrl}/system-messages`);
+      const response = await fetch(`${serverUrl}/system-messages`, withServerAuth(serverUrl));
 
       if (!response.ok) {
         throw new Error(`Failed to fetch system messages: ${response.statusText}`);
@@ -58,7 +59,7 @@ export const SystemMessageBrowser: React.FC<SystemMessageBrowserProps> = ({
 
   const fetchMessageDetail = async (id: string) => {
     try {
-      const response = await fetch(`${serverUrl}/system-messages/${id}`);
+      const response = await fetch(`${serverUrl}/system-messages/${id}`, withServerAuth(serverUrl));
 
       if (!response.ok) {
         throw new Error(`Failed to fetch message details: ${response.statusText}`);

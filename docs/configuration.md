@@ -202,6 +202,10 @@ Governs the `PRAgent` & `WorkspaceManager` tools and the `/v1/pr/*` routes. Inpu
 | `SHUTDOWN_GRACE_MS` | `10000` | Max ms to drain in-flight connections on shutdown (`0` = wait indefinitely). |
 | `ENABLE_DASHBOARD` | `false` | Eagerly start the sandbox+tmux dashboard (binds an extra port). Tools still start it lazily when needed. |
 | `DASHBOARD_PORT` | `4001` | Dashboard port (whether started eagerly or lazily). |
+| `CORTEX_SERVER_HOST` | `0.0.0.0` (changes to `127.0.0.1` in the next release) | The address the HTTP server listens on. A value that is not loopback prints a warning in the banner. The dashboard and the terminal window's websocket read it too and default to `127.0.0.1`. |
+| `CORTEX_SERVER_AUTH` | `loopback` (changes to `token` in the next release) | `token` = every route needs `Authorization: Bearer <token>` (except `GET /health`, which answers only status and version, and the signed PR webhook). `loopback` = also let in a plain request from this machine (loopback peer, no `Origin`, a loopback `Host` with the server's port). `off` = no token check; refused unless the bind is loopback. `/shutdown` and anything that changes permissions or the approval mode need the token in every mode but `off`. |
+| `CORTEX_SERVER_TOKEN` | a random token kept in `~/.cortex/server-<port>.token` (mode 0600) | The bearer token. Set it (16+ characters) when another machine or a container reaches the server on purpose. |
+| `CORTEX_SERVER_CORS_ORIGINS` | — (none) | Comma list of exact browser origins allowed to call the server. Unset = no CORS headers, and any request with an `Origin` header is refused (403). |
 
 #### Runtime flags & debug
 

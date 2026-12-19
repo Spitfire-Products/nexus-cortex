@@ -10,6 +10,25 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { Message, SessionMetadata } from './MessageTypes.js';
 
+/**
+ * A session id names a file (`<id>.jsonl`), so it may only be letters, digits, `_` and `-`: no `/`, no `..`, no absolute path.
+ * (Generated ids are UUIDs, optionally with a prefix such as `session_`.) The id reaches this store from HTTP routes and from
+ * `cortex --resume`, so it is checked at the one place a session path is built.
+ */
+export const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export function isValidSessionId(sessionId: unknown): sessionId is string {
+  return typeof sessionId === 'string' && sessionId.length > 0 && sessionId.length <= 200 && SESSION_ID_PATTERN.test(sessionId);
+}
+
+export class InvalidSessionIdError extends Error {
+  readonly code = 'INVALID_SESSION_ID';
+  constructor() {
+    super('Invalid session id: only letters, digits, "_" and "-" are allowed');
+    this.name = 'InvalidSessionIdError';
+  }
+}
+
 export interface JSONLHistoryStoreConfig {
   /**
    * Base directory for session storage
@@ -91,9 +110,12 @@ export class JSONLHistoryStore {
    * Get the file path for a session
    */
   getSessionPath(sessionId: string, workspacePath?: string): string {
+    if (!isValidSessionId(sessionId)) throw new InvalidSessionIdError();
     if (workspacePath) {
       // Normalize workspace path: /foo/bar -> -foo-bar
       const normalized = workspacePath.replace(/\//g, '-');
+      // a workspace of ".." (alone, or as a backslash-separated segment) must not climb out of the base directory either
+      if (normalized === '.' || normalized.split('\\').includes('..') || normalized.includes('\0')) throw new InvalidSessionIdError();
       return path.join(this.config.baseDir, normalized, `${sessionId}.jsonl`);
     }
 

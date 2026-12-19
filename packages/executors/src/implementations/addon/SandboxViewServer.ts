@@ -4,6 +4,8 @@ import { Server as SocketIOServer } from 'socket.io';
 import { broadcaster, type SandboxEvent } from './SandboxEventBroadcaster.js';
 import { CreateArtifactToolExecutor } from './CreateArtifactTool.js';
 import { ArtifactRegistry } from '../../utils/ArtifactRegistry.js';
+import { randomBytes } from 'crypto';
+import { resolveSideServerPolicy, checkSideServerRequest, isLoopbackBind, readServerToken, type SideServerPolicy } from '@nexus-cortex/core';
 
 /**
  * SandboxViewServer - Real-time sandbox viewing server
@@ -56,18 +58,53 @@ export class SandboxViewServer {
   private port: number = Number(process.env.DASHBOARD_PORT) || 4001;
   private isRunning: boolean = false;
 
+  // Where the credential for a non-loopback bind comes from (the headless server passes its own token); see policy().
+  private tokenSource?: () => string | undefined;
+
   private constructor() {
     this.app = express();
     this.httpServer = createServer(this.app);
     this.io = new SocketIOServer(this.httpServer, {
+      // No `*`: a page on another site must not read or drive the dashboard. The browser's own page is same-origin, so it needs no CORS
+      // header; origins listed in CORTEX_SERVER_CORS_ORIGINS get one. The refusal itself is allowRequest (below) and the HTTP guard.
       cors: {
-        origin: '*',
+        origin: (origin: string | undefined, cb: (err: Error | null, ok?: boolean) => void) => {
+          const allowed = resolveSideServerPolicy(process.env).allowedOrigins;
+          cb(null, origin !== undefined && allowed.includes(origin.toLowerCase()));
+        },
         methods: ['GET', 'POST']
-      }
+      },
+      // Every socket (polling handshake and websocket upgrade) passes the same check as an HTTP request: Origin, Host, token.
+      allowRequest: (req: any, cb: (err: string | null | undefined, success: boolean) => void) => {
+        const verdict = checkSideServerRequest(this.policy(), {
+          host: req.headers?.host,
+          origin: req.headers?.origin,
+          authorization: req.headers?.authorization,
+          apiKey: typeof req.headers?.['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
+        });
+        cb(verdict.ok ? null : verdict.message, verdict.ok);
+      },
     });
 
     this.setupRoutes();
     this.setupWebSocket();
+  }
+
+  /**
+   * The access rule for this server: bind loopback unless CORTEX_SERVER_HOST says otherwise; refuse another site's Origin and a
+   * rebinding Host name; demand the token when the bind is not loopback (a browser on another machine cannot send one in a page
+   * navigation, so reaching the dashboard from another machine is for scripts and tunnels in this release).
+   */
+  private policy(): SideServerPolicy {
+    const base = resolveSideServerPolicy(process.env);
+    if (isLoopbackBind(base.host)) return base;
+    // an unavailable token must deny everything, not allow everything: a random value nobody holds
+    return { ...base, token: this.tokenSource?.() ?? readServerToken(undefined) ?? randomBytes(24).toString('hex') };
+  }
+
+  /** The headless server gives the dashboard its own token (it lives in the same process). Call before start(). */
+  setAccess(opts: { getToken?: () => string | undefined }): void {
+    this.tokenSource = opts.getToken;
   }
 
   /**
@@ -110,6 +147,11 @@ export class SandboxViewServer {
     if (this.isRunning) {
       console.log(` View server already running on http://localhost:${this.port}`);
       return;
+    }
+
+    const bindPolicy = this.policy();
+    if (!isLoopbackBind(bindPolicy.host) && !(this.tokenSource?.() ?? readServerToken(undefined))) {
+      throw new Error(`The dashboard is bound to ${bindPolicy.host}, not loopback, and no server token is available: set CORTEX_SERVER_TOKEN (or CORTEX_SERVER_HOST=127.0.0.1)`);
     }
 
     // Dashboard port: DASHBOARD_PORT env wins, then the caller's arg, then 4001.
@@ -169,7 +211,7 @@ export class SandboxViewServer {
 
       this.httpServer.once('listening', onListening);
       this.httpServer.once('error', onError);
-      this.httpServer.listen(port, '0.0.0.0');
+      this.httpServer.listen(port, this.policy().host);
     });
   }
 
@@ -202,6 +244,18 @@ export class SandboxViewServer {
    * Setup HTTP routes
    */
   private setupRoutes(): void {
+    // Guard first: Origin (another site), Host (rebinding on a loopback bind), token (a non-loopback bind).
+    this.app.use((req: Request, res: Response, next) => {
+      const verdict = checkSideServerRequest(this.policy(), {
+        host: req.headers.host,
+        origin: req.headers.origin,
+        authorization: req.headers.authorization,
+        apiKey: typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined,
+      });
+      if (verdict.ok) { next(); return; }
+      res.status(verdict.status).json({ success: false, message: verdict.message });
+    });
+
     // Serve dashboard homepage
     this.app.get('/', (req: Request, res: Response) => {
       res.send(this.generateDashboardHTML());

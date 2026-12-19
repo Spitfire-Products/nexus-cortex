@@ -22,6 +22,7 @@ import {
 } from '@nexus-cortex/core';
 import { ThemeManager } from '../../themes/ThemeManager.js';
 import { findProjectRoot } from '../config/utils.js';
+import { serverFetch } from '../../utils/serverFetch.js';
 import { serverRunner } from './harnessProcess.js';
 import { commandRunner } from './commandRunner.js';
 
@@ -70,7 +71,7 @@ function normalizeToolProfile(raw: string | undefined): 'full' | 'lean' | 'bash-
  *  missing (older builds) — the caller must warn, not guess. */
 async function fetchServerToolProfile(serverUrl: string): Promise<'full' | 'lean' | 'bash-only' | 'bash-plus' | undefined> {
   try {
-    const resp = await fetch(`${serverUrl}/config/CORTEX_TOOL_PROFILE`, { signal: AbortSignal.timeout(5000) });
+    const resp = await serverFetch(`${serverUrl}/config/CORTEX_TOOL_PROFILE`, { signal: AbortSignal.timeout(5000) });
     if (!resp.ok) return undefined;
     const data: any = await resp.json();
     return typeof data?.value === 'string' ? normalizeToolProfile(data.value) : undefined;

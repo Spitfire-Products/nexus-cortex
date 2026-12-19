@@ -90,7 +90,8 @@
   <script>
     // Configuration
     const WS_PORT = 3001;
-    const WS_URL = `ws://localhost:${WS_PORT}`;
+    // same host and port as this page, with the token this page was opened with (the server refuses a websocket without it)
+    const WS_URL = 'ws://' + location.host + '/?token=' + encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
 
     // UI elements
     const indicator = document.getElementById('connection-indicator');

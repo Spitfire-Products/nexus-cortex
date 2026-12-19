@@ -3,6 +3,7 @@
  * Handles communication with localhost:4000 server
  */
 import { getLongTimeoutDispatcher } from '../utils/lazyDispatcher.js';
+import { withServerAuth } from '@nexus-cortex/core/config/serverToken.js';
 
 // Non-streaming turns return headers only when the FULL turn completes, so
 // node fetch's built-in undici defaults (headersTimeout 300s) abort any slow
@@ -69,6 +70,12 @@ export class CortexClient {
     this.baseUrl = baseUrl;
   }
 
+  /** Every request to the harness server carries its credential (CORTEX_SERVER_TOKEN, or the token file for the port in the URL). */
+  private authedFetch(url: string, init?: RequestInit): Promise<Response> {
+    const withAuth = withServerAuth(url, init);
+    return withAuth === undefined ? fetch(url) : fetch(url, withAuth);   // no token and no init: exactly `fetch(url)`, as before
+  }
+
   /**
    * Send a non-streaming message
    */
@@ -76,7 +83,7 @@ export class CortexClient {
     messages: Message[],
     options: SendMessageOptions = {}
   ): Promise<any> {
-    const response = await fetch(`${this.baseUrl}/v1/messages`, {
+    const response = await this.authedFetch(`${this.baseUrl}/v1/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -106,7 +113,7 @@ export class CortexClient {
     messages: Message[],
     options: SendMessageOptions = {}
   ): AsyncGenerator<StreamEvent> {
-    const response = await fetch(`${this.baseUrl}/v1/messages`, {
+    const response = await this.authedFetch(`${this.baseUrl}/v1/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -167,7 +174,7 @@ export class CortexClient {
    * List all available models
    */
   async listModels(): Promise<ModelInfo[]> {
-    const response = await fetch(`${this.baseUrl}/models`);
+    const response = await this.authedFetch(`${this.baseUrl}/models`);
 
     if (!response.ok) {
       throw new Error('Failed to fetch models');
@@ -181,7 +188,7 @@ export class CortexClient {
    * Check server health
    */
   async health(): Promise<any> {
-    const response = await fetch(`${this.baseUrl}/health`);
+    const response = await this.authedFetch(`${this.baseUrl}/health`);
 
     if (!response.ok) {
       throw new Error('Health check failed');
@@ -194,7 +201,7 @@ export class CortexClient {
    * Get approval mode status
    */
   async getApprovalMode(): Promise<ApprovalMode> {
-    const response = await fetch(`${this.baseUrl}/v1/approval-mode`);
+    const response = await this.authedFetch(`${this.baseUrl}/v1/approval-mode`);
 
     if (!response.ok) {
       throw new Error('Failed to get approval mode');
@@ -207,7 +214,7 @@ export class CortexClient {
    * Set approval mode
    */
   async setApprovalMode(autoApproveActions: boolean): Promise<any> {
-    const response = await fetch(`${this.baseUrl}/v1/approval-mode`, {
+    const response = await this.authedFetch(`${this.baseUrl}/v1/approval-mode`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -228,7 +235,7 @@ export class CortexClient {
    */
   async get(path: string): Promise<any> {
     const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`;
-    const response = await fetch(url);
+    const response = await this.authedFetch(url);
 
     if (!response.ok) {
       const error: any = await response.json().catch(() => ({}));
@@ -243,7 +250,7 @@ export class CortexClient {
    */
   async post(path: string, body: any): Promise<any> {
     const url = path.startsWith('http') ? path : `${this.baseUrl}${path}`;
-    const response = await fetch(url, {
+    const response = await this.authedFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
