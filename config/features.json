@@ -2079,6 +2079,33 @@
         "kind": "value"
       }
     },
+    "CORTEX_SERVER_AUTH": {
+      "defaultValue": "loopback",
+      "rules": [],
+      "meta": {
+        "what": "Who the headless server lets in. token = every route except the open ones needs the bearer token; loopback = as token, and a plain request from a program on this machine is also accepted without it; off = no token check (refused unless the server is bound to loopback). The default changes to token in a coming release",
+        "group": "Headless server access (who can reach the server and with what credential)",
+        "kind": "value"
+      }
+    },
+    "CORTEX_SERVER_CORS_ORIGINS": {
+      "defaultValue": "(unset — none)",
+      "rules": [],
+      "meta": {
+        "what": "Comma list of exact browser origins (scheme://host[:port]) allowed to call the server from a web page. Unset = none: no CORS headers, and a request that carries an Origin header is refused",
+        "group": "Headless server access (who can reach the server and with what credential)",
+        "kind": "value"
+      }
+    },
+    "CORTEX_SERVER_HOST": {
+      "defaultValue": "0.0.0.0",
+      "rules": [],
+      "meta": {
+        "what": "The address the headless server listens on. 0.0.0.0 = every network interface; 127.0.0.1 = this machine only. The banner prints a warning whenever the address is not loopback. The default changes to 127.0.0.1 in a coming release; set it explicitly to keep reaching the server from another machine (and pair that with CORTEX_SERVER_AUTH=token and a CORTEX_SERVER_TOKEN)",
+        "group": "Headless server access (who can reach the server and with what credential)",
+        "kind": "value"
+      }
+    },
     "CORTEX_SLASH_COMMAND_HINT": {
       "defaultValue": true,
       "rules": [],
