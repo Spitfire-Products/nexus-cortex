@@ -92,6 +92,7 @@ export {
   findOnPath,
   sanitizeForTerminal,
   LIBRARIAN_NOT_INSTALLED,
+  LIBRARIAN_NO_COMMAND,
   ASK_USAGE,
   type AskRequest,
   type AskResult,
@@ -111,6 +112,7 @@ export {
 // The same pass-through for both optional surfaces (`cortex ontology detect|connect|approve|remove|sources` too)
 export {
   runSurfaceSetup,
+  librarianMissingText,
   buildSurfaceSetupArgs,
   isSurfaceSetupVerb,
   SURFACE_SETUP_VERBS,

@@ -29,8 +29,8 @@ jobs:
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24.22.1   # 2026-10-24: Node 20 EOL; ci.yml proved npm 11.19.1 installs cleanly on 24.22.1 (run 40143731776)
       - name: Install deps
@@ -70,12 +70,12 @@ jobs:
       # No browser tests here, so skip it.
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Pin EXACT node so its bundled npm is 10.8.2 — the runner's newer npm intermittently
       # aborts `npm ci` ("Exit handler never called!"), unlinking bins so the build falls
       # through to the runner's global tsc 6.x (TS5107). A `npm install -g npm@…` step does
       # not change the npm the next step runs.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24.22.1   # 2026-10-24: Node 20 EOL; ci.yml proved npm 11.19.1 installs cleanly on 24.22.1 (run 40143731776)
       # `npm ci` reify intermittently aborts on this runner with "Exit handler never

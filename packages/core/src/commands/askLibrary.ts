@@ -17,6 +17,8 @@ export type { AskResult, AskRunOptions };
 
 export const LIBRARIAN_BIN = 'nexus-librarian';
 export const LIBRARIAN_NOT_INSTALLED = 'The librarian package is not installed. Install it with: npm install -g @nexus-cortex/librarian  (then point it at a folder of documents: cortex librarian add <folder>, or ask the agent to)';
+/** The package IS installed (it resolves beside nexus-cortex) but its command is not on PATH: say that, not "not installed", and how to fix it. */
+export const LIBRARIAN_NO_COMMAND = 'The librarian package is installed, but its command (nexus-librarian) is not on your PATH, so this command cannot run it. Add npm\'s global bin directory to your PATH (the "bin" folder under the output of: npm prefix -g; on Windows, that folder itself), or install the package globally with: cortex librarian install';
 export const ASK_USAGE = 'usage: /ask [--search] [--all | --corpus <id>] [-k <n>] <question>';
 
 export interface AskRequest {

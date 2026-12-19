@@ -16,7 +16,7 @@ triggers:
 
 # The librarian (`@nexus-cortex/librarian`)
 
-It answers questions from the user's own document folders (Markdown, text, reStructuredText, AsciiDoc, HTML) with numbered citations (file › heading : lines). It runs on the user's machine, needs no model
+It answers questions from the user's own document folders (Markdown, text, reStructuredText, AsciiDoc, HTML, Word, Excel, CSV, and PDF files with a text layer) with numbered citations (file › heading : lines). It runs on the user's machine, needs no model
 (the answer is the best sentences of the best passages), and changes nothing in the user's folders. It is a separate, optional package (AGPL-3.0-only or commercial licence).
 It has two faces: the user's commands (`cortex ask`, `/ask`, `cortex librarian …`) and the agent's tools (`corpus_*`).
 
@@ -69,10 +69,10 @@ the line is `The built-in nexus-cortex docs also match this question (<file>): a
 
 ```
 Preview (nothing written): /work/handbook would become corpus "handbook"
-  1 files, 2 passages, 1 KB   (types .md .mdx .txt .rst .adoc .html .htm)
+  1 files, 2 passages, 1 KB   (types .md .mdx .txt .rst .adoc .html .htm .docx .xlsx .pdf .csv .tsv)
   skipped: 0 ignored, 0 secret-looking, 0 over 2 MB
   would register in ~/.cortex/corpora.json (global)
-  not indexed — unsupported type: 1 .docx, 1 .pdf; this version reads .md .mdx .txt .rst .adoc .html .htm (PDF, Word and Excel text is not extracted yet: export those to .md or .txt to include them)
+  not indexed — unsupported type: 1 .doc, 1 .pptx; this version reads .md .mdx .txt .rst .adoc .html .htm .docx .xlsx .pdf .csv .tsv (legacy Office, PowerPoint and OpenDocument files are not read: save them as .docx, .xlsx or .pdf)
   would be searched from: only from inside /work/handbook (a question asked from another directory skips it) — from /elsewhere a question still searches: cortex-docs
   from elsewhere: --everywhere at add time (or later: nexus-librarian scope handbook --everywhere), --corpus handbook for one question, or --all
 ```
@@ -148,7 +148,7 @@ Rules for the agent: quote the file and lines you rely on; when a search finds n
 
 `provider`, `baseUrl` and `model` must all be present, else the answer stays extractive (no message). `apiKeyEnv` is the NAME of an environment variable, never the key: it is read when a question runs and sent as `Authorization: Bearer …`. If `apiKeyEnv` is left out, or names a variable that is not set, no Authorization header is sent (right for a local server; a hosted one answers 401). The model sees only the numbered passages (at most `maxContextChars`, default 9000) and is told to cite `[n]`. Any failure (unreachable, HTTP error, empty reply, 60 s timeout) falls back to the extracted sentences with a `(note)` line saying why; it never fails the question. Answers made this way come back with `answer.mode: "model"`.
 
-**Formats.** A folder with none of these types (only PDFs / Word / Excel) is never a silent "0 files": the dry run prints `NOTHING TO INDEX` plus the unsupported types and exits 3, a real `add` is refused (exit 3) and registers nothing unless `--force`. Office lock files (`~$…`) are skipped silently. Read: `.md .mdx .txt .rst .adoc .html .htm` (HTML tags stripped). **PDF, Word (.doc/.docx), Excel and every other type are NOT extracted in 0.1.x** — `add`, `refresh` and `status` count them by extension ("not indexed …"); tell the user to export them to `.md`/`.txt` first. **Recipe** (a PDF or Word file becomes text beside the original; the library then indexes the `.txt`): `pdftotext -layout report.pdf report.txt` (poppler), `pandoc -t plain spec.docx -o spec.txt` (or `-t markdown` to keep headings, which makes better passages), and for a spreadsheet "Save as" CSV or text in the application, or `libreoffice --headless --convert-to csv sheet.xlsx`. Scanned pages and handwriting have no text layer: they need OCR first. A question picks the new files up by itself (`cortex librarian refresh` does it at once); `status` keeps listing the originals under "not indexed" — that is expected, the exported text is what is indexed. The recipe commands belong to those programs (poppler, pandoc, LibreOffice), not to the librarian; use whichever the user has. Skipped always: dot-folders, `node_modules`, `dist`, `build`, git-ignored files, symlinks, files over 2 MB, secret-looking names (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `secrets*` …; name only: a password inside an ordinarily named file is indexed).
+**Formats.** A folder with none of the readable types is never a silent "0 files": the dry run prints `NOTHING TO INDEX` plus the unsupported types and exits 3, a real `add` is refused (exit 3) and registers nothing unless `--force`. Office lock files (`~$…`) are skipped silently. Read: text, Markdown, reStructuredText, AsciiDoc and HTML (tags stripped), Word (`.docx`), Excel (`.xlsx`), CSV / TSV, and PDF files that carry a text layer. Word, Excel, CSV and PDF files are read once, at `add` / `refresh` / `nexus-librarian index <id>`, never during a question; if files are new or changed and not read yet, the answer says how many and names that command. Citations name the place in the original (`Quality Manual.pdf, p.7`, `Work Instruction 14.docx › 4 Calibration › 4.2 Gauges`, `Parts List.xlsx › Parts!A12:F18`). Reading a PDF needs Node.js 22 or newer. **No OCR:** a scanned page or handwriting has no text layer, is not indexed, and `status` / `doctor` count it as unindexed and say coverage is not complete — tell the user, do not claim the library says nothing about it. Old binary Office files (`.doc`, `.xls`, `.ppt`), `.pptx` and OpenDocument files are not read: they are listed under "not indexed"; have the user save them as `.docx`, `.xlsx` or `.pdf`. A library registered earlier keeps its own type list: add `.docx .xlsx .pdf .csv` to its `extensions`, then run `nexus-librarian index <id>`. Optional: Word page numbers from a PDF copy (needs LibreOffice) and per-document metadata for `documents`; both are set in `corpora.json` (see the package README). Skipped always: dot-folders, `node_modules`, `dist`, `build`, git-ignored files, symlinks, files over 2 MB, secret-looking names (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*`, `secrets*` …; name only: a password inside an ordinarily named file is indexed).
 **Refused folders:** the filesystem root, the home folder itself, `~/.ssh ~/.gnupg ~/.aws ~/.kube ~/.docker ~/.azure ~/.password-store ~/.config/gcloud ~/.cortex` (the first are credentials and keys; `~/.cortex` is the harness's own data — the registry `corpora.json` lives there, and so do the secrets vault, the sessions and the librarian's own indexes, so a library over it would index its own state and the harness's secrets), system folders (`/etc /usr/bin /var/lib …` and bare `/usr /var /opt /tmp /mnt /srv /home`). Pick a folder inside the home.
 **Sizing.** 5,000 files, 200 MB of text, 2 MB per file, 40 directory levels; over it `add` stops (exit 3) unless `--force`. Every question re-checks the folder (changed files only are re-read), so there is no routine refresh.
 **Search.** Words (BM25) always; plus meaning when the `sgrep` program is installed (`cortex tools status`, `cortex tools install`; `SGREP` names a path); a meaning search slower than 8 s (`LIBRARIAN_SGREP_TIMEOUT_MS`) is dropped for that question. `nexus-librarian doctor` says which libraries use words only. Agent searches run in a worker thread (`LIBRARIAN_NO_WORKER=1` turns that off; `LIBRARIAN_WORKER_TIMEOUT_MS`, default 30000).
@@ -178,13 +178,14 @@ Libraries whose folder contains where you are are all searched, the deepest firs
 2. Project documents stay folder-scoped: `cortex librarian add ./docs` from inside the project; they answer only there.
 3. Give the agent the tools: `cortex librarian enable`, restart. Sub-agents and scheduled runs are read-only automatically.
 4. After a big reorganisation: `cortex librarian refresh`, then `nexus-librarian doctor --all`.
-5. Check coverage once: `cortex librarian status` — the "not indexed (file types …)" line shows what PDFs and Word files were left out.
+5. Check coverage once: `cortex librarian status` — the "not indexed" lines show which file types were left out and how many PDF pages had no text layer.
 
 ## 8. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
 | "The librarian package is not installed." | `cortex librarian install`; then `cortex librarian status` (package beside nexus-cortex = agent tools; program on PATH = `/ask`) |
+| "The librarian package is installed, but its command (nexus-librarian) is not on your PATH" | add npm's global bin directory to PATH (the `bin` folder under `npm prefix -g`), or run `cortex librarian install` |
 | a library you added is never cited | it is out of scope here: read the `Not searched from here` line; `--all`, `--corpus <id>`, or `scope <id> --everywhere` |
 | `No passage in <libs> matches` | rephrase with the document's words; check `Searched:` names the right library; `nexus-librarian doctor` |
 | answers include unrelated manuals | a hand-written library with no root is searched from every directory (`scope` marks it); or a better library was not searched — read the `A better match` line |
@@ -195,7 +196,7 @@ Libraries whose folder contains where you are are all searched, the deepest firs
 
 ## 9. Do not
 
-- Do not claim a PDF or Word file is searchable: it is not indexed in 0.1.x (look at `status` for the count).
+- Do not claim every page of every file is searchable: a scanned PDF page (no text layer) and the legacy formats (`.doc`, `.xls`, `.ppt`, `.pptx`) are not indexed; `status` counts them.
 - Do not add the home folder, `~`, `/`, or a system folder; do not use `--force` without the user's agreement; do not call `corpus_add` without `dry_run: true` first.
 - Do not edit `~/.cortex/librarian/*/index.json`; do not hand-write `root`/`addedAt` — use `add` / `scope`.
 - Do not answer a question about the user's documents from memory when `corpus_answer` is available; do not conclude "the documents do not say" before checking `corpus_list` and `all: true`.

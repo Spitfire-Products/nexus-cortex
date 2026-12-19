@@ -6,7 +6,8 @@
  * binary printed and its exit code. Nothing here reaches a model provider.
  */
 import { runOptionalBinary, type AskRunOptions, type BinaryRun } from './runOptionalBinary.js';
-import { LIBRARIAN_BIN, LIBRARIAN_NOT_INSTALLED } from './askLibrary.js';
+import { LIBRARIAN_BIN, LIBRARIAN_NOT_INSTALLED, LIBRARIAN_NO_COMMAND } from './askLibrary.js';
+import { localLibrarianPackageDir } from '../config/localLibrarian.js';
 import { ONTOLOGY_BIN, ONTOLOGY_NOT_INSTALLED } from './askData.js';
 
 export type SetupSurface = 'librarian' | 'ontology';
@@ -30,9 +31,20 @@ export const SURFACE_SETUP_LIMITS: AskRunOptions = { timeoutMs: 10 * 60_000, max
 /** The argv handed to the binary: the verb, then the user's arguments exactly as typed. */
 export function buildSurfaceSetupArgs(verb: string, rest: string[]): string[] { return [verb, ...rest]; }
 
+export interface SurfaceSetupOptions extends AskRunOptions {
+  /** Injectable for tests: where the librarian package resolves from (default: beside nexus-cortex), or null for "not resolvable". */
+  packageDir?: () => string | null;
+}
+
+/** What to say when the librarian binary cannot be run: "not installed" only when the package is not there either; a package that resolves with no command on PATH gets its own, accurate text. */
+export function librarianMissingText(packageDir: () => string | null = localLibrarianPackageDir): string {
+  return packageDir() ? LIBRARIAN_NO_COMMAND : LIBRARIAN_NOT_INSTALLED;
+}
+
 /** Run `<bin> <verb> …rest` for the surface; never throws. */
-export function runSurfaceSetup(kind: SetupSurface, verb: string, rest: string[] = [], opts: AskRunOptions = {}): Promise<BinaryRun> {
-  const t = TARGET[kind];
+export function runSurfaceSetup(kind: SetupSurface, verb: string, rest: string[] = [], options: SurfaceSetupOptions = {}): Promise<BinaryRun> {
+  const { packageDir, ...opts } = options;
+  const t = kind === 'librarian' ? { ...TARGET.librarian, notInstalledText: librarianMissingText(packageDir) } : TARGET[kind];
   // Through the harness the ontology never shows or uses its built-in synthetic demo (same rule as /data and the agent tools).
   const env = kind === 'ontology' ? { ...(opts.env ?? process.env), ONTOLOGY_NO_DEMO: '1' } : opts.env;
   return runOptionalBinary({ bin: t.bin, args: buildSurfaceSetupArgs(verb, rest), notInstalledText: t.notInstalledText }, { ...SURFACE_SETUP_LIMITS, ...opts, ...(env ? { env } : {}) });

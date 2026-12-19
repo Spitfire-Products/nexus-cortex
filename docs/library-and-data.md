@@ -2,7 +2,7 @@
 
 Two optional features let you ask questions in plain language and get answers you can check.
 
-- **Ask the library** answers from your own documents (Markdown, text, HTML) and quotes the passages it used, with file, heading and line numbers.
+- **Ask the library** answers from your own documents (Markdown, text, HTML, Word, Excel, CSV and PDF files that carry a text layer) and quotes the passages it used, with the file and its heading, line, page or sheet range.
   It also answers questions about nexus-cortex itself from the manual that ships with it.
 - **Ask your data** answers questions about a database you connect, for example "total amount of orders by region". It shows the figure,
   the exact rows it read, the definitions it used and how it understood words such as "last month". It only reads.
@@ -163,7 +163,7 @@ The line `git ignore rules applied` appears when the folder is inside a git work
 |---|---|
 | `--id x` | The library's id (default: the folder name in kebab-case, made unique). Letters, digits, `.` `_` `-`, at most 63 characters |
 | `--title "…"` | A display name |
-| `--ext .md,.txt` | Which file types to read (default `.md .mdx .txt .rst .adoc .html .htm`) |
+| `--ext .md,.txt` | Which file types to read (default `.md .mdx .txt .rst .adoc .html .htm .docx .xlsx .pdf .csv .tsv`) |
 | `--exclude a,b` | Names, relative paths or `*` / `?` patterns to skip, on top of the built-in skips |
 | `--project` | Register in `<folder>/.cortex/corpora.json` instead of `~/.cortex/corpora.json`; it applies when you work from that folder. This is the one case that writes a file inside your folder |
 | `--everywhere` | Answer from every folder, not only from inside this one (for a company-wide library such as SOPs) |
@@ -171,10 +171,15 @@ The line `git ignore rules applied` appears when the folder is inside a git work
 | `--force` | Allow a folder over the size limit |
 | `--json` | Print the summary as JSON |
 
-**What is read.** Markdown, text, reStructuredText, AsciiDoc and HTML files (HTML tags are stripped, headings kept). The folder is only read; nothing in it is changed.
+**What is read.** Markdown, text, reStructuredText, AsciiDoc and HTML files (HTML tags are stripped, headings kept), Word files (`.docx`, also `.docm`, `.dotx`, `.dotm`; macros are never read or run), Excel files (`.xlsx`, also `.xlsm`), CSV and TSV files, and PDF files that carry a text layer. The folder is only read; nothing in it is changed.
 
-**File types it does not read.** Only the types above are indexed. PDF, Word (`.doc`, `.docx`), Excel and other formats are **not extracted in 0.1.x**; `add` (dry run and real), `refresh`, `status`, `doctor` and the `corpus_add` result count what was left out by extension
-(`not indexed — unsupported type: 191 .docx, 85 .pdf, 11 .xlsx; this version reads .md .mdx .txt .rst .adoc .html .htm (PDF, Word and Excel text is not extracted yet: export those to .md or .txt to include them)`) so you can see it. A folder with NONE of the readable types (a folder of only PDFs and Word files) prints `NOTHING TO INDEX …` on a dry run and exits 3; a real `add` is refused with the same list and **no empty library is registered** (`--force` registers it anyway). Office lock files (`~$report.docx`) are skipped silently as junk.
+Word, Excel, CSV and PDF files are read once, when you `add` the folder (and on `refresh`), never while you ask. A citation names the place in the original: `Quality Manual.pdf, p.7`, `Work Instruction 14.docx › 4 Calibration › 4.2 Gauges`, `Parts List.xlsx › Parts!A12:F18`. If files were added or changed and not read yet, an answer says so and names the command (`nexus-librarian index <id>`).
+Reading a PDF needs Node.js 22 or newer. There is no OCR: a scanned PDF page has no text layer, is not indexed, and is counted as unindexed in `status` and `doctor`, which then say the coverage is not complete. Password-protected and corrupt files are reported by name and never stop the run.
+Page numbers for Word files are an option: with LibreOffice installed and the `pdfCopy` setting on in `corpora.json`, each Word file is also rendered to a PDF copy and its passages are cited with the page of that copy (`Control of Documents.docx, p.3 (PDF copy)`); the Word file stays the document of record. See the package README for the setting.
+For controlled documents, the `metadata` setting reads each document's header (document number, revision, dates, approver, status) so that a search can filter on them. `cortex librarian documents [<id>]` lists a library's documents with those values (`--meta key=value`, `--sort field`, `--csv`, `--json`).
+
+**File types it does not read.** Old binary Office files (`.doc`, `.xls`, `.ppt`), PowerPoint (`.pptx`), OpenDocument files and other formats are not read; save them as `.docx`, `.xlsx` or `.pdf`. `add` (dry run and real), `refresh`, `status`, `doctor` and the `corpus_add` result count what was left out by extension
+(`not indexed — unsupported type: 14 .doc, 3 .pptx; this version reads .md .mdx .txt .rst .adoc .html .htm .docx .xlsx .pdf .csv .tsv (legacy Office, PowerPoint and OpenDocument files are not read: save them as .docx, .xlsx or .pdf)`) so you can see it. A folder with NONE of the readable types prints `NOTHING TO INDEX …` on a dry run and exits 3; a real `add` is refused with the same list and **no empty library is registered** (`--force` registers it anyway). Office lock files (`~$report.docx`) are skipped silently as junk.
 
 **What is skipped.** The summary counts each kind:
 
@@ -395,7 +400,7 @@ Ask the question again with the choice added: `cortex data --choose "waste=waste
 Words like "last month" are turned into dates by code, from today's date, and the answer prints the range it used. One metric is answered per question. Every figure is
 computed from the rows read; a model is never needed (an optional planner model, if you configure one in `ontology.json`, sees only the resolved definitions and never rows).
 
-### Trust, proposals and replay (ontology 0.2.0)
+### Trust, proposals and replay
 
 Every figure now says how far its definitions are vouched for, and what it came from. Under the headline you see `trust: certified | reviewed | draft` (the lowest level among the
 definitions the answer used; `draft` lists them) and a last line `from: tables orders; definitions entity order (reviewed), metric order_count (reviewed); revision 5 (hash 5ef689008438)`.
@@ -505,7 +510,7 @@ Everything `add` and `connect` do can also be written by hand. Read the effectiv
 | `paths` | | The folders searched |
 | `root` | | Written by `add`: the folder it was made from. A library with a `root` is searched by default only from inside it and is read by the safe scanner. Without a `root` (a hand-written entry) it is searched from every directory |
 | `everywhere` | `false` | `true` = searched from every directory (`add --everywhere`, `scope <id> --everywhere`) |
-| `extensions` | `.md .mdx .txt .rst .adoc .html .htm` (hand-written: `.md .mdx .txt .rst .html .htm`) | File types read. PDF / Word / Excel are not extracted |
+| `extensions` | `.md .mdx .txt .rst .adoc .html .htm .docx .xlsx .pdf .csv .tsv` (hand-written: `.md .mdx .txt .rst .html .htm`) | File types read. For a library already registered, add `.docx .xlsx .pdf .csv` here, then run `nexus-librarian index <id>` |
 | `exclude` | none | Names, paths or `*` `?` patterns to skip |
 | `semantic` | on | `false` = never use `sgrep` for this library (words only) |
 | `stem` | `true` when it has a `root`, else `false` | Fold simple word endings (`signs` = `sign`) |
@@ -591,6 +596,6 @@ still tries the data side and falls back to documents.
   of the conversation and goes to your model provider** like any other tool output. Turn the tools off (`cortex librarian disable`) for documents you do not want a provider to see.
 - **The index is a readable copy of your passages** under `~/.cortex/librarian`. Anyone who can read your home directory can read it. `cortex librarian remove <id> --delete-index` deletes it.
 - **Secret filtering is by name** (files) and by column name (databases), not by content.
-- **Limits.** A library: 5,000 files or 200 MB of text, 2,000,000 bytes per file, the listed file types only. A data source: 200 tables unless you name them, 100,000 rows per table read and 30 seconds per query; joins, grouping and sums
-  are done in code on the rows fetched, so very large tables need filters. One metric per question. Only SQLite files and SpacetimeDB databases. No stemming and no OCR, and a library answer is an extract of your text, not a new sentence.
-- **Status.** Both packages are version 0.1.1.
+- **Limits.** A library: 5,000 files or 200 MB of text, 2,000,000 bytes per file (a Word, Excel or PDF file is read up to 100 MB, its text is cut at 2,000 KB), the listed file types only. A data source: 200 tables unless you name them, 100,000 rows per table read and 30 seconds per query; joins, grouping and sums
+  are done in code on the rows fetched, so very large tables need filters. One metric per question. Only SQLite files and SpacetimeDB databases. No OCR (a scanned page is not read), and a library answer is an extract of your text, not a new sentence.
+- **Status.** Both are separate, optional packages. `cortex update` keeps an installed one current; `cortex librarian status` and `cortex ontology status` show what is installed.

@@ -6,10 +6,10 @@ import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { SURFACE_SETUP_VERBS, buildSurfaceSetupArgs, isSurfaceSetupVerb, runSurfaceSetup, SURFACE_SETUP_LIMITS } from '../surfaceSetup.js';
+import { SURFACE_SETUP_VERBS, buildSurfaceSetupArgs, isSurfaceSetupVerb, runSurfaceSetup, librarianMissingText, SURFACE_SETUP_LIMITS } from '../surfaceSetup.js';
 import { LIBRARIAN_SETUP_LIMITS, LIBRARIAN_SETUP_VERBS, buildLibrarianSetupArgs, isLibrarianSetupVerb, runLibrarianSetup } from '../librarianSetup.js';
 import { ONTOLOGY_NOT_INSTALLED } from '../askData.js';
-import { LIBRARIAN_NOT_INSTALLED } from '../askLibrary.js';
+import { LIBRARIAN_NOT_INSTALLED, LIBRARIAN_NO_COMMAND } from '../askLibrary.js';
 
 const posix = process.platform !== 'win32';
 let dir = '';
@@ -57,7 +57,17 @@ describe('runSurfaceSetup', () => {
   });
   it('not installed: each surface says how to install its own package (exit 2)', async () => {
     const o = await runSurfaceSetup('ontology', 'detect', [], { resolveBinary: () => null }); expect(o).toMatchObject({ ok: false, exitCode: 2 }); expect(o.text).toBe(ONTOLOGY_NOT_INSTALLED);
-    const l = await runSurfaceSetup('librarian', 'scope', [], { resolveBinary: () => null }); expect(l).toMatchObject({ ok: false, exitCode: 2 }); expect(l.text).toBe(LIBRARIAN_NOT_INSTALLED);
-    const d = await runSurfaceSetup('librarian', 'documents', [], { resolveBinary: () => null }); expect(d).toMatchObject({ ok: false, exitCode: 2 }); expect(d.text).toBe(LIBRARIAN_NOT_INSTALLED);
+    const l = await runSurfaceSetup('librarian', 'scope', [], { resolveBinary: () => null, packageDir: () => null }); expect(l).toMatchObject({ ok: false, exitCode: 2 }); expect(l.text).toBe(LIBRARIAN_NOT_INSTALLED);
+    const d = await runSurfaceSetup('librarian', 'documents', [], { resolveBinary: () => null, packageDir: () => null }); expect(d).toMatchObject({ ok: false, exitCode: 2 }); expect(d.text).toBe(LIBRARIAN_NOT_INSTALLED);
+  });
+  it('librarian: the package resolves but its command is not on PATH -> an accurate text (installed, not on PATH, how to fix it), still exit 2 and notInstalled', async () => {
+    const d = await runSurfaceSetup('librarian', 'documents', ['sops'], { resolveBinary: () => null, packageDir: () => '/somewhere/@nexus-cortex/librarian' });
+    expect(d).toMatchObject({ ok: false, exitCode: 2, notInstalled: true }); expect(d.text).toBe(LIBRARIAN_NO_COMMAND);
+    expect(d.text).toMatch(/package is installed, but its command \(nexus-librarian\) is not on your PATH/); expect(d.text).toMatch(/npm prefix -g/); expect(d.text).toMatch(/cortex librarian install/);
+    expect(d.text).not.toMatch(/is not installed/); expect(d.text).not.toMatch(/\/somewhere/);
+    expect(librarianMissingText(() => '/x')).toBe(LIBRARIAN_NO_COMMAND); expect(librarianMissingText(() => null)).toBe(LIBRARIAN_NOT_INSTALLED);
+  });
+  it('the ontology text does not change with the librarian package (an ontology run never reads the librarian package)', async () => {
+    const o = await runSurfaceSetup('ontology', 'detect', [], { resolveBinary: () => null, packageDir: () => '/x' }); expect(o.text).toBe(ONTOLOGY_NOT_INSTALLED);
   });
 });
