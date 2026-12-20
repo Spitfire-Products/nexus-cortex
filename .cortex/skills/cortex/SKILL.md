@@ -14,7 +14,7 @@ triggers:
 # Cortex — Nexus Cortex Headless Agent
 
 Global command: `cortex`
-Server: `http://localhost:4000` (auto-starts on first call, ~10s boot)
+Server: `http://127.0.0.1:4000` (auto-starts on first call, ~10s boot)
 Entry: `<repo-root>/packages/cli/bin/cortex.js`
 Server entry: `<repo-root>/packages/server/dist/index.js`
 Server log: `/tmp/cortex-server.log`
@@ -77,12 +77,14 @@ cortex --new "Search your conversation history for what we discussed about cachi
 
 ```bash
 # Non-streaming
-curl -s http://localhost:4000/v1/messages \
+curl -s http://127.0.0.1:4000/v1/messages \
+  -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \
   -H "Content-Type: application/json" \
   -d '{"model":"MODEL_ID","messages":[{"role":"user","content":"PROMPT"}]}'
 
 # Streaming (SSE)
-curl -s http://localhost:4000/v1/messages \
+curl -s http://127.0.0.1:4000/v1/messages \
+  -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \
   -H "Content-Type: application/json" \
   -d '{"model":"MODEL_ID","messages":[{"role":"user","content":"PROMPT"}],"stream":true}'
 ```
@@ -588,7 +590,7 @@ Add these to the path-verification table in the Testing section:
 # race. Match the real argv:
 pkill -9 -f "node dist/index.js"                        # stop (verify with ps!)
 ps -eo pid,args | grep "[d]ist/index.js"                # MUST be empty after
-curl -s http://localhost:4000/health                    # check
+curl -s http://127.0.0.1:4000/health                    # check
 tail -20 /tmp/cortex-server.log                     # debug
 ```
 
@@ -613,8 +615,8 @@ cd <repo-root>/packages/server && \
   setsid nohup node dist/index.js > /tmp/cortex-server.log 2>&1 < /dev/null &
 
 # Boot can take ~20s on a cold start (not 5s). Poll, don't fixed-sleep:
-for i in $(seq 1 30); do sleep 2; curl -sf http://localhost:4000/health >/dev/null && break; done
-curl -s http://localhost:4000/health | head -c 150
+for i in $(seq 1 30); do sleep 2; curl -sf http://127.0.0.1:4000/health >/dev/null && break; done
+curl -s http://127.0.0.1:4000/health | head -c 150
 ```
 
 Key env toggles for path testing:
@@ -747,10 +749,10 @@ ps -eo pid,args | grep "[d]ist/index.js" && echo "ZOMBIE — kill -9" || echo "c
 cd <repo-root>/packages/server && \
   DEBUG=true ENABLE_SERVER_SIDE_TOOLS=true CORTEX_MODE=stateless \
   setsid nohup node dist/index.js > /tmp/cortex-server.log 2>&1 < /dev/null &
-for i in $(seq 1 30); do sleep 2; curl -sf http://localhost:4000/health >/dev/null && break; done
+for i in $(seq 1 30); do sleep 2; curl -sf http://127.0.0.1:4000/health >/dev/null && break; done
 # isolation sanity-check: 2 identical probes must give DIFFERENT conversationId,
 # SAME inputTokens. If conversationId repeats or inputTokens grows → not isolated.
-curl -s http://localhost:4000/health | head -c 80
+curl -s http://127.0.0.1:4000/health | head -c 80
 
 # 2. Same prompt, parallel dispatch (do this in ONE tool-call message):
 #    Bash:  cortex --new --quiet -m grok-4-1-fast-reasoning "Read A and B, report X, Y, Z"

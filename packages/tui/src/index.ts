@@ -47,7 +47,7 @@ program
   .description('Nexus Cortex - Multi-provider LLM CLI (interactive)')
   .version('4.0.0');
 program
-  .option('--server <url>', 'Server URL', 'http://localhost:4000')
+  .option('--server <url>', 'Server URL', 'http://127.0.0.1:4000')
   .option('--debug', 'Enable debug logging')
   .option('--json', 'Output JSON format')
   .option('--no-color', 'Disable colored output');

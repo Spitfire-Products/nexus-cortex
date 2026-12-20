@@ -38,7 +38,7 @@ export const ConfigWizard: React.FC<ConfigWizardProps> = ({
       return ConfigManager.load();
     } catch {
       return {
-        serverUrl: 'http://localhost:4000',
+        serverUrl: 'http://127.0.0.1:4000',
         theme: 'default',
         timeout: 30000,
         maxRetries: 3,
@@ -113,13 +113,13 @@ export const ConfigWizard: React.FC<ConfigWizardProps> = ({
             <Box marginTop={1}>
               <SelectInput
                 items={[
-                  { label: 'http://localhost:4000 (default)', value: 'http://localhost:4000' },
-                  { label: 'http://localhost:3000', value: 'http://localhost:3000' },
-                  { label: 'http://localhost:5000', value: 'http://localhost:5000' },
-                  { label: 'http://localhost:8000', value: 'http://localhost:8000' },
+                  { label: 'http://127.0.0.1:4000 (default)', value: 'http://127.0.0.1:4000' },
+                  { label: 'http://127.0.0.1:3000', value: 'http://127.0.0.1:3000' },
+                  { label: 'http://127.0.0.1:5000', value: 'http://127.0.0.1:5000' },
+                  { label: 'http://127.0.0.1:8000', value: 'http://127.0.0.1:8000' },
                 ]}
                 onSelect={handleServerUrlSelect}
-                initialIndex={config.serverUrl === 'http://localhost:4000' ? 0 : 0}
+                initialIndex={config.serverUrl === 'http://127.0.0.1:4000' ? 0 : 0}
               />
             </Box>
           </Box>

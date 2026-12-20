@@ -94,10 +94,10 @@ cd "$CORTEX_ROOT/packages/server" && \   # CORTEX_ROOT = the nexus-cortex checko
   setsid nohup node dist/index.js > /tmp/omniclaude-server.log 2>&1 < /dev/null &
 
 # Poll for boot (~20s cold, not 5s)
-for i in $(seq 1 30); do sleep 2; curl -sf http://localhost:4000/health >/dev/null && break; done
+for i in $(seq 1 30); do sleep 2; curl -sf http://127.0.0.1:4000/health >/dev/null && break; done
 
 # Verify isolation: two identical probes must give DIFFERENT conversationId, SAME inputTokens
-curl -s http://localhost:4000/v1/messages -H "Content-Type: application/json" \
+curl -s http://127.0.0.1:4000/v1/messages -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" -H "Content-Type: application/json" \
   -d '{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"say hi"}],"max_tokens":50}' | python3 -c "import json,sys; r=json.load(sys.stdin); print(r.get('metadata',{}).get('conversationId','MISSING')[:8])"
 ```
 

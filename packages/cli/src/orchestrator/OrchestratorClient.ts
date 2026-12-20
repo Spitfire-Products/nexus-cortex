@@ -7,7 +7,7 @@
  *
  * Usage:
  *   const client = new OrchestratorClient({ mode: 'direct' });
- *   const client = new OrchestratorClient({ mode: 'server', serverUrl: 'http://localhost:4000' });
+ *   const client = new OrchestratorClient({ mode: 'server', serverUrl: 'http://127.0.0.1:4000' });
  */
 
 import { abortableStream } from './abortableStream.js';

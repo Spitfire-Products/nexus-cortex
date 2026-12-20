@@ -120,6 +120,60 @@ _PROC_WATCH = (
     "sleep 20; done ) >/dev/null 2>&1 & PROCWATCH=$!; "
 )
 
+# ---------------------------------------------------------------------------------------------------------------------
+# H — every HTTP call the adapter makes to its own cortex-server goes through this shell function (curl when present, node otherwise).
+#   H GET <url> [outfile]        H POST <url> <bodyfile> <outfile> <timeout_s>
+# THE SERVER'S CREDENTIAL (2026-12-19, headless-server access release): a server of 4.141.58+ wants `Authorization: Bearer <token>` on every
+# route except GET /health; the next default (auth=token) refuses a plain request from this box with 401. The token is, in this order:
+# $CORTEX_SERVER_TOKEN (an explicit token: the server then writes no file, so a stale file must not win), else the file the server wrote
+# before it printed "running on port N": ${CORTEX_HOME:-$HOME}/.cortex/server-<port>.token (port taken from the URL), else nothing
+# (an older server asks for none). It is only ever sent to localhost / 127.0.0.1, and curl gets it through a config line on stdin so it
+# never shows in a process list. A non-2xx answer is NOT a result: a POST keeps the body in <outfile>.error (diagnosis), leaves <outfile> absent and
+# returns 22, so the "NO RESPONSE" guard in run() fires; a GET writes nothing (curl -f behaviour, now also in the node branch).
+# Kept as a constant so bench/tests/test_server_auth_header.py runs the real text.
+_H_FUNC = r'''H() {
+  _hu="$2"; _ht=""
+  case "$_hu" in
+    http://localhost:*|http://127.0.0.1:*)
+      _ht="${CORTEX_SERVER_TOKEN:-}"
+      if [ -z "$_ht" ]; then
+        _hp=$(printf '%s' "$_hu" | sed -E 's#^http://[^/:]+:([0-9]+).*#\1#')
+        _hf="${CORTEX_HOME:-$HOME}/.cortex/server-$_hp.token"
+        [ -r "$_hf" ] && _ht=$(tr -d ' \r\n' < "$_hf" 2>/dev/null)
+      fi;;
+  esac
+  if command -v curl >/dev/null 2>&1; then
+    if [ "$1" = GET ]; then
+      if [ -n "$_ht" ]; then printf 'header = "Authorization: Bearer %s"\n' "$_ht" | curl -sf -K - "$2" ${3:+-o "$3"}
+      else curl -sf "$2" ${3:+-o "$3"}; fi
+    else
+      if [ -n "$_ht" ]; then _hc=$(printf 'header = "Authorization: Bearer %s"\n' "$_ht" | curl -sS -m "$5" -X POST "$2" -H 'Content-Type: application/json' -d @"$3" -o "$4.part" -w '%{http_code}' -K -)
+      else _hc=$(curl -sS -m "$5" -X POST "$2" -H 'Content-Type: application/json' -d @"$3" -o "$4.part" -w '%{http_code}'); fi
+      _hr=$?
+      case "$_hc" in
+        2??) mv -f "$4.part" "$4" 2>/dev/null; return $_hr;;
+        ''|000) [ -f "$4.part" ] && mv -f "$4.part" "$4"; return $_hr;;
+        *) rm -f -- "$4" 2>/dev/null; mv -f "$4.part" "$4.error" 2>/dev/null; echo "H: HTTP $_hc from $2 (body kept in $4.error)" >&2; return 22;;
+      esac
+    fi
+  else
+    _HT="$_ht" node -e '
+const [m,u,b,o,t]=process.argv.slice(1);const http=require("http");const fs=require("fs");
+const U=new URL(u);const body=m==="POST"?fs.readFileSync(b):null;
+const hd={};if(body){hd["Content-Type"]="application/json";hd["Content-Length"]=body.length;}
+if(process.env._HT)hd.Authorization="Bearer "+process.env._HT;
+const req=http.request({host:U.hostname,port:U.port,path:U.pathname+U.search,method:m,headers:hd},res=>{
+let d=[];res.on("data",c=>d.push(c));res.on("end",()=>{const out=Buffer.concat(d);const ok=res.statusCode>=200&&res.statusCode<300;
+if(ok){const dest=m==="POST"?o:b;if(dest)fs.writeFileSync(dest,out);process.exit(0);}
+if(m==="POST"&&o){try{fs.unlinkSync(o)}catch(e){}fs.writeFileSync(o+".error",out);}
+process.stderr.write("H: HTTP "+res.statusCode+" from "+u+"\n");process.exit(22);});});
+req.on("error",e=>{process.stderr.write(String(e)+"\n");process.exit(7)});
+if(t)req.setTimeout(Number(t)*1000,()=>{process.stderr.write("timeout\n");req.destroy();process.exit(28)});
+if(body)req.write(body);req.end();
+' "$@"
+  fi
+}; '''
+
 _SA_SNAPSHOT = (
     'SA="${TB2_SECOND_ATTEMPT:-0}"; [ "${MA:-0}" -ge 2 ] 2>/dev/null && SA=0; case "${CORTEX_SECOND_ATTEMPT:-}" in 1|true|on|TRUE|On|ON) SA=0; echo "[adapter] R194 second-attempt: LIBRARY chain active (CORTEX_SECOND_ATTEMPT) — adapter chain stands down" >> /logs/agent/nexus-cortex.txt;; esac; SG=/tmp/.cortex-attempts/shadow.git; G="git --git-dir=$SG --work-tree=$PWD -c user.email=bench@x -c user.name=bench -c core.quotepath=off"; '
     'if [ "$SA" = 1 ]; then mkdir -p /tmp/.cortex-attempts; rm -f /tmp/.cortex-attempts/a[0-9]*.json /tmp/.cortex-attempts/check[0-9]* /tmp/.cortex-attempts/rc[0-9]* /tmp/.cortex-attempts/attempt[0-9]*.tagged; '
@@ -1181,6 +1235,11 @@ class NexusCortex(BaseInstalledAgent):
             _v = os.environ.get(_k)
             if _v:
                 env[_k] = _v
+        # 2026-11-12 (operator: user installs get their own lever stack): the package may ship a USER profile as its default
+        # (user-fast / user-hybrid / user-careful: MCP injected, web on, LOCKED over .env files). A bench arm that names no profile
+        # runs the BENCH baseline `standard` — never the shipped user default — so baselines stay comparable across releases.
+        if not (env.get("CORTEX_PROFILE") or env.get("CORTEX_INTERACTIVE_PROFILE")):
+            env["CORTEX_PROFILE"] = "standard"
         _ff = (env.get("CORTEX_FEATURES_FILE") or "").strip()
         if _ff and "/" not in _ff:
             env["CORTEX_FEATURES_FILE"] = "/usr/local/share/cortex-features.json"
@@ -1333,17 +1392,9 @@ class NexusCortex(BaseInstalledAgent):
                 # H GET <url> [outfile] | H POST <url> <bodyfile> <outfile> <timeout_s>
                 # DSH-MINIMAL: materialize dsh's one-line system prompt where CORTEX_SYSTEM_PROMPT_FILE points.
                 '[ "${CORTEX_DSH_MINIMAL:-0}" = 1 ] && printf "You are a helpful software engineer assistant.\\n" > /tmp/dsh-system-prompt.md; '
-                "H() { if command -v curl >/dev/null 2>&1; then "
-                "  if [ \"$1\" = GET ]; then curl -sf \"$2\" ${3:+-o \"$3\"}; else curl -sS -m \"$5\" -X POST \"$2\" -H 'Content-Type: application/json' -d @\"$3\" -o \"$4\"; fi; "
-                "else node -e '"
-                "const [m,u,b,o,t]=process.argv.slice(1);const http=require(\"http\");const fs=require(\"fs\");"
-                "const U=new URL(u);const body=m===\"POST\"?fs.readFileSync(b):null;"
-                "const req=http.request({host:U.hostname,port:U.port,path:U.pathname+U.search,method:m,headers:body?{\"Content-Type\":\"application/json\",\"Content-Length\":body.length}:{}},res=>{"
-                "let d=[];res.on(\"data\",c=>d.push(c));res.on(\"end\",()=>{const out=Buffer.concat(d);const dest=m===\"POST\"?o:b;if(dest)fs.writeFileSync(dest,out);process.exit(res.statusCode>=200&&res.statusCode<300?0:22)})});"
-                "req.on(\"error\",e=>{process.stderr.write(String(e)+\"\\n\");process.exit(7)});"
-                "if(t)req.setTimeout(Number(t)*1000,()=>{process.stderr.write(\"timeout\\n\");req.destroy();process.exit(28)});"
-                "if(body)req.write(body);req.end();"
-                "' \"$@\"; fi; }; "
+                # 2026-12-19 (server-access release): H also carries the server's credential (see _H_FUNC) and no longer writes a non-2xx
+                # answer as a normal result file (it goes to <outfile>.error and the NO RESPONSE guard below fires).
+                + _H_FUNC
                 + f"MA_HELPER_B64={shlex.quote(_b64.b64encode(_MA_HELPER.encode()).decode())}; " + _MA_SNAPSHOT + _SA_SNAPSHOT +
                 "nohup cortex-server > /logs/agent/cortex-server.log 2>&1 & SRV=$!; " + _PROC_WATCH +
                 "P=''; for i in $(seq 1 60); do "
@@ -1358,7 +1409,7 @@ class NexusCortex(BaseInstalledAgent):
                 # THIS server's view is authoritative. Harvested by the supervisor into rec.effective_config;
                 # the verify-first hard gate reads it from the Dataset to certify CORTEX_ENDTURN_RESOLVER
                 # is env-sourced true/false per arm before any scored fanout. Never blocks the run.
-                "H GET \"http://localhost:$P/health/config\" /logs/agent/health_config.json 2>/dev/null || true; "
+                "H GET \"http://localhost:$P/health/config\" /logs/agent/health_config.json 2>/dev/null || echo \"[adapter] /health/config capture FAILED (rc=$?; 22 = the server refused it, 7 = no connection) - this cell has no effective_config\" >> /logs/agent/nexus-cortex.txt; "
                 "echo \"[adapter] cortex-server on port $P; driving /v1/messages\" >> /logs/agent/nexus-cortex.txt; "
                 # INCREMENTAL SESSION PERSIST (v6, 2026-08-25): the copy in the
                 # command tail NEVER RUNS when Harbor kills this exec at the
@@ -1387,7 +1438,8 @@ class NexusCortex(BaseInstalledAgent):
                 # bank the death evidence (curl rc, server alive?, memory, cgroup/OOM counters, the server log tail) so the class
                 # can be grounded instead of guessed.
                 "if [ ! -s /logs/agent/response.json ]; then { echo \"[adapter] NO RESPONSE (curl rc=$RC) server_alive=$(pgrep -fc cortex-serve[r]) mem=$(free -m 2>/dev/null | awk '/Mem/{print $3\"/\"$2\"MB\"}') cgroup_mem_max=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null) oom_events=$(cat /sys/fs/cgroup/memory.events 2>/dev/null | tr '\\n' ' ')\"; "
-                "  dmesg 2>/dev/null | grep -iE 'killed process|out of memory' | tail -3; echo '--- server log tail'; tail -8 /logs/agent/cortex-server.log 2>/dev/null; } >> /logs/agent/nexus-cortex.txt 2>&1; fi; "
+                "  dmesg 2>/dev/null | grep -iE 'killed process|out of memory' | tail -3; echo '--- server log tail'; tail -8 /logs/agent/cortex-server.log 2>/dev/null; "
+                "  [ -s /logs/agent/response.json.error ] && { echo '--- HTTP error body kept in response.json.error (the server refused the request)'; head -c 400 /logs/agent/response.json.error; echo; }; } >> /logs/agent/nexus-cortex.txt 2>&1; fi; "
                 # 🔴 CUMULATIVE usage: the /v1/messages response carries only the
                 # FINAL call's usage. The session record (.cortex/sessions/*.jsonl)
                 # holds per-turn usage on each assistant record (orchestrator:1444).

@@ -12,7 +12,7 @@
  *   cortex --stats
  *   cortex --sessions
  *
- * Connects to a running Nexus Cortex server (default: localhost:4000).
+ * Connects to a running Nexus Cortex server (default: 127.0.0.1:4000).
  * If no server is running, prints instructions to start one.
  *
  * Designed for:
@@ -102,7 +102,9 @@ if (!process.env.CORTEX_ROOT) {
 }
 
 const BASE_PORT = process.env.PORT || '4000';
-const BASE_URL = process.env.CORTEX_URL || `http://localhost:${BASE_PORT}`;
+// The literal 127.0.0.1, not `localhost`: the server binds 127.0.0.1 (IPv4) by default and `localhost` can resolve to ::1 first (Node 18 has no
+// address fallback), which would be refused. A CORTEX_URL the user set is used exactly as given.
+const BASE_URL = process.env.CORTEX_URL || `http://127.0.0.1:${BASE_PORT}`;
 
 let serverProcess = null;
 
@@ -336,7 +338,7 @@ FLAGS:
   --pr MODE           PR management (review, list, create)
 
 ENVIRONMENT:
-  CORTEX_URL          Server URL (default: http://localhost:4000)
+  CORTEX_URL          Server URL (default: http://127.0.0.1:4000)
   PORT                Server port (default: 4000)
   SERVER_IDLE_TIMEOUT Server auto-shutdown after N seconds idle (default: 0 = off)
 
@@ -631,7 +633,7 @@ async function ensureServer() {
   // port+1 (EADDRINUSE fallback) and this CLI would then talk to nothing (e2e 2026-11-14: new server on 4520, CLI said ready on 4519)
   const { createConnection } = await import('net');
   const portOf = () => Number(new URL(BASE_URL).port || 80);
-  // the server binds 0.0.0.0 (IPv4); `localhost` can resolve to ::1 first on macOS and report the port free while it is held (m2 11-14)
+  // the server binds IPv4 (127.0.0.1 by default); `localhost` can resolve to ::1 first on macOS and report the port free while it is held (m2 11-14)
   const probe = (host) => new Promise((res) => { const c = createConnection({ port: portOf(), host }); c.setTimeout(1000, () => { c.destroy(); res(false); }); c.once('connect', () => { c.destroy(); res(true); }); c.once('error', () => res(false)); });
   const portBusy = async () => (await probe('127.0.0.1')) || (await probe('::1'));
   let free = 0;
@@ -756,7 +758,7 @@ async function run() {
   if (showTmux) {
     try {
       const viewPort = parseInt(BASE_PORT, 10) + 1;
-      const viewUrl = `http://localhost:${viewPort}`;
+      const viewUrl = `http://127.0.0.1:${viewPort}`;
       const tmuxResp = await serverFetch(`${viewUrl}/api/tmux/sessions`, {
         signal: AbortSignal.timeout(10000),
       }, BASE_URL);
@@ -771,7 +773,7 @@ async function run() {
         console.log('[OK] No active tmux sessions');
         return;
       }
-      const dashboardBase = resp.dashboardUrl || `http://localhost:${viewPort}/tmux`;
+      const dashboardBase = resp.dashboardUrl || `http://127.0.0.1:${viewPort}/tmux`;
       console.log(`Tmux Sessions (${sessions.length}):\n`);
       for (const s of sessions) {
         const created = s.created ? new Date(s.created).toLocaleString() : '?';

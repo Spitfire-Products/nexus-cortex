@@ -20,7 +20,7 @@ export async function middlewareEnable(
   options: MiddlewareEnableOptions = {}
 ): Promise<void> {
   const config = await ConfigManager.load();
-  const serverUrl = options.serverUrl || config.serverUrl || 'http://localhost:4000';
+  const serverUrl = options.serverUrl || config.serverUrl || 'http://127.0.0.1:4000';
   const theme = ThemeManager.getTheme();
   const client = new CortexClient(serverUrl);
 

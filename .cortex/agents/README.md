@@ -42,7 +42,8 @@ A single Task tool call spawns one agent. The agent runs independently, complete
 cortex --quiet "Review packages/core/src/orchestrator/APIClient.ts for security issues"
 
 # Via API
-curl -s http://localhost:4000/v1/messages \
+curl -s http://127.0.0.1:4000/v1/messages \
+  -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \
   -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"Use the code-reviewer agent to review APIClient.ts"}]}'
 ```
@@ -103,7 +104,8 @@ cortex --pr review owner/repo 42
 cortex --quiet "Dispatch a team of 3 agents: one to review security, one to review performance, one to check test coverage for the auth refactor"
 
 # Via API
-curl -s http://localhost:4000/v1/messages \
+curl -s http://127.0.0.1:4000/v1/messages \
+  -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \
   -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"Use parallel agents to review the auth module. Dispatch pr-security-auditor, pr-code-quality, and pr-architecture-reviewer as a team."}]}'
 ```

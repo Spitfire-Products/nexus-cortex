@@ -74,7 +74,7 @@ export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.once('error', reject);
-    srv.listen(0, () => {
+    srv.listen(0, '127.0.0.1', () => {   // the server it is for binds 127.0.0.1
       const port = (srv.address() as net.AddressInfo).port;
       srv.close(() => resolve(port));
     });
@@ -136,7 +136,7 @@ export async function startServer(
   let exited = false;
   proc.once('exit', () => { exited = true; });
 
-  const url = `http://localhost:${port}`;
+  const url = `http://127.0.0.1:${port}`;
   const stop = () => { try { proc.kill('SIGTERM'); } catch { /* */ } };
 
   const deadline = Date.now() + (opts.healthTimeoutMs ?? 60_000);

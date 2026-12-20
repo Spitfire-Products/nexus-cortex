@@ -106,7 +106,8 @@ for (let i = 0; i < args.length; i++) {
 
 // Configuration
 const PORT = process.env.PORT || 4000;
-const DEFAULT_SERVER_URL = `http://localhost:${PORT}`;
+// the literal 127.0.0.1, not `localhost` (which can resolve to ::1 first; the server binds 127.0.0.1 by default). A URL given with --server is used as given.
+const DEFAULT_SERVER_URL = `http://127.0.0.1:${PORT}`;
 
 // Determine mode
 const mode = serverMode ? 'server' : 'direct';
@@ -351,7 +352,7 @@ async function createNewSession() {
     });
 
     const options = {
-      hostname: 'localhost',
+      hostname: '127.0.0.1',   // the managed local server binds 127.0.0.1; `localhost` may resolve to ::1 first
       port: PORT,
       path: '/sessions/new',
       method: 'POST',

@@ -32,7 +32,7 @@ formula for doing that well.
 | Need | Entry point |
 |---|---|
 | One-shot autonomous task, get the final answer | **CLI:** `cortex --new --quiet -m <model> "<task>"` |
-| Programmatic / streaming / many calls | **HTTP:** `POST http://localhost:4000/v1/messages` (Anthropic-shaped body) — the server **auto-starts on first use**, or run `cortex serve` |
+| Programmatic / streaming / many calls | **HTTP:** `POST http://127.0.0.1:4000/v1/messages` (Anthropic-shaped body) — the server **auto-starts on first use**, or run `cortex serve` |
 | In-process, same runtime | **Library:** `import { CortexOrchestrator } from '@nexus-cortex/core'` |
 
 Headless behavior that makes autonomy work: **tools auto-approve** (no permission prompts to

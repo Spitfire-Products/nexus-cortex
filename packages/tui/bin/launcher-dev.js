@@ -24,7 +24,8 @@ const ENV_FILE = join(ROOT_DIR, '.env');
 
 // Configuration
 const PORT = process.env.PORT || 4000;
-const SERVER_URL = `http://localhost:${PORT}`;
+// the literal 127.0.0.1, not `localhost`: the server binds 127.0.0.1 by default and `localhost` can resolve to ::1 first
+const SERVER_URL = `http://127.0.0.1:${PORT}`;
 
 // Colors for output
 const colors = {
@@ -65,6 +66,7 @@ function resetTerminal() {
  */
 async function isServerRunning() {
   return new Promise((resolve) => {
+    // GET /health is open in every auth mode (no token needed); the server starts with the default 127.0.0.1 bind
     const req = http.get(`${SERVER_URL}/health`, (res) => {
       resolve(res.statusCode === 200);
     });

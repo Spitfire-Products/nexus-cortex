@@ -39,16 +39,24 @@ afterEach(() => { if (saved === undefined) delete process.env[SERVER_TOKEN_ENV];
 
 const globalDir = () => path.join(ownHome, '.cortex');
 
-describe('defaults of release A', () => {
-  it('binds all interfaces and trusts a plain local request until the next release', () => {
-    expect(DEFAULT_SERVER_HOST).toBe('0.0.0.0');
-    expect(DEFAULT_SERVER_AUTH).toBe('loopback');
-    expect(resolveServerHost({})).toBe('0.0.0.0');
+describe('defaults since the default flip (release B)', () => {
+  it('binds this machine only and wants the token from everyone', () => {
+    expect(DEFAULT_SERVER_HOST).toBe('127.0.0.1');
+    expect(DEFAULT_SERVER_AUTH).toBe('token');
+    expect(resolveServerHost({})).toBe('127.0.0.1');
+    expect(resolveServerHost({ CORTEX_SERVER_HOST: '   ' })).toBe('127.0.0.1');
+    expect(isLoopbackBind(DEFAULT_SERVER_HOST)).toBe(true);
+  });
+  it('the old choices are still there, asked for explicitly', () => {
     expect(resolveServerHost({ CORTEX_SERVER_HOST: ' 127.0.0.1 ' })).toBe('127.0.0.1');
+    expect(resolveServerHost({ CORTEX_SERVER_HOST: '0.0.0.0' })).toBe('0.0.0.0');
+    expect(isLoopbackBind(resolveServerHost({ CORTEX_SERVER_HOST: '0.0.0.0' }))).toBe(false);
+    expect(parseServerAuthMode('loopback')).toEqual({ mode: 'loopback' });
+    expect(parseServerAuthMode(' Off ')).toEqual({ mode: 'off' });
   });
   it('parses the auth lever and reports a typo instead of guessing', () => {
-    expect(parseServerAuthMode(undefined).mode).toBe('loopback');
-    expect(parseServerAuthMode('  ').mode).toBe('loopback');
+    expect(parseServerAuthMode(undefined).mode).toBe('token');
+    expect(parseServerAuthMode('  ').mode).toBe('token');
     expect(parseServerAuthMode('TOKEN').mode).toBe('token');
     expect(parseServerAuthMode('off').mode).toBe('off');
     expect(parseServerAuthMode('tokne').invalid).toBe('tokne');

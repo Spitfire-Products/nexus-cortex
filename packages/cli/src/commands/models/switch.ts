@@ -30,7 +30,7 @@ export async function modelSwitch(
 
   const client = new OrchestratorClient({
     mode,
-    serverUrl: options.serverUrl || config.serverUrl || 'http://localhost:4000',
+    serverUrl: options.serverUrl || config.serverUrl || 'http://127.0.0.1:4000',
     debug: process.env.DEBUG === 'true'
   });
 

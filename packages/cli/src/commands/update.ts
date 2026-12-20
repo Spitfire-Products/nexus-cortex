@@ -56,7 +56,7 @@ export async function updateCli(opts: { browser?: boolean; desktop?: boolean } =
   } catch { /* no ticker */ }
   // 2026-11-14 (m2: a server started 11-05 survived three updates and kept serving the old harness): stop a running server so the next
   // call starts the NEW one. The CLI's stale-server check (4.137.1) also catches it; this makes the update itself leave nothing old behind.
-  const base = process.env.CORTEX_URL || `http://localhost:${process.env.PORT || '4000'}`;
+  const base = process.env.CORTEX_URL || `http://127.0.0.1:${process.env.PORT || '4000'}`;
   try {
     const h = await serverFetch(`${base}/health`, { signal: AbortSignal.timeout(2000) });
     if (h.ok) {

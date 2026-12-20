@@ -24,7 +24,7 @@ interface SystemMessage {
 type ViewMode = 'list' | 'detail';
 
 export const SystemMessageBrowser: React.FC<SystemMessageBrowserProps> = ({
-  serverUrl = 'http://localhost:4000',
+  serverUrl = 'http://127.0.0.1:4000',
   onExit,
 }) => {
   const theme = ThemeManager.getTheme();

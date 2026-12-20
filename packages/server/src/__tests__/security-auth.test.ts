@@ -8,6 +8,7 @@ import { createHmac } from 'crypto';
 import request from 'supertest';
 import { classifyRoute } from '../middleware/auth.js';
 import { makeSecureApp, ROUTES, TOKEN_ONLY, TEST_TOKEN } from './helpers/securityApp.js';
+import { resolveSecurityConfig } from '../middleware/security.js';
 
 const send = (app: any, method: string, path: string) => {
   const r = (request(app) as any)[method.toLowerCase()](path);
@@ -136,7 +137,7 @@ describe('the PR webhook decides by its own HMAC only', () => {
   });
 });
 
-describe('loopback mode (the default of this release)', () => {
+describe('loopback mode (CORTEX_SERVER_AUTH=loopback: the earlier default, now a choice)', () => {
   it.each(ROUTES)('%s %s: a plain request from this machine needs no token', async (method, path) => {
     const { app, reached } = makeSecureApp({ mode: 'loopback' });
     const res = await send(app, method, path);
@@ -249,5 +250,29 @@ describe('off mode', () => {
     expect(reached).toHaveLength(2);
     expect((await request(app).post('/v1/messages').set('Origin', 'https://evil.example').set('Content-Type', 'application/json').send('{}')).status).toBe(403);
     expect((await request(app).get('/models').set('Host', 'evil.example')).status).toBe(421);
+  });
+});
+
+describe('the configuration a user who sets nothing gets (token), against the one CORTEX_SERVER_AUTH=loopback gives', () => {
+  const byDefault = () => { const c = resolveSecurityConfig({}); return makeSecureApp({ host: c.host, mode: c.mode }); };
+  const byLoopback = () => { const c = resolveSecurityConfig({ CORTEX_SERVER_AUTH: 'loopback' }); return makeSecureApp({ host: c.host, mode: c.mode }); };
+
+  it.each(ROUTES)('%s %s: a plain request from this machine (loopback peer, no Origin, a loopback Host) is 401 by default', async (method, path) => {
+    const { app, reached } = byDefault();
+    const res = await send(app, method, path);
+    expect(res.status).toBe(401);
+    expect(reached).toHaveLength(0);
+  });
+
+  it.each(ROUTES)('%s %s: the same plain request is 200 with CORTEX_SERVER_AUTH=loopback', async (method, path) => {
+    const { app, reached } = byLoopback();
+    const res = await send(app, method, path);
+    expect(res.status).toBe(200);
+    expect(reached).toHaveLength(1);
+  });
+
+  it('by default the token opens a protected route', async () => {
+    const { app } = byDefault();
+    expect((await request(app).get('/models').set('Authorization', `Bearer ${TEST_TOKEN}`)).status).toBe(200);
   });
 });

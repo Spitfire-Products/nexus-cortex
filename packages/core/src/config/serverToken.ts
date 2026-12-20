@@ -9,11 +9,11 @@
  *     The server creates it when it starts; the command line and the terminal UIs only READ it. A client that reaches the same machine
  *     therefore needs no setting at all.
  *
- * Clients add it to every request with `serverHeaders(url)`. Sending it is harmless when the server does not ask for it
- * (CORTEX_SERVER_AUTH=loopback accepts a plain local request without it), and it is what makes the stricter `token` mode a one-line flip.
+ * Clients add it to every request with `serverHeaders(url)`. Since the default is `token`, a request without it is refused (401);
+ * sending it is harmless when the server does not ask for it (CORTEX_SERVER_AUTH=loopback accepts a plain local request without it).
  *
- * Levers (declared in the master .env): CORTEX_SERVER_HOST (bind address), CORTEX_SERVER_AUTH (token | loopback | off),
- * CORTEX_SERVER_TOKEN (explicit token), CORTEX_SERVER_CORS_ORIGINS (browser origins allowed to call the server).
+ * Levers (declared in the master .env): CORTEX_SERVER_HOST (bind address, default 127.0.0.1), CORTEX_SERVER_AUTH (token | loopback | off,
+ * default token), CORTEX_SERVER_TOKEN (explicit token), CORTEX_SERVER_CORS_ORIGINS (browser origins allowed to call the server).
  */
 import fs from 'fs';
 import os from 'os';
@@ -37,10 +37,17 @@ export const MIN_EXPLICIT_TOKEN_LENGTH = 16;
 
 export type ServerAuthMode = 'token' | 'loopback' | 'off';
 
-/** The bind address when CORTEX_SERVER_HOST is unset. Release A keeps the historical value; the next release changes it to 127.0.0.1. */
-export const DEFAULT_SERVER_HOST = '0.0.0.0';
-/** The auth mode when CORTEX_SERVER_AUTH is unset. Release A: a plain local request needs no token. */
-export const DEFAULT_SERVER_AUTH: ServerAuthMode = 'loopback';
+/**
+ * The bind address when CORTEX_SERVER_HOST is unset: this machine only. (Releases before the default flip bound every interface, 0.0.0.0.)
+ * The literal 127.0.0.1, not `localhost`: a name can resolve to ::1 first, and a server bound to IPv4 loopback then refuses the connection.
+ */
+export const DEFAULT_SERVER_HOST = '127.0.0.1';
+/** The auth mode when CORTEX_SERVER_AUTH is unset: every route but the open ones needs the token. (Earlier default: `loopback`.) */
+export const DEFAULT_SERVER_AUTH: ServerAuthMode = 'token';
+
+// Clients that are not told a URL use the literal http://127.0.0.1:<port>, never `localhost`: on Node 18 (and any resolver that lists ::1
+// first) `localhost` can resolve to ::1, and a server bound to 127.0.0.1 refuses that connection. A URL the user sets (CORTEX_URL, --server,
+// a config file) is used exactly as given; `localhost` and `[::1]` still pass every "is this local" check below.
 
 type Env = Record<string, string | undefined>;
 

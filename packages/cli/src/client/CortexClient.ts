@@ -1,6 +1,6 @@
 /**
  * HTTP Client for Nexus Cortex Server
- * Handles communication with localhost:4000 server
+ * Handles communication with 127.0.0.1:4000 server
  */
 import { getLongTimeoutDispatcher } from '../utils/lazyDispatcher.js';
 import { withServerAuth } from '@nexus-cortex/core/config/serverToken.js';
@@ -66,7 +66,7 @@ export interface ApprovalMode {
 export class CortexClient {
   private baseUrl: string;
 
-  constructor(baseUrl: string = 'http://localhost:4000') {
+  constructor(baseUrl: string = 'http://127.0.0.1:4000') {
     this.baseUrl = baseUrl;
   }
 

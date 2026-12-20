@@ -34,7 +34,7 @@ interface SelectItem {
 }
 
 export const ModelPicker: React.FC<ModelPickerProps> = ({
-  serverUrl = 'http://localhost:4000',
+  serverUrl = 'http://127.0.0.1:4000',
   onSelect,
   onExit,
   currentModel,

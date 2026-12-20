@@ -682,7 +682,8 @@ app.get('/', (req, res) => {
   res.send('<h1>Tool Running</h1><p>Port: ' + PORT + '</p>');
 });
 
-app.listen(PORT, () => {
+// 127.0.0.1: the artifact is opened in a browser on this machine (the dashboard); it has no credential, so it must not listen on every interface
+app.listen(PORT, '127.0.0.1', () => {
   console.log(\` Server running at http://localhost:\${PORT}\`);
 });
 `;
@@ -719,7 +720,7 @@ async def root():
 
 if __name__ == "__main__":
     print(" Server running at http://localhost:8000")
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)   # this machine only: no credential on this server
 `;
         case 'flask':
           return `
@@ -735,7 +736,7 @@ def index():
 
 if __name__ == '__main__':
     print(' Server running at http://localhost:5000')
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    app.run(host='127.0.0.1', port=5000, debug=True)   # this machine only: no credential on this server
 `;
         default:
           return code;
@@ -757,7 +758,7 @@ if __name__ == '__main__':
           server.close();
           resolve(true);
         });
-        server.listen(port);
+        server.listen(port, '127.0.0.1');   // the artifact binds 127.0.0.1; probing every interface would open a public socket for a moment
       });
     };
 
@@ -799,7 +800,7 @@ if __name__ == '__main__':
       if (isReact || isHtml || params.implementation.language === 'html') {
         // HTML file - serve with http-server
         fileName = params.implementation.fileName || 'index.html';
-        command = `npx http-server -p ${params.artifactConfig?.ports?.[0] || 3000} -c-1 --silent`;
+        command = `npx http-server -a 127.0.0.1 -p ${params.artifactConfig?.ports?.[0] || 3000} -c-1 --silent`;
         runtime = 'tmux+http-server';
       } else if (params.implementation.language === 'javascript') {
         fileName = params.implementation.fileName || 'index.js';

@@ -95,9 +95,9 @@ export interface ServerConfig {
   yolo?: boolean;  // If true, auto-approve all permissions (headless mode)
   idleTimeoutMs?: number;  // If set, auto-shutdown after this many ms of inactivity
   systemPromptFile?: string;  // Path that replaces the core system_prompt system message (--system-prompt-file)
-  /** Bind address. Default: CORTEX_SERVER_HOST, else 0.0.0.0 (release A; the next release changes it to 127.0.0.1). */
+  /** Bind address. Default: CORTEX_SERVER_HOST, else 127.0.0.1 (this machine only). */
   host?: string;
-  /** token | loopback | off. Default: CORTEX_SERVER_AUTH, else loopback. */
+  /** token | loopback | off. Default: CORTEX_SERVER_AUTH, else token. */
   authMode?: 'token' | 'loopback' | 'off';
   /** Exact browser origins allowed to call the server. Default: CORTEX_SERVER_CORS_ORIGINS, else none (no CORS headers). */
   corsOrigins?: string[];
@@ -284,7 +284,6 @@ export class CortexV4Server {
     }
     if (!loopback) {
       console.log(chalk.yellow.bold(`[WARN] bound to ${sec.host}, not loopback: other machines on the network can reach this server on port ${port}. They need the token; a caller that has it can use every tool.`));
-      console.log(chalk.yellow(`[WARN] The default bind address will change to 127.0.0.1 in the next release. To keep reaching this server from other machines, set CORTEX_SERVER_HOST=${sec.host} explicitly and CORTEX_SERVER_AUTH=token.`));
     }
     if (this.yolo) {
       console.log(chalk.yellow(`[WARN] auto-approve is ON (no terminal): every tool runs without asking. The credential above is what protects this server.`));
@@ -473,7 +472,7 @@ export class CortexV4Server {
           console.log(chalk.green(`\n[OK] Nexus Cortex server running on port ${port}`));
           this.printSecurityBanner(port);
           console.log(chalk.blue(`[ARCH] Core Library Architecture`));
-          console.log(chalk.yellow(`[API] API Server: http://localhost:${port}/health`));
+          console.log(chalk.yellow(`[API] API Server: http://127.0.0.1:${port}/health`));
           if (this.viewServer) console.log(chalk.yellow(`[VIEW] Dashboard: http://localhost:${this.viewServer.getPort()}`));
           console.log(chalk.gray(`\nAPI Endpoints:`));
           console.log(chalk.gray(` POST   /v1/messages  - Main LLM endpoint`));
@@ -628,8 +627,8 @@ ${chalk.bold.underline('Environment Variables:')}
   RESUME_SESSION_ID  Resume a specific session by UUID
   CORTEX_MODE    "stateless" for per-request sessions (default: persistent)
   SERVER_IDLE_TIMEOUT  Auto-shutdown after N seconds of inactivity (default: 0 = off)
-  CORTEX_SERVER_HOST   Bind address (default 0.0.0.0 in this release, 127.0.0.1 from the next; a non-loopback bind prints a warning)
-  CORTEX_SERVER_AUTH   token | loopback | off (default loopback: a plain request from this machine needs no token)
+  CORTEX_SERVER_HOST   Bind address (default 127.0.0.1, this machine only; a non-loopback bind needs a token and prints a warning)
+  CORTEX_SERVER_AUTH   token | loopback | off (default token: every request needs the token; loopback also lets a plain request from this machine in)
   CORTEX_SERVER_TOKEN  The bearer token (default: a random one kept in ~/.cortex/server-<port>.token, mode 0600)
   CORTEX_SERVER_CORS_ORIGINS  Comma list of browser origins allowed to call the server (default: none, no CORS headers)
 
@@ -644,13 +643,15 @@ ${chalk.bold.underline('Headless Mode (curl):')}
   ${chalk.cyan('# Start server')}
   DEFAULT_MODEL_ID=grok-4-1-fast-reasoning node dist/index.js &
 
-  ${chalk.cyan('# Send a message (adds to conversation)')}
-  curl -s 'http://localhost:4000/v1/messages' \\
+  ${chalk.cyan('# Send a message (adds to conversation). The server wants its token: the file is written when it starts')}
+  curl -s 'http://127.0.0.1:4000/v1/messages' \\
+    -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \\
     -H 'Content-Type: application/json' \\
     -d '{"model":"grok-4-1-fast-reasoning","messages":[{"role":"user","content":"Read package.json"}]}'
 
   ${chalk.cyan('# Multi-turn: next request continues the conversation')}
-  curl -s 'http://localhost:4000/v1/messages' \\
+  curl -s 'http://127.0.0.1:4000/v1/messages' \\
+    -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \\
     -H 'Content-Type: application/json' \\
     -d '{"model":"grok-4-1-fast-reasoning","messages":[{"role":"user","content":"What was the version?"}]}'
 

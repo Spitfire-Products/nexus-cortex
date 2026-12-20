@@ -137,7 +137,7 @@ export async function autoResearchBench(options: AutoResearchBenchOptions): Prom
       runner = commandRunner({ cwd, template: options.runCmd, acceptExitCodes: acceptExit, log });
       source = `cmd "${options.runCmd}" (cwd ${cwd})`;
     } else {
-      const serverUrl = options.serverUrl ?? process.env.CORTEX_SERVER_URL ?? 'http://localhost:4000';
+      const serverUrl = options.serverUrl ?? process.env.CORTEX_SERVER_URL ?? 'http://127.0.0.1:4000';
       runner = serverRunner(serverUrl, model);
       source = serverUrl;
 

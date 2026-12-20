@@ -57,7 +57,7 @@ Key options:
 - `--harness-ref <ref>` — override the auto-stamped git SHA (lets one box simulate
   base/candidate).
 - `--server-url <url>` — cortex server URL (default `$CORTEX_SERVER_URL` or
-  `http://localhost:4000`).
+  `http://127.0.0.1:4000`).
 - `--run-cmd <template>` / `--build-cmd <cmd>` / `--cwd <dir>` / `--accept-exit <codes>` —
   the non-cortex command-target path (see [Target modes](#5-target-modes)).
 - `--temperature <n>` / `--strategy <label>` — effectiveness-arm labels recorded with each

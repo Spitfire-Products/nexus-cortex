@@ -39,7 +39,7 @@ interface PermissionsBrowserProps {
 }
 
 export const PermissionsBrowser: React.FC<PermissionsBrowserProps> = ({
-  serverUrl = 'http://localhost:4000',
+  serverUrl = 'http://127.0.0.1:4000',
   onExit,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('menu');

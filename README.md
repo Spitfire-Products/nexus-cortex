@@ -72,7 +72,7 @@ and web page reads via WebFetch. Web **search** and **browse** turn on when a se
 
 The server the CLI auto-starts persists in the background and **self-stops after 60s idle**. To run a long-lived, interactive server yourself, use `cortex-server` — it stays up until you stop it, and (being a real terminal) prompts for tool approval there.
 
-The server checks who is calling: the harness's own clients send a per-machine token automatically, a web page cannot reach it, and to reach it from another machine on purpose you set `CORTEX_SERVER_HOST`, `CORTEX_SERVER_AUTH=token` and `CORTEX_SERVER_TOKEN` — see [Who can reach the server](docs/user-guide.md#who-can-reach-the-server).
+The server checks who is calling: it listens on `127.0.0.1` only and wants a token on every request, the harness's own clients send a per-machine token automatically, a web page cannot reach it, and to reach it from another machine or a container on purpose you set `CORTEX_SERVER_HOST=0.0.0.0` and `CORTEX_SERVER_TOKEN` (`CORTEX_SERVER_AUTH=loopback` brings back the earlier same-machine behaviour) — see [Who can reach the server](docs/user-guide.md#who-can-reach-the-server).
 
 ## Optional: local browser and desktop control
 

@@ -254,13 +254,15 @@ Port 4000 = API server. The HTML dashboard (sandbox/tmux viewer, port 4001) is o
 ### Direct HTTP (curl)
 
 ```bash
-# Send a message
-curl -s http://localhost:4000/v1/messages \
+# Send a message (the server's token is in the file it wrote when it started; see "Who can reach the server")
+curl -s http://127.0.0.1:4000/v1/messages \
+  -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \
   -H "Content-Type: application/json" \
   -d '{"model":"grok-4-1-fast-reasoning","messages":[{"role":"user","content":"Read package.json and tell me the version"}]}'
 
 # Multi-turn: the next request continues the same conversation
-curl -s http://localhost:4000/v1/messages \
+curl -s http://127.0.0.1:4000/v1/messages \
+  -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" \
   -H "Content-Type: application/json" \
   -d '{"model":"grok-4-1-fast-reasoning","messages":[{"role":"user","content":"What dependencies does it have?"}]}'
 ```
@@ -365,26 +367,38 @@ cortex "Run the tests to verify"
 
 ### Who can reach the server
 
-The server can run tools as you, so it checks who is calling.
+The server can run tools as you, so it checks who is calling. By default it listens on `127.0.0.1` only (this machine) and every request
+needs its token (`CORTEX_SERVER_HOST=127.0.0.1`, `CORTEX_SERVER_AUTH=token`).
 
-- **From this machine** (the `cortex` command, the terminal UIs, your scripts): nothing to set. The server keeps a random token in
-  `~/.cortex/server-<port>.token` (mode 0600) and the harness's own clients send it. In the default `loopback` mode a plain local request
-  (no `Origin` header, a `localhost` / `127.0.0.1` / `[::1]` `Host` with the server's port) is also accepted without it, so `curl` keeps
-  working. A web page cannot make such a request: any request with an `Origin` header is refused (403) unless the origin is listed in
-  `CORTEX_SERVER_CORS_ORIGINS`, and a `Host` that is not a loopback name is refused (421) when the server listens on loopback only.
-- **From another machine, on purpose**: set a token, listen on the interface, and require the token:
+- **From this machine** (the `cortex` command, the terminal UIs, the benchmark adapter, the scripts in `scripts/`): nothing to set. The
+  server keeps a random token in `~/.cortex/server-<port>.token` (mode 0600), written before it starts listening, and the harness's own
+  clients send it. Clients that are not told a URL use `http://127.0.0.1:<port>` (not `localhost`, which can resolve to `::1` first);
+  a URL you set yourself (`CORTEX_URL`, `--server`) is used exactly as given, and `localhost`, `127.0.0.1` and `[::1]` are all accepted
+  as the server's own name. Your own `curl` sends the token like this:
 
   ```bash
-  CORTEX_SERVER_HOST=0.0.0.0 CORTEX_SERVER_AUTH=token CORTEX_SERVER_TOKEN="$(openssl rand -base64 32)" cortex-server
+  curl -H "Authorization: Bearer $(cat ~/.cortex/server-4000.token)" http://127.0.0.1:4000/health/config
+  ```
+
+  Set `CORTEX_SERVER_AUTH=loopback` to get the behaviour of earlier releases back: a plain local request (no `Origin` header, a
+  `localhost` / `127.0.0.1` / `[::1]` `Host` with the server's port) is then also accepted without the token. A web page cannot make such a
+  request in any mode: a request with an `Origin` header is refused (403) unless the origin is listed in `CORTEX_SERVER_CORS_ORIGINS`, and a
+  `Host` that is not a loopback name is refused (421) when the server listens on loopback only.
+- **From another machine or a container, on purpose**: set a token and listen on the interface (the server refuses to start on a wider
+  address without a usable token, and refuses `CORTEX_SERVER_AUTH=off` there):
+
+  ```bash
+  CORTEX_SERVER_HOST=0.0.0.0 CORTEX_SERVER_TOKEN="$(openssl rand -base64 32)" cortex-server
   curl -H "Authorization: Bearer <that token>" http://<server-address>:4000/health
   ```
 
-  The banner prints a warning whenever the server listens on more than loopback. Behind a reverse proxy on the same machine, make the
-  proxy send `Host: localhost:<port>` (or bind the server to the interface the proxy uses and use `token` mode).
+  The banner prints a warning whenever the server listens on more than loopback. Behind a reverse proxy on the same machine, the
+  default bind is enough if the proxy sends `Host: 127.0.0.1:<port>` (or `localhost:<port>`); otherwise bind the interface it uses.
 - A server with no terminal (the one `cortex "..."` starts) approves every tool automatically, so the token is what protects it.
 - `GET /health` without a credential answers only `status` and the server `name` and `version`; the detail (project path, models, key flags),
   `/health/config`, `/shutdown` and every other route need the credential. The signed PR webhook is checked by its own signature.
-- **Next release:** the default bind changes to `127.0.0.1` and the default auth mode to `token`.
+- **Changed from 4.141.60 and earlier:** the default bind was `0.0.0.0` and the default auth mode `loopback`. To keep the old behaviour:
+  `CORTEX_SERVER_HOST=0.0.0.0` (with a token) and/or `CORTEX_SERVER_AUTH=loopback`.
 
 What survives restarts: **system-message edits** (read fresh each turn), **code changes**
 (tsx watch restarts + auto-resumes from JSONL), and **session state** (history, cache metrics,

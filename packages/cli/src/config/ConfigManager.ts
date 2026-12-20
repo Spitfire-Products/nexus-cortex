@@ -70,7 +70,7 @@ function getEnvValue(key: string, loader: SettingsLoader): string {
 
 function buildConfig(loader: SettingsLoader): CLIConfig {
   const port = getEnvValue('PORT', loader) || '4000';
-  const serverUrl = getEnvValue('CORTEX_SERVER_URL', loader) || `http://localhost:${port}`;
+  const serverUrl = getEnvValue('CORTEX_SERVER_URL', loader) || `http://127.0.0.1:${port}`;
 
   return {
     serverUrl,

@@ -7,7 +7,7 @@
 import { SHIPPED_FALLBACK_MODEL } from '../../themes/colors.js';
 import { serverFetch } from '../../utils/serverFetch.js';
 
-const BASE_URL = process.env.CORTEX_URL || `http://localhost:${process.env.PORT || '4000'}`;
+const BASE_URL = process.env.CORTEX_URL || `http://127.0.0.1:${process.env.PORT || '4000'}`;
 
 interface SingleMessageOptions {
   serverUrl?: string;

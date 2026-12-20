@@ -1,6 +1,7 @@
 /**
- * Bind and start-up policy: the four levers' defaults of this release, the combinations that refuse to start, and one REAL start on
- * 127.0.0.1 (the only address any test here listens on) checking the middleware order as index.ts mounts it.
+ * Bind and start-up policy: the four levers' defaults (127.0.0.1 and token since the default flip), the combinations that refuse to start,
+ * and REAL starts on 127.0.0.1 (the only address any test here listens on) checking the middleware order as index.ts mounts it.
+ * A wide bind is only ever tested through the pure decision function or a start that is refused before it listens.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
@@ -21,7 +22,12 @@ const home = vi.hoisted(() => {
 import { CortexV4Server } from '../index.js';
 import { bindPolicyViolation, resolveSecurityConfig } from '../middleware/security.js';
 
-afterAll(() => { try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* best effort */ } });
+// only the throwaway home this file made (a mkdtemp folder under the OS temp dir) is ever removed
+afterAll(() => {
+  const inTemp = path.resolve(home).startsWith(path.resolve(os.tmpdir()) + path.sep) && path.basename(home).startsWith('cortex-server-bind-test-');
+  if (!inTemp) throw new Error(`refusing to remove ${home}: not the temp home this test made`);
+  try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* best effort */ }
+});
 
 async function freePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -41,14 +47,27 @@ function get(port: number, urlPath: string, headers: Record<string, string> = {}
   });
 }
 
-describe('defaults of this release (the next release flips them)', () => {
-  it('bind 0.0.0.0, auth loopback, no CORS origins', () => {
+describe('defaults since the default flip (release B)', () => {
+  it('bind 127.0.0.1, auth token, no CORS origins', () => {
     const c = resolveSecurityConfig({});
-    expect(c).toMatchObject({ host: '0.0.0.0', mode: 'loopback', corsOrigins: [] });
+    expect(c).toMatchObject({ host: '127.0.0.1', mode: 'token', corsOrigins: [] });
+    expect(c.invalidMode).toBeUndefined();
   });
-  it('reads the four levers from the environment', () => {
-    const c = resolveSecurityConfig({ CORTEX_SERVER_HOST: '127.0.0.1', CORTEX_SERVER_AUTH: 'token', CORTEX_SERVER_CORS_ORIGINS: 'https://a.example, https://b.example' });
-    expect(c).toMatchObject({ host: '127.0.0.1', mode: 'token', corsOrigins: ['https://a.example', 'https://b.example'] });
+  it('a blank lever is the default, not an error', () => {
+    expect(resolveSecurityConfig({ CORTEX_SERVER_HOST: '  ', CORTEX_SERVER_AUTH: '' })).toMatchObject({ host: '127.0.0.1', mode: 'token' });
+  });
+  it('reads the four levers from the environment (the old defaults are still a choice)', () => {
+    const c = resolveSecurityConfig({ CORTEX_SERVER_HOST: '0.0.0.0', CORTEX_SERVER_AUTH: 'loopback', CORTEX_SERVER_CORS_ORIGINS: 'https://a.example, https://b.example' });
+    expect(c).toMatchObject({ host: '0.0.0.0', mode: 'loopback', corsOrigins: ['https://a.example', 'https://b.example'] });
+    expect(resolveSecurityConfig({ CORTEX_SERVER_HOST: '127.0.0.1', CORTEX_SERVER_AUTH: 'token' })).toMatchObject({ host: '127.0.0.1', mode: 'token' });
+  });
+  it('the default configuration passes its own start-up policy; the old default bind without a token does not', () => {
+    const d = resolveSecurityConfig({});
+    expect(bindPolicyViolation({ host: d.host, mode: d.mode, tokenAvailable: true })).toBeNull();
+    const wide = resolveSecurityConfig({ CORTEX_SERVER_HOST: '0.0.0.0' });
+    expect(wide.mode).toBe('token');
+    expect(bindPolicyViolation({ host: wide.host, mode: wide.mode, tokenAvailable: false })).toMatch(/no server token available/);
+    expect(bindPolicyViolation({ host: wide.host, mode: wide.mode, tokenAvailable: true })).toBeNull();
   });
 });
 
@@ -69,12 +88,63 @@ describe('bindPolicyViolation (the refusals, pure)', () => {
     expect(bindPolicyViolation({ host: '0.0.0.0', mode: 'token', tokenAvailable: true })).toBeNull();
     expect(bindPolicyViolation({ host: '10.1.2.3', mode: 'token', tokenAvailable: true })).toBeNull();
   });
+  it('the default (token) on the default (loopback) bind needs a token too: no token, no start', () => {
+    const d = resolveSecurityConfig({});
+    expect(bindPolicyViolation({ host: d.host, mode: d.mode, tokenAvailable: false })).toMatch(/no server token available/);
+  });
   it('token mode needs a token even on loopback; loopback mode on a loopback bind does not', () => {
     expect(bindPolicyViolation({ host: '127.0.0.1', mode: 'token', tokenAvailable: false })).toMatch(/no server token/);
     expect(bindPolicyViolation({ host: '127.0.0.1', mode: 'loopback', tokenAvailable: false })).toBeNull();
   });
   it('an unknown auth value stops the server instead of being guessed', () => {
     expect(bindPolicyViolation({ host: '127.0.0.1', mode: 'loopback', invalidMode: 'tokne', tokenAvailable: true })).toMatch(/not one of/);
+  });
+});
+
+describe('the start banner (printed by the server; nothing here listens)', () => {
+  const strip = (t: string) => t.replace(/\u001b\[[0-9;]*m/g, '');
+  /** Build a server (an express app only, no socket), resolve its token as start() does, and capture what the banner prints. */
+  function banner(opts: ConstructorParameters<typeof CortexV4Server>[0], env: Record<string, string> = {}): string[] {
+    const keys = ['CORTEX_SERVER_AUTH', 'CORTEX_SERVER_TOKEN', 'CORTEX_SERVER_HOST', ...Object.keys(env)];
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    for (const k of keys) delete process.env[k];
+    Object.assign(process.env, env);
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(strip(a.map(String).join(' '))); });
+    try {
+      const s = new CortexV4Server(opts) as any;
+      s.prepareSecurity(4991);
+      s.printSecurityBanner(4991);
+    } finally {
+      spy.mockRestore();
+      for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v as string; }
+    }
+    return lines;
+  }
+
+  it('the default says where it listens and has no warning', () => {
+    const lines = banner({ port: 4991, stateless: true });
+    expect(lines.some((l) => l.includes('[BIND] listening on 127.0.0.1:4991'))).toBe(true);
+    expect(lines.some((l) => l.includes('[AUTH] token'))).toBe(true);
+    expect(lines.filter((l) => l.includes('[WARN]'))).toEqual([]);
+  });
+
+  it('a bind that is not loopback gets exactly one clear warning line, and the token is never printed', () => {
+    const lines = banner({ port: 4991, stateless: true, host: '0.0.0.0' });
+    const warns = lines.filter((l) => l.includes('[WARN]'));
+    expect(warns).toHaveLength(1);
+    expect(warns[0]).toMatch(/bound to 0\.0\.0\.0, not loopback/);
+    const token = fs.readFileSync(path.join(home, '.cortex', 'server-4991.token'), 'utf8').trim();
+    expect(token.length).toBeGreaterThan(20);
+    expect(lines.join('\n')).not.toContain(token);
+    // an explicit token from the environment is not printed either
+    const explicit = 'q'.repeat(40);
+    expect(banner({ port: 4991, stateless: true, host: '0.0.0.0' }, { CORTEX_SERVER_TOKEN: explicit }).join('\n')).not.toContain(explicit);
+  });
+
+  it('auth off is announced loudly, on loopback only', () => {
+    const lines = banner({ port: 4991, stateless: true, authMode: 'off' });
+    expect(lines.some((l) => l.includes('CORTEX_SERVER_AUTH=off'))).toBe(true);
   });
 });
 
@@ -99,11 +169,80 @@ describe('CortexV4Server.start()', () => {
     await expect(get(port, '/health')).rejects.toThrow();
   });
 
+  it('refuses a wide bind with the DEFAULT auth mode and no usable token, before listening', async () => {
+    process.env.CORTEX_SERVER_TOKEN = 'short';
+    const port = await freePort();
+    const s = new CortexV4Server({ port, stateless: true, host: '0.0.0.0' });   // auth mode unset = token
+    await expect(s.start()).rejects.toThrow(/no server token available/);
+    await expect(get(port, '/health')).rejects.toThrow();
+  });
+
   it('refuses CORTEX_SERVER_AUTH set to something that is not token / loopback / off', async () => {
     process.env.CORTEX_SERVER_AUTH = 'tokne';
     const port = await freePort();
     const s = new CortexV4Server({ port, stateless: true, host: '127.0.0.1' });
     await expect(s.start()).rejects.toThrow(/not one of/);
+  });
+
+  describe('a real start with every lever unset (the defaults)', () => {
+    let server: CortexV4Server; let port: number;
+    beforeAll(async () => {
+      port = await freePort();
+      process.env.CORTEX_SERVER_STRICT_PORT = '1';
+      for (const k of ['CORTEX_SERVER_AUTH', 'CORTEX_SERVER_TOKEN', 'CORTEX_SERVER_HOST']) delete process.env[k];
+      server = new CortexV4Server({ port, stateless: true });   // no host, no auth mode: what a user who sets nothing gets
+      await server.start();
+    });
+    afterAll(async () => { delete process.env.CORTEX_SERVER_STRICT_PORT; await server.stop(); });
+
+    it('listens on 127.0.0.1 only', () => {
+      const tcp = fs.readFileSync('/proc/net/tcp', 'utf8').split('\n').slice(1);
+      const hex = port.toString(16).toUpperCase().padStart(4, '0');
+      const mine = tcp.filter((l) => l.trim().split(/\s+/)[1]?.endsWith(':' + hex) && l.trim().split(/\s+/)[3] === '0A');
+      expect(mine.map((l) => l.trim().split(/\s+/)[1])).toEqual(['0100007F:' + hex]);
+    });
+
+    it('a plain request from this machine is refused (401) on a protected route, with either loopback name in Host', async () => {
+      for (const host of [`127.0.0.1:${port}`, `localhost:${port}`]) {
+        const r = await get(port, '/models', { Host: host });
+        expect(r.status, host).toBe(401);
+      }
+    });
+
+    it('the token (file written before listening) opens it, and both loopback Host names pass the guard', async () => {
+      const token = fs.readFileSync(path.join(home, '.cortex', `server-${port}.token`), 'utf8').trim();
+      for (const host of [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]) {
+        const r = await get(port, '/models', { Host: host, Authorization: `Bearer ${token}` });
+        expect(r.status, host).toBe(200);
+      }
+      expect((await get(port, '/models', { Authorization: 'Bearer ' + 'z'.repeat(43) })).status).toBe(401);
+    });
+
+    it('/health stays open but trimmed; the banner never needed the token printed', async () => {
+      const r = await get(port, '/health');
+      expect(r.status).toBe(200);
+      expect(JSON.parse(r.body).server.projectPath).toBeUndefined();
+    });
+  });
+
+  describe('a real start with CORTEX_SERVER_AUTH=loopback (the earlier same-machine behaviour)', () => {
+    let server: CortexV4Server; let port: number;
+    beforeAll(async () => {
+      port = await freePort();
+      process.env.CORTEX_SERVER_STRICT_PORT = '1';
+      process.env.CORTEX_SERVER_AUTH = 'loopback';
+      delete process.env.CORTEX_SERVER_TOKEN; delete process.env.CORTEX_SERVER_HOST;
+      server = new CortexV4Server({ port, stateless: true });
+      await server.start();
+    });
+    afterAll(async () => { delete process.env.CORTEX_SERVER_STRICT_PORT; delete process.env.CORTEX_SERVER_AUTH; await server.stop(); });
+
+    it('a tokenless plain local request reaches the route (200); a foreign Origin or a rebinding Host still does not', async () => {
+      expect((await get(port, '/models', { Host: `127.0.0.1:${port}` })).status).toBe(200);
+      expect((await get(port, '/models', { Host: `localhost:${port}` })).status).toBe(200);
+      expect((await get(port, '/models', { Origin: 'https://evil.example' })).status).toBe(403);
+      expect((await get(port, '/models', { Host: 'evil.example' })).status).toBe(421);
+    });
   });
 
   describe('a real start on 127.0.0.1', () => {

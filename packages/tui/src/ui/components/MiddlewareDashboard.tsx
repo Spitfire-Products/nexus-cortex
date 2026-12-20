@@ -39,7 +39,7 @@ const MIDDLEWARE_NAMES: Record<string, string> = {
 };
 
 export const MiddlewareDashboard: React.FC<MiddlewareDashboardProps> = ({
-  serverUrl = 'http://localhost:4000',
+  serverUrl = 'http://127.0.0.1:4000',
   onExit,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('list');

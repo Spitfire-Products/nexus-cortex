@@ -461,7 +461,7 @@ export interface EnvironmentVariables {
   /** HTTP server port */
   PORT?: string; // number as string
 
-  /** Server URL for HTTP client mode (e.g. http://localhost:4000) */
+  /** Server URL for HTTP client mode (e.g. http://127.0.0.1:4000) */
   CORTEX_SERVER_URL?: string;
 
   /** Show raw API request/response payloads */
@@ -764,7 +764,7 @@ export const DEFAULT_SETTINGS: Required<Omit<EnvironmentVariables,
   YOLO: 'false',
   AUTO_RESUME: 'false',
   PORT: '4000',
-  CORTEX_SERVER_URL: 'http://localhost:4000',
+  CORTEX_SERVER_URL: 'http://127.0.0.1:4000',
   DEBUG_PAYLOAD: 'false',
   DEBUG_THINKING: 'false',
   ENABLE_SMOKE_TESTS: 'false',
@@ -2537,7 +2537,7 @@ export const SETTINGS_METADATA: SettingMetadata[] = [
     description: 'Server URL for HTTP client mode',
     type: 'string',
     category: 'runtime',
-    default: 'http://localhost:4000'
+    default: 'http://127.0.0.1:4000'
   },
   {
     key: 'DEBUG_PAYLOAD',

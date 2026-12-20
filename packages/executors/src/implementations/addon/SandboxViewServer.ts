@@ -435,7 +435,7 @@ export class SandboxViewServer {
           // Start the appropriate server based on runtime with NEW PORT
           let startCommand = '';
           if (metadata.runtime === 'tmux+http-server') {
-            startCommand = `npx http-server -p ${newPort}`;
+            startCommand = `npx http-server -a 127.0.0.1 -p ${newPort}`;
           } else if (metadata.runtime === 'tmux+node') {
             startCommand = `PORT=${newPort} node ${metadata.entryPoint}`;
           } else if (metadata.runtime === 'tmux+python') {
@@ -475,7 +475,7 @@ export class SandboxViewServer {
           const { promisify } = await import('util');
           const execAsync = promisify(exec);
 
-          const command = `npx http-server ${metadata.workspaceDir} -p ${newPort} &`;
+          const command = `npx http-server ${metadata.workspaceDir} -a 127.0.0.1 -p ${newPort} &`;
           await execAsync(command, { cwd: metadata.workspaceDir });
 
           // Update registry with new port and URL

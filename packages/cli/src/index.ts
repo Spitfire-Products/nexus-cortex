@@ -104,7 +104,7 @@ program
 
 // Global options
 program
-  .option('--server <url>', 'Server URL', 'http://localhost:4000')
+  .option('--server <url>', 'Server URL', 'http://127.0.0.1:4000')
   .option('--debug', 'Enable debug logging')
   .option('--json', 'Output JSON format')
   .option('--no-color', 'Disable colored output');
@@ -942,7 +942,7 @@ autoresearch
   .option('--strategy <label>', 'arm persona/strategy label recorded with each run (effectiveness layer; else inherits CORTEX_ARM_STRATEGY)')
   .option('--harness-ref <ref>', 'override the auto-stamped git SHA (single-box base/candidate sim)')
   .option('--benchmark-source <src>', 'benchmark source label (default: cortex-bench)')
-  .option('--server-url <url>', 'cortex server URL (default: $CORTEX_SERVER_URL or http://localhost:4000)')
+  .option('--server-url <url>', 'cortex server URL (default: $CORTEX_SERVER_URL or http://127.0.0.1:4000)')
   .option('--run-cmd <template>', 'NON-CORTEX target: grade a shell command per task ({prompt}/{case} substituted) instead of a cortex server — pair with numeric verifiers')
   .option('--build-cmd <cmd>', 'one-shot build, run once in --cwd before benching a --run-cmd target')
   .option('--cwd <dir>', 'working dir for --run-cmd/--build-cmd (default: project root)')

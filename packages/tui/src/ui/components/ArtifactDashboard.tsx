@@ -40,7 +40,7 @@ interface ArtifactDashboardProps {
 }
 
 export const ArtifactDashboard: React.FC<ArtifactDashboardProps> = ({
-  serverUrl = 'http://localhost:4000',
+  serverUrl = 'http://127.0.0.1:4000',
   onExit,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('list');
