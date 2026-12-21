@@ -15,6 +15,8 @@
 // Phase 1.5 Week 1: Multi-Provider Architecture
 // Adapter exports
 export * from './adapters/index.js';
+// EXPERIMENTAL: raw-prompt renderers for local small models + per-record digest chain (no caller yet).
+export * as localRaw from './adapters/localRaw/index.js';
 export * from './canon/index.js';
 
 // Model registry exports

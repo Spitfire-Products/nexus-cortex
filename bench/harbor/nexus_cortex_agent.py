@@ -214,9 +214,9 @@ _SA_CHAIN = (
     '    kill $SRV 2>/dev/null; sleep 2; kill -9 $SRV 2>/dev/null; sleep 1; '
     '    RM=$(python3 -c "import json; print(int(json.load(open(\'/tmp/.cortex-attempts/a$SAK.json\'))[\'nextDeadlineMs\']))" 2>/dev/null); case "$RM" in ""|*[!0-9]*) RM=600000;; esac; '
     '    CORTEX_STATE_DIR=/tmp/.cortex-state-$SAN CORTEX_TURN_DEADLINE_MS=$RM nohup cortex-server > /logs/agent/cortex-server.log 2>&1 & SRV=$!; '
-    '    P2=""; for i in $(seq 1 60); do P2=$(grep -oE "running on port [0-9]+" /logs/agent/cortex-server.log 2>/dev/null | grep -oE "[0-9]+" | tail -1); [ -n "$P2" ] && H GET "http://localhost:$P2/health" /dev/null >/dev/null 2>&1 && break; sleep 1; done; [ -z "$P2" ] && P2=4000; '
+    '    P2=""; for i in $(seq 1 60); do P2=$(grep -oE "running on port [0-9]+" /logs/agent/cortex-server.log 2>/dev/null | grep -oE "[0-9]+" | tail -1); [ -n "$P2" ] && H GET "http://127.0.0.1:$P2/health" /dev/null >/dev/null 2>&1 && break; sleep 1; done; [ -z "$P2" ] && P2=4000; '
     '    echo "[adapter] R194 attempt $SAN on port $P2, deadline ${RM} ms" >> /logs/agent/nexus-cortex.txt; '
-    '    H POST "http://localhost:$P2/v1/messages" /tmp/req.json /logs/agent/response.attempt$SAN.json $((RM/1000+900)) 2>>/logs/agent/nexus-cortex.txt; echo $? > /tmp/.cortex-attempts/rc$SAN; '
+    '    H POST "http://127.0.0.1:$P2/v1/messages" /tmp/req.json /logs/agent/response.attempt$SAN.json $((RM/1000+900)) 2>>/logs/agent/nexus-cortex.txt; echo $? > /tmp/.cortex-attempts/rc$SAN; '
     '    S2=$(find /tmp/.cortex-state-$SAN -path "*sessions*" -name "*.jsonl" 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); [ -n "$S2" ] && cp "$S2" /logs/agent/session.attempt$SAN.jsonl; '
     '    D2=$(find /tmp/.cortex-state-$SAN -maxdepth 2 -name decisions.jsonl 2>/dev/null | head -1); [ -n "$D2" ] && cp "$D2" /logs/agent/decisions.attempt$SAN.jsonl; '
     '    timeout 180 $G add -A . >/dev/null 2>&1 && timeout 120 $G commit -qm attempt$SAN --allow-empty >/dev/null 2>&1 && $G tag -f attempt$SAN >/dev/null 2>&1 && { : > /tmp/.cortex-attempts/attempt$SAN.tagged; touch $SG/stamp.attempt$SAN; }; '
@@ -757,9 +757,9 @@ _MA_LOOP = (
     '    MK=$(echo "$MAM" | awk -v k=$k "{print \\$k}"); { [ -z "$MK" ] || [ "$MK" = "-" ]; } && MK="$DEFAULT_MODEL_ID"; '
     '    MK="$MK" python3 -c "import json,os; b=json.load(open(\'/tmp/req.json\')); b[\'model\']=os.environ[\'MK\']; json.dump(b, open(\'/tmp/req.attempt.json\',\'w\'))" 2>>$LOGF || cp /tmp/req.json /tmp/req.attempt.json; '
     '    CORTEX_STATE_DIR=/tmp/.cortex-state-$k DEFAULT_MODEL_ID="$MK" CORTEX_TURN_DEADLINE_MS=$((LEFT*1000)) nohup cortex-server > /logs/agent/cortex-server.attempt$k.log 2>&1 & SRV=$!; '
-    '    PK=""; for i in $(seq 1 60); do PK=$(grep -oE "running on port [0-9]+" /logs/agent/cortex-server.attempt$k.log 2>/dev/null | grep -oE "[0-9]+" | tail -1); [ -n "$PK" ] && H GET "http://localhost:$PK/health" /dev/null >/dev/null 2>&1 && break; sleep 1; done; [ -z "$PK" ] && PK=4000; '
+    '    PK=""; for i in $(seq 1 60); do PK=$(grep -oE "running on port [0-9]+" /logs/agent/cortex-server.attempt$k.log 2>/dev/null | grep -oE "[0-9]+" | tail -1); [ -n "$PK" ] && H GET "http://127.0.0.1:$PK/health" /dev/null >/dev/null 2>&1 && break; sleep 1; done; [ -z "$PK" ] && PK=4000; '
     '    echo "[adapter] TB2_ATTEMPTS: attempt $k on $MK, port $PK, deadline ${LEFT}s" >> $LOGF; '
-    '    H POST "http://localhost:$PK/v1/messages" /tmp/req.attempt.json /logs/agent/response.attempt$k.json $((LEFT+120)) 2>>$LOGF; '
+    '    H POST "http://127.0.0.1:$PK/v1/messages" /tmp/req.attempt.json /logs/agent/response.attempt$k.json $((LEFT+120)) 2>>$LOGF; '
     '    SK=$(find /tmp/.cortex-state-$k -path "*sessions*" -name "*.jsonl" 2>/dev/null | xargs -r ls -t 2>/dev/null | head -1); [ -n "$SK" ] && cp "$SK" /logs/agent/session.attempt$k.jsonl; '
     '    DK=$(find /tmp/.cortex-state-$k -maxdepth 2 -name decisions.jsonl 2>/dev/null | head -1); [ -n "$DK" ] && cp "$DK" /logs/agent/decisions.attempt$k.jsonl; '
     '    [ -s /logs/agent/response.attempt$k.json ] && timeout 300 python3 $AH save attempt$k >/dev/null 2>>$LOGF; K=$k; '
@@ -1399,7 +1399,7 @@ class NexusCortex(BaseInstalledAgent):
                 "nohup cortex-server > /logs/agent/cortex-server.log 2>&1 & SRV=$!; " + _PROC_WATCH +
                 "P=''; for i in $(seq 1 60); do "
                 "  P=$(grep -oE 'running on port [0-9]+' /logs/agent/cortex-server.log 2>/dev/null | grep -oE '[0-9]+' | tail -1); "
-                "  [ -n \"$P\" ] && H GET \"http://localhost:$P/health\" /dev/null >/dev/null 2>&1 && break; "
+                "  [ -n \"$P\" ] && H GET \"http://127.0.0.1:$P/health\" /dev/null >/dev/null 2>&1 && break; "
                 "  sleep 1; done; "
                 "[ -z \"$P\" ] && P=4000; "
                 # EFFECTIVE-CONFIG CAPTURE (resolver-AB gate, 2026-09-04): grab the SERVER's merged
@@ -1409,7 +1409,7 @@ class NexusCortex(BaseInstalledAgent):
                 # THIS server's view is authoritative. Harvested by the supervisor into rec.effective_config;
                 # the verify-first hard gate reads it from the Dataset to certify CORTEX_ENDTURN_RESOLVER
                 # is env-sourced true/false per arm before any scored fanout. Never blocks the run.
-                "H GET \"http://localhost:$P/health/config\" /logs/agent/health_config.json 2>/dev/null || echo \"[adapter] /health/config capture FAILED (rc=$?; 22 = the server refused it, 7 = no connection) - this cell has no effective_config\" >> /logs/agent/nexus-cortex.txt; "
+                "H GET \"http://127.0.0.1:$P/health/config\" /logs/agent/health_config.json 2>/dev/null || echo \"[adapter] /health/config capture FAILED (rc=$?; 22 = the server refused it, 7 = no connection) - this cell has no effective_config\" >> /logs/agent/nexus-cortex.txt; "
                 "echo \"[adapter] cortex-server on port $P; driving /v1/messages\" >> /logs/agent/nexus-cortex.txt; "
                 # INCREMENTAL SESSION PERSIST (v6, 2026-08-25): the copy in the
                 # command tail NEVER RUNS when Harbor kills this exec at the
@@ -1433,7 +1433,7 @@ class NexusCortex(BaseInstalledAgent):
                 "  sleep 20; done ) & SESS_COPIER=$!; "
                 f"echo {shlex.quote(body_b64)} | base64 -d > /tmp/req.json; "
                 # -o saves the full response (usage lives here); stderr → log.
-                f"H POST \"http://localhost:$P/v1/messages\" /tmp/req.json /logs/agent/response.json {api_timeout_s} 2>>/logs/agent/nexus-cortex.txt; RC=$?; "
+                f"H POST \"http://127.0.0.1:$P/v1/messages\" /tmp/req.json /logs/agent/response.json {api_timeout_s} 2>>/logs/agent/nexus-cortex.txt; RC=$?; "
                 # R175 (2026-09-21, cell g1): 2 of 70 sessions ended with the server log stopping mid-session and NO response —
                 # bank the death evidence (curl rc, server alive?, memory, cgroup/OOM counters, the server log tail) so the class
                 # can be grounded instead of guessed.
