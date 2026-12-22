@@ -1,0 +1,94 @@
+{
+  "records": [],
+  "chunks": [
+    {
+      "type": "message_start",
+      "data": {
+        "engine": "claude-code",
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "model": "claude-haiku-5-5",
+        "claudeCodeVersion": "2.1.353"
+      }
+    },
+    {
+      "type": "error",
+      "error": {
+        "type": "api_error",
+        "message": "Not logged in · Please run /login"
+      }
+    },
+    {
+      "type": "message_stop",
+      "data": {
+        "usage": {
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "totalTokens": 0,
+          "costUsd": 0,
+          "costEstimated": true
+        },
+        "durationMs": 84,
+        "toolCallIterations": 1,
+        "engine": {
+          "name": "claude-code",
+          "sessionId": "00000000-0000-4000-8000-000000000001",
+          "resultSubtype": "success",
+          "terminalReason": "api_error",
+          "stopReason": "stop_sequence",
+          "durationApiMs": 0,
+          "requests": 0,
+          "totalInputTokens": 0,
+          "modelUsage": {}
+        },
+        "error": {
+          "subtype": "success",
+          "message": "Not logged in · Please run /login"
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "kind": "system/status",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "type": "system",
+        "subtype": "status",
+        "status": "requesting",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "uuid": "00000000-0000-4000-8000-000000001002",
+        "written_at": "2000-01-01T00:00:00.000Z"
+      }
+    }
+  ],
+  "stats": {
+    "messages": 4,
+    "assistantFragments": 1,
+    "assistantRecords": 0,
+    "syntheticErrors": 1,
+    "unknown": {},
+    "ignored": {},
+    "malformed": 0,
+    "toolUseIds": [],
+    "toolResultIds": [],
+    "sawResult": true
+  },
+  "init": {
+    "sessionId": "00000000-0000-4000-8000-000000000001",
+    "model": "claude-haiku-5-5",
+    "claudeCodeVersion": "2.1.353",
+    "apiKeySource": "none",
+    "permissionMode": "dontAsk",
+    "tools": [
+      "mcp__cortex__add_numbers",
+      "mcp__cortex__echo_text"
+    ],
+    "mcpServers": [
+      {
+        "name": "cortex",
+        "status": "connected"
+      }
+    ],
+    "unexpectedTools": []
+  }
+}

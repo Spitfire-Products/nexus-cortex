@@ -1,0 +1,166 @@
+{
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000001026",
+      "timestamp": "2000-01-02T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "First answer."
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 150000,
+        "outputTokens": 0,
+        "totalTokens": 150000
+      }
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000001027",
+      "timestamp": "2000-01-02T00:00:00.000Z",
+      "type": "system",
+      "subtype": "compact_boundary",
+      "content": "Conversation compacted",
+      "compactMetadata": {
+        "trigger": "auto",
+        "preTokens": 150000
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      }
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000001028",
+      "timestamp": "2000-01-02T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Second answer."
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 9000,
+        "outputTokens": 0,
+        "totalTokens": 9000
+      }
+    }
+  ],
+  "chunks": [
+    {
+      "type": "message_start",
+      "data": {
+        "engine": "claude-code",
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "model": "claude-haiku-5-5",
+        "claudeCodeVersion": "2.1.353"
+      }
+    },
+    {
+      "type": "text_delta",
+      "delta": "First answer.",
+      "snapshot": "First answer."
+    },
+    {
+      "type": "text_delta",
+      "delta": "Second answer.",
+      "snapshot": "Second answer."
+    },
+    {
+      "type": "message_stop",
+      "data": {
+        "usage": {
+          "inputTokens": 9000,
+          "outputTokens": 30,
+          "totalTokens": 9030,
+          "costUsd": 0.0012,
+          "costEstimated": true
+        },
+        "durationMs": 1500,
+        "toolCallIterations": 2,
+        "engine": {
+          "name": "claude-code",
+          "sessionId": "00000000-0000-4000-8000-000000000001",
+          "resultSubtype": "success",
+          "terminalReason": "completed",
+          "stopReason": "end_turn",
+          "durationApiMs": 1200,
+          "requests": 2,
+          "totalInputTokens": 159000,
+          "modelUsage": {
+            "claude-haiku-5-5": {
+              "inputTokens": 9000,
+              "outputTokens": 30,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0,
+              "webSearchRequests": 0,
+              "costUSD": 0.0012,
+              "contextWindow": 200000,
+              "maxOutputTokens": 64000
+            }
+          }
+        }
+      }
+    }
+  ],
+  "events": [],
+  "stats": {
+    "messages": 5,
+    "assistantFragments": 2,
+    "assistantRecords": 2,
+    "syntheticErrors": 0,
+    "unknown": {},
+    "ignored": {},
+    "malformed": 0,
+    "toolUseIds": [],
+    "toolResultIds": [],
+    "sawResult": true
+  },
+  "init": {
+    "sessionId": "00000000-0000-4000-8000-000000000001",
+    "model": "claude-haiku-5-5",
+    "claudeCodeVersion": "2.1.353",
+    "apiKeySource": "none",
+    "permissionMode": "dontAsk",
+    "tools": [
+      "mcp__cortex__add_numbers",
+      "mcp__cortex__echo_text"
+    ],
+    "mcpServers": [
+      {
+        "name": "cortex",
+        "status": "connected"
+      }
+    ],
+    "unexpectedTools": []
+  }
+}

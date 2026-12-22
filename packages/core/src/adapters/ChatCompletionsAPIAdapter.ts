@@ -21,6 +21,7 @@
  */
 
 import { repairToolJson } from '../utils/repairToolJson.js';
+import { orphanResultNote } from './toolPairing.js';
 import {
   FormatAdapter,
   CanonicalTool,
@@ -301,7 +302,39 @@ export class ChatCompletionsAPIAdapter implements FormatAdapter {
       }
     }
 
-    return openaiMessages;
+    return this.guardToolMessages(openaiMessages);
+  }
+
+  /**
+   * Last line of defence (the canonical repair, adapters/toolPairing.ts, runs first): a `role: "tool"` message is sent only
+   * behind the assistant message that holds its call, or behind a tool message of that same assistant. Any other goes as a note
+   * in a user message, after the tool messages it would split; a second answer to one call is dropped.
+   */
+  private guardToolMessages(messages: OpenAIChatMessage[]): OpenAIChatMessage[] {
+    const out: OpenAIChatMessage[] = [];
+    const notes: OpenAIChatMessage[] = [];
+    const open = new Map<string, number>(); // calls of the last assistant message still unanswered
+    const answered = new Set<string>();
+    for (const message of messages) {
+      if (message.role !== 'tool') {
+        out.push(...notes.splice(0), message);
+        open.clear();
+        answered.clear();
+        for (const call of (message.role === 'assistant' && message.tool_calls) || []) open.set(call.id, (open.get(call.id) ?? 0) + 1);
+        continue;
+      }
+      const id = message.tool_call_id as string;
+      const left = open.get(id) ?? 0;
+      if (left > 0) {
+        out.push(message);
+        open.set(id, left - 1);
+        answered.add(id);
+      } else if (!answered.has(id)) {
+        notes.push({ role: 'user', content: orphanResultNote(message.content) });
+      }
+    }
+    out.push(...notes);
+    return out;
   }
 
   /**

@@ -144,6 +144,7 @@ the profile and the model weights date.
 | **[Canon](docs/CANON.md)** | The canonical history & memory store — portable agent memory, the record format, the translation layer, cross-harness scope |
 | **[Authentication](docs/authentication.md)** | Provider API keys and Claude OAuth setup |
 | **[Configuration](docs/configuration.md)** | Every environment variable, annotated |
+| **[Local models](docs/local-models.md)** | Point the harness at your own OpenAI-compatible server; llama-server start options, prompt reuse and cache limits |
 | **[Embed the library](docs/user-guide.md#install)** | Use `@nexus-cortex/core` directly in your own code |
 | **[Drive as a subagent](.cortex/skills/cortex-subagent/SKILL.md)** | Run cortex headlessly as an autonomous sub-agent from your own agent harness — entry points, config levers, autonomous prompting, budgets, verification |
 | **[Changelog](CHANGELOG.md)** | Release history |

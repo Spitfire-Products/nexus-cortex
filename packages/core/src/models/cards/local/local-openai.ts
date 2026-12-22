@@ -11,6 +11,7 @@
  * your server with tool parsing on (e.g. `llama-server --jinja`, vLLM
  * `--enable-auto-tool-choice`, LM Studio's tool support). No API key required
  * unless your server enforces one (`LOCAL_MODEL_API_KEY`).
+ * Setup, llama-server start options and prompt-cache advice: docs/local-models.md
  */
 
 import { createLocalModelConfig } from '../../configurators/LocalModelConfigurator.js';

@@ -1,0 +1,151 @@
+{
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000001006",
+      "timestamp": "2000-01-01T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "I'm multiplying 17 by 23 by splitting it into 17×20 and 17×3, which gives 340 and 51, so the total is 391. I'll answer directly and can show a brief breakdown of the steps.\n\n",
+            "signature": "c2lnbmF0dXJlLWZha2U="
+          },
+          {
+            "type": "text",
+            "text": "**17 × 23 = 391**\n\nSplit 23 into 20 + 3:\n- 17 × 20 = 340\n- 17 × 3 = 51\n- 340 + 51 = 391"
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 10770,
+        "outputTokens": 0,
+        "totalTokens": 10770,
+        "cache": {
+          "cacheCreationTokens": 10768,
+          "cacheReadTokens": 0,
+          "uncachedInputTokens": 2,
+          "cacheHitRate": 0
+        }
+      },
+      "mergedFrom": [
+        "00000000-0000-4000-8000-000000001007"
+      ]
+    }
+  ],
+  "chunks": [
+    {
+      "type": "message_start",
+      "data": {
+        "engine": "claude-code",
+        "sessionId": "00000000-0000-4000-8000-000000001001",
+        "model": "claude-haiku-5-5",
+        "claudeCodeVersion": "2.1.353"
+      }
+    },
+    {
+      "type": "thinking_delta",
+      "delta": "I'm multiplying 17 by 23 by splitting it into 17×20 and 17×3, which gives 340 and 51, so the total is 391. I'll answer directly and can show a brief breakdown of the steps.\n\n",
+      "data": {
+        "reasoning": true
+      }
+    },
+    {
+      "type": "text_delta",
+      "delta": "**17 × 23 = 391**\n\nSplit 23 into 20 + 3:\n- 17 × 20 = 340\n- 17 × 3 = 51\n- 340 + 51 = 391",
+      "snapshot": "**17 × 23 = 391**\n\nSplit 23 into 20 + 3:\n- 17 × 20 = 340\n- 17 × 3 = 51\n- 340 + 51 = 391"
+    },
+    {
+      "type": "message_stop",
+      "data": {
+        "usage": {
+          "inputTokens": 10770,
+          "outputTokens": 119,
+          "totalTokens": 10889,
+          "cache": {
+            "cacheCreationTokens": 10768,
+            "cacheReadTokens": 0,
+            "uncachedInputTokens": 2,
+            "cacheHitRate": 0
+          },
+          "costUsd": 0.0023444,
+          "costEstimated": true
+        },
+        "durationMs": 1532,
+        "toolCallIterations": 1,
+        "engine": {
+          "name": "claude-code",
+          "sessionId": "00000000-0000-4000-8000-000000001001",
+          "resultSubtype": "success",
+          "terminalReason": "completed",
+          "stopReason": "end_turn",
+          "durationApiMs": 1938,
+          "requests": 1,
+          "totalInputTokens": 10770,
+          "modelUsage": {
+            "claude-haiku-5-5": {
+              "inputTokens": 1213,
+              "outputTokens": 139,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 10768,
+              "webSearchRequests": 0,
+              "costUSD": 0.0023444,
+              "contextWindow": 1000000,
+              "maxOutputTokens": 128000,
+              "thinkingTokens": 56,
+              "cacheCreationEphemeral5mInputTokens": 0,
+              "cacheCreationEphemeral1hInputTokens": 10768,
+              "canonicalModel": "claude-haiku-5-5",
+              "provider": "firstParty",
+              "costBasis": "list"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "kind": "rate_limit_event",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "status": "allowed"
+      }
+    }
+  ],
+  "stats": {
+    "messages": 7,
+    "assistantFragments": 2,
+    "assistantRecords": 1,
+    "syntheticErrors": 0,
+    "unknown": {},
+    "ignored": {
+      "system/thinking_tokens": 2
+    },
+    "malformed": 0,
+    "toolUseIds": [],
+    "toolResultIds": [],
+    "sawResult": true
+  },
+  "init": {
+    "sessionId": "00000000-0000-4000-8000-000000001001",
+    "model": "claude-haiku-5-5",
+    "claudeCodeVersion": "2.1.353",
+    "apiKeySource": "none",
+    "permissionMode": "default",
+    "tools": [],
+    "mcpServers": [],
+    "unexpectedTools": []
+  }
+}

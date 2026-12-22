@@ -38,7 +38,7 @@ const assistantTool = (id: string, cmd: string) => ({
 const toolResult = (id: string, out: string, extraText?: string) => ({
   role: 'user',
   content: [
-    { type: 'tool_result', toolResult: { toolUseId: id, content: [{ type: 'text', text: out }], is_error: false } },
+    { type: 'tool_result', toolResult: { tool_use_id: id, content: [{ type: 'text', text: out }], is_error: false } },
     ...(extraText ? [{ type: 'text', text: extraText }] : []),
   ],
 });

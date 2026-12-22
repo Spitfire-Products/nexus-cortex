@@ -1,0 +1,134 @@
+{
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000001004",
+      "timestamp": "2000-01-01T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Got it, your word is pineapple. I'll keep that in mind for this session."
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 10769,
+        "outputTokens": 0,
+        "totalTokens": 10769,
+        "cache": {
+          "cacheCreationTokens": 10767,
+          "cacheReadTokens": 0,
+          "uncachedInputTokens": 2,
+          "cacheHitRate": 0
+        }
+      }
+    }
+  ],
+  "chunks": [
+    {
+      "type": "message_start",
+      "data": {
+        "engine": "claude-code",
+        "sessionId": "00000000-0000-4000-8000-000000001001",
+        "model": "claude-haiku-5-5",
+        "claudeCodeVersion": "2.1.353"
+      }
+    },
+    {
+      "type": "text_delta",
+      "delta": "Got it, your word is pineapple. I'll keep that in mind for this session.",
+      "snapshot": "Got it, your word is pineapple. I'll keep that in mind for this session."
+    },
+    {
+      "type": "message_stop",
+      "data": {
+        "usage": {
+          "inputTokens": 10769,
+          "outputTokens": 27,
+          "totalTokens": 10796,
+          "cache": {
+            "cacheCreationTokens": 10767,
+            "cacheReadTokens": 0,
+            "uncachedInputTokens": 2,
+            "cacheHitRate": 0
+          },
+          "costUsd": 0.0022971000000000003,
+          "costEstimated": true
+        },
+        "durationMs": 948,
+        "toolCallIterations": 1,
+        "engine": {
+          "name": "claude-code",
+          "sessionId": "00000000-0000-4000-8000-000000001001",
+          "resultSubtype": "success",
+          "terminalReason": "completed",
+          "stopReason": "end_turn",
+          "durationApiMs": 1312,
+          "requests": 1,
+          "totalInputTokens": 10769,
+          "modelUsage": {
+            "claude-haiku-5-5": {
+              "inputTokens": 1212,
+              "outputTokens": 45,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 10767,
+              "webSearchRequests": 0,
+              "costUSD": 0.0022971000000000003,
+              "contextWindow": 1000000,
+              "maxOutputTokens": 128000,
+              "thinkingTokens": 0,
+              "cacheCreationEphemeral5mInputTokens": 0,
+              "cacheCreationEphemeral1hInputTokens": 10767,
+              "canonicalModel": "claude-haiku-5-5",
+              "provider": "firstParty",
+              "costBasis": "list"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "kind": "rate_limit_event",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "status": "allowed"
+      }
+    }
+  ],
+  "stats": {
+    "messages": 4,
+    "assistantFragments": 1,
+    "assistantRecords": 1,
+    "syntheticErrors": 0,
+    "unknown": {},
+    "ignored": {},
+    "malformed": 0,
+    "toolUseIds": [],
+    "toolResultIds": [],
+    "sawResult": true
+  },
+  "init": {
+    "sessionId": "00000000-0000-4000-8000-000000001001",
+    "model": "claude-haiku-5-5",
+    "claudeCodeVersion": "2.1.353",
+    "apiKeySource": "none",
+    "permissionMode": "default",
+    "tools": [],
+    "mcpServers": [],
+    "unexpectedTools": []
+  }
+}

@@ -1,0 +1,221 @@
+{
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000001057",
+      "timestamp": "2000-01-02T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "Plan: echo it.",
+            "signature": "c2lnbmF0dXJlLWZha2U="
+          },
+          {
+            "type": "text",
+            "text": "Calling the tool."
+          },
+          {
+            "type": "tool_use",
+            "toolUse": {
+              "id": "toolu_0000000000000000000001",
+              "name": "echo_text",
+              "input": {
+                "text": "hi"
+              }
+            }
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 525,
+        "outputTokens": 30,
+        "totalTokens": 555,
+        "cache": {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 500,
+          "uncachedInputTokens": 25,
+          "cacheHitRate": 0.9523809523809523
+        }
+      },
+      "mergedFrom": [
+        "00000000-0000-4000-8000-000000001058",
+        "00000000-0000-4000-8000-000000001059"
+      ]
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000001067",
+      "timestamp": "2000-01-02T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "All done."
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 545,
+        "outputTokens": 0,
+        "totalTokens": 545,
+        "cache": {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 540,
+          "uncachedInputTokens": 5,
+          "cacheHitRate": 0.9908256880733946
+        }
+      }
+    }
+  ],
+  "chunks": [
+    {
+      "type": "message_start",
+      "data": {
+        "engine": "claude-code",
+        "sessionId": "00000000-0000-4000-8000-000000000001",
+        "model": "claude-haiku-5-5",
+        "claudeCodeVersion": "2.1.353"
+      }
+    },
+    {
+      "type": "thinking_delta",
+      "delta": "Plan: ",
+      "data": {
+        "reasoning": true
+      }
+    },
+    {
+      "type": "thinking_delta",
+      "delta": "echo it.",
+      "data": {
+        "reasoning": true
+      }
+    },
+    {
+      "type": "text_delta",
+      "delta": "Calling"
+    },
+    {
+      "type": "text_delta",
+      "delta": " the tool."
+    },
+    {
+      "type": "tool_use_complete",
+      "toolUse": {
+        "id": "toolu_0000000000000000000001",
+        "name": "echo_text",
+        "input": {
+          "text": "hi"
+        }
+      }
+    },
+    {
+      "type": "text_delta",
+      "delta": "All "
+    },
+    {
+      "type": "text_delta",
+      "delta": "done."
+    },
+    {
+      "type": "message_stop",
+      "data": {
+        "usage": {
+          "inputTokens": 545,
+          "outputTokens": 48,
+          "totalTokens": 593,
+          "cache": {
+            "cacheCreationTokens": 0,
+            "cacheReadTokens": 540,
+            "uncachedInputTokens": 5,
+            "cacheHitRate": 0.9908256880733946
+          },
+          "costUsd": 0.002,
+          "costEstimated": true
+        },
+        "durationMs": 1500,
+        "toolCallIterations": 2,
+        "engine": {
+          "name": "claude-code",
+          "sessionId": "00000000-0000-4000-8000-000000000001",
+          "resultSubtype": "success",
+          "terminalReason": "completed",
+          "stopReason": "end_turn",
+          "durationApiMs": 1200,
+          "requests": 2,
+          "totalInputTokens": 1070,
+          "modelUsage": {
+            "claude-haiku-5-5": {
+              "inputTokens": 5,
+              "outputTokens": 48,
+              "cacheReadInputTokens": 540,
+              "cacheCreationInputTokens": 0,
+              "webSearchRequests": 0,
+              "costUSD": 0.002,
+              "contextWindow": 200000,
+              "maxOutputTokens": 64000
+            }
+          }
+        }
+      }
+    }
+  ],
+  "events": [],
+  "stats": {
+    "messages": 29,
+    "assistantFragments": 4,
+    "assistantRecords": 2,
+    "syntheticErrors": 0,
+    "unknown": {},
+    "ignored": {},
+    "malformed": 0,
+    "toolUseIds": [
+      "toolu_0000000000000000000001"
+    ],
+    "toolResultIds": [
+      "toolu_0000000000000000000001"
+    ],
+    "sawResult": true
+  },
+  "init": {
+    "sessionId": "00000000-0000-4000-8000-000000000001",
+    "model": "claude-haiku-5-5",
+    "claudeCodeVersion": "2.1.353",
+    "apiKeySource": "none",
+    "permissionMode": "dontAsk",
+    "tools": [
+      "mcp__cortex__add_numbers",
+      "mcp__cortex__echo_text"
+    ],
+    "mcpServers": [
+      {
+        "name": "cortex",
+        "status": "connected"
+      }
+    ],
+    "unexpectedTools": []
+  }
+}

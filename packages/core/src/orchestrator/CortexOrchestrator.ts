@@ -148,6 +148,7 @@ import { decideLoopBlock, isLoopBlockTrigger, shouldArmLoopBlock, hasAlternative
 import { resolveLoopExitConfig, parseLoopExitVerdict } from '../training/loopExitPlanner.js';
 import { shouldNudgeInaction, formatInactionNudge } from './inactionGuard.js';
 import { applyImageTtlForRequest } from './imageTtl.js';
+import { repairToolPairing, type ToolPairingStats } from '../adapters/toolPairing.js';
 import { decideAnnounceStop, resolveAnnounceStopGuard } from './announceStopGuard.js';
 import { isNoOpFinish, noOpEvidence } from './noOpFinish.js';
 import { logTurnCheck, logInternal } from './turnCheckLog.js';
@@ -12426,132 +12427,77 @@ export class CortexOrchestrator {
   }
 
   /**
-   * Validate and repair canonical messages for API consistency
-   *
-   * Claude API requires every tool_use block to have a corresponding tool_result
-   * in the immediately following message. This can break if a crash occurs between
-   * saving the assistant message and saving the tool_result.
-   *
-   * This method adds synthetic error tool_results for any orphaned tool_use blocks.
+   * The one tool call / result repair every request goes through (adapters/toolPairing.ts): each result directly behind its
+   * call, a result without a call as a note, a call without a result answered, doubles dropped. Request copy only; a history
+   * with nothing wrong is returned as it is. `chainedSlice`: the messages are what came after a held Responses response, so
+   * the results in front of them answer calls the provider holds.
    */
-  private validateAndRepairMessages(messages: CanonicalMessage[]): CanonicalMessage[] {
-    const repaired: CanonicalMessage[] = [];
-
-    for (let i = 0; i < messages.length; i++) {
-      const msg = messages[i]!;
-      repaired.push(msg);
-
-      // Check if this is an assistant message with tool_use blocks
-      if (msg.role === 'assistant') {
-        const toolUseBlocks = msg.content.filter(
-          (block: any) => block.type === 'tool_use'
-        );
-
-        if (toolUseBlocks.length > 0) {
-          // CRITICAL FIX: Look at ALL consecutive user messages after this assistant message
-          // Each tool_result might be in a separate user message (orchestrator saves them individually)
-          // We need to collect ALL tool_result IDs from ALL consecutive user messages
-          const toolResultIds = new Set<string>();
-          let j = i + 1;
-
-          while (j < messages.length && messages[j]!.role === 'user') {
-            const userMsg = messages[j]!;
-            for (const block of userMsg.content) {
-              if ((block as any).type === 'tool_result') {
-                const toolResult = (block as any).toolResult || block;
-                toolResultIds.add(toolResult.tool_use_id);
-              }
-            }
-            j++;
-          }
-
-          // Find orphaned tool_use blocks (no matching tool_result in ANY following user message)
-          const orphanedToolUses = toolUseBlocks.filter((block: any) => {
-            const toolUse = block.toolUse || block;
-            return !toolResultIds.has(toolUse.id);
-          });
-
-          // If there are orphaned tool_use blocks, add synthetic tool_results
-          if (orphanedToolUses.length > 0) {
-            // Debug: Log what's happening with tool_use/tool_result matching
-            if (process.env.DEBUG === 'true') {
-              console.warn(
-                `[Orchestrator] Repairing ${orphanedToolUses.length} orphaned tool_use blocks (crash recovery)`
-              );
-              console.log('[DEBUG Repair] Tool use IDs:', toolUseBlocks.map((b: any) => (b.toolUse || b).id));
-              console.log('[DEBUG Repair] Tool result IDs found:', Array.from(toolResultIds));
-              if (process.env.DEBUG === 'true') console.log('[DEBUG Repair] Consecutive user messages scanned:', j - i - 1);
-            }
-
-            const syntheticResults: any[] = orphanedToolUses.map((block: any) => {
-              const toolUse = block.toolUse || block;
-
-              // R30: Check durable store for a completed sub-agent result
-              // (ESC-abort orphan recovery — the sub-agent finished but
-              // the parent turn was interrupted before folding back)
-              const persisted = this.currentSessionId
-                ? SubAgentProcessManager.loadPersistedResult(
-                    this.currentSessionId,
-                    toolUse.id,
-                    this.config.projectPath,
-                  )
-                : null;
-
-              if (persisted) {
-                if (process.env.DEBUG === 'true') {
-                  console.log(`[Orchestrator] R30 recovery: found persisted sub-agent result for tool_use_id=${toolUse.id}`);
-                }
-                const formatted = maskSecretText(this.formatSubAgentResultForLLM(persisted));   // secrets vault Phase 2
-                return {
-                  type: 'tool_result',
-                  toolResult: {
-                    tool_use_id: toolUse.id,
-                    content: formatted,
-                    is_error: persisted.status !== 'completed',
-                  }
-                };
-              }
-
-              return {
-                type: 'tool_result',
-                toolResult: {
-                  tool_use_id: toolUse.id,
-                  content: `Tool execution was interrupted (session crash recovery). Tool "${toolUse.name}" was not executed.`,
-                  is_error: true
-                }
-              };
-            });
-
-            // If next message exists and is user, add to it
-            // Otherwise create a new user message with tool_results
-            const nextMsg = messages[i + 1];
-            if (nextMsg && nextMsg.role === 'user') {
-              // Prepend synthetic results to the existing user message
-              nextMsg.content = [...syntheticResults, ...nextMsg.content];
-            } else {
-              // Insert synthetic user message with tool_results
-              // Round 6 (Opus self-audit finding): `synthetic_repair_${Date.now()}`
-              // collides at ms granularity under parallel sub-agent dispatch.
-              // The canonicalConversionCache is uuid-keyed, so colliding synthetic
-              // uuids would silently alias entries. Use uuidv4 instead.
-              const syntheticMessage: CanonicalMessage = {
-                uuid: `synthetic_repair_${uuidv4()}`,
-                timestamp: new Date().toISOString(),
-                timeline: msg.timeline,
-                role: 'user',
-                type: 'tool_response',
-                content: syntheticResults,
-                model: msg.model
-              };
-              repaired.push(syntheticMessage);
-            }
-          }
-        }
-      }
-    }
-
+  private validateAndRepairMessages(messages: CanonicalMessage[], chainedSlice = false): CanonicalMessage[] {
+    let historyCalls: Set<string> | null = null;
+    const { messages: repaired, stats } = repairToolPairing(messages, {
+      syntheticResult: (call) => this.syntheticToolResult(call),
+      // `messages` can also be a part of the history (the summarizer gets the dropped messages only)
+      isExternalCall: (id, afterAssistant) => (chainedSlice && !afterAssistant) || (historyCalls ??= this.historyToolCallIds()).has(id),
+    });
+    this.logToolPairingRepair(stats);
     return repaired;
   }
+
+  private historyToolCallIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const m of (this.messageHistory ?? []) as any[]) {
+      const content = m?.message?.content ?? m?.content;
+      if (!Array.isArray(content)) continue;
+      for (const b of content) if (b?.type === 'tool_use') ids.add(b.toolUse?.id ?? b.id);
+    }
+    return ids;
+  }
+
+  /** The result for a call that has none in the history (a crash or an interrupt between the call and its result). */
+  private syntheticToolResult(toolUse: { id: string; name: string }): any {
+    // R30: a sub-agent that finished after its turn was interrupted left its result in the durable store
+    const persisted = this.currentSessionId
+      ? SubAgentProcessManager.loadPersistedResult(this.currentSessionId, toolUse.id, this.config.projectPath)
+      : null;
+    if (persisted) {
+      if (process.env.DEBUG === 'true') {
+        console.log(`[Orchestrator] R30 recovery: found persisted sub-agent result for tool_use_id=${toolUse.id}`);
+      }
+      return {
+        type: 'tool_result',
+        toolResult: {
+          tool_use_id: toolUse.id,
+          content: maskSecretText(this.formatSubAgentResultForLLM(persisted)), // secrets vault Phase 2
+          is_error: persisted.status !== 'completed',
+          metadata: { functionName: toolUse.name },
+        },
+      };
+    }
+    return {
+      type: 'tool_result',
+      toolResult: {
+        tool_use_id: toolUse.id,
+        content: `Tool execution was interrupted (session crash recovery). Tool "${toolUse.name}" was not executed.`,
+        is_error: true,
+        metadata: { functionName: toolUse.name },
+      },
+    };
+  }
+
+  /** Debug: say once per session what had to be repaired (the pass runs on every request). */
+  private logToolPairingRepair(stats: ToolPairingStats): void {
+    if (!(this.config?.debug || process.env.DEBUG === 'true')) return;
+    if (Object.values(stats).every((n) => n === 0)) return;
+    const session = this.currentSessionId ?? '';
+    if (this.toolPairingLoggedSession === session) return;
+    this.toolPairingLoggedSession = session;
+    console.warn(
+      `[Orchestrator] Tool call pairing repaired in the request (the stored history is unchanged): ${stats.synthetic} call(s) without a result, ` +
+      `${stats.moved} round(s) with results out of place, ${stats.orphaned} result(s) without a call, ${stats.duplicates} second result(s), ` +
+      `${stats.merged} split assistant turn(s) joined`,
+    );
+  }
+  private toolPairingLoggedSession: string | null = null;
 
   /**
    * Round 5 (parallel-bench output): per-uuid canonical conversion cache.
@@ -12569,8 +12515,8 @@ export class CortexOrchestrator {
    *      that differ from the persisted message.
    *   2. Budget/diversity signals are appended in-place to the trailing
    *      tool_result block between tool iterations.
-   *   3. The orphan-repair pass below may mutate content when it prepends
-   *      synthetic tool_results.
+   *   3. The pairing repair below may replace content when it adds or moves
+   *      tool_results.
    *
    * Repair always runs on the merged array — never cached past repair, since
    * orphan detection needs full-history visibility.
@@ -12685,8 +12631,12 @@ export class CortexOrchestrator {
       return { ...fresh };
     });
 
-    // Validate and repair any orphaned tool_use blocks (crash recovery)
-    const repaired = this.validateAndRepairMessages(converted);
+    // Tool call / result pairing (the one repair every send path shares). A chained Responses request carries a tail of the
+    // history: its first results answer calls the provider holds.
+    const history = this.messageHistory ?? [];
+    const chainedSlice = !!this.lastResponseId && rawMessages.length > 0 && rawMessages.length < history.length
+      && rawMessages[0]?.uuid === history[history.length - rawMessages.length]?.uuid;
+    const repaired = this.validateAndRepairMessages(converted, chainedSlice);
     // Image TTL eviction (item 7 addendum): stale images forfeit the whole
     // request's cache reads on vision-exp — stub them out of the REQUEST copy
     // after CORTEX_IMAGE_TTL_TURNS. Always-on (not utilization-gated); pure;

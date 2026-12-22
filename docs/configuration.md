@@ -59,6 +59,8 @@ Set the keys for the providers you use; leave the rest blank. A model is only av
 | `HELPER_MODEL_ID` | `deepseek-flash` | Cheaper model for compaction & mentorship. |
 | `WEB_TOOLS_MODEL` | `gemini-2.5-flash` | Model backing `WebSearch`/`WebFetch`; provider auto-detected from the ID prefix. `local-browser` = no provider: DuckDuckGo search + local-browser fetch ([browser.md](browser.md)). |
 
+To run the main or helper model on your own OpenAI-compatible server (`DEFAULT_MODEL_ID=local`, `LOCAL_MODEL_ENDPOINT`, `LOCAL_MODEL_CONTEXT_WINDOW` and the other `LOCAL_MODEL_*` variables), see [local-models.md](local-models.md).
+
 #### System
 
 | Variable | Default | What it does / how to use it |

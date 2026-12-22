@@ -457,7 +457,12 @@ describe('Message Round-Trip Conversion', () => {
         }
       };
 
-      const providerMessages = adapter.toProviderMessages([original], modelConfig);
+      // a tool message is sent only behind the assistant message that holds its call
+      const call: CanonicalMessage = {
+        ...original, uuid: 'msg_102', role: 'assistant', type: 'tool_request',
+        content: [{ type: 'tool_use', toolUse: { id: 'call_001', name: 'calculator', input: { expression: '5 * 7' } } }]
+      };
+      const providerMessages = adapter.toProviderMessages([call, original], modelConfig).slice(1);
 
       // OpenAI converts tool results to role='tool' messages
       expect(providerMessages).toHaveLength(1);

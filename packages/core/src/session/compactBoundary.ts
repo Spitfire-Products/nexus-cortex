@@ -96,8 +96,17 @@ function blocks(m: any): any[] {
   return Array.isArray(c) ? c : [];
 }
 
-/** Rebuild the model's history from a full stored session. No applicable boundary = the input, untouched. */
-export function buildModelView(all: Message[]): ModelView {
+/**
+ * A record that carries conversation. File-history snapshots (written between a tool call and its result) and other bookkeeping
+ * records live in the session file only: the live history never holds them, so a resumed one must not either.
+ */
+export function isConversationRecord(m: any): boolean {
+  return !!m && m.type !== 'file-history-snapshot' && (m.message !== undefined || m.content !== undefined);
+}
+
+/** Rebuild the model's history from a full stored session. No applicable boundary = every conversation record, in order. */
+export function buildModelView(stored: Message[]): ModelView {
+  const all = stored.every(isConversationRecord) ? stored : stored.filter(isConversationRecord);
   let b = -1;
   for (let i = all.length - 1; i >= 0; i--) { if (isCortexCompactBoundary(all[i])) { b = i; break; } }
   if (b < 0) return { messages: all, postBoundaryIndex: 0, boundary: null, hidden: [] };

@@ -82,9 +82,14 @@ describe('chat/completions image rendering', () => {
         { type: 'tool_result', toolResult: { tool_use_id: 't1', tool_name: 'Bash', content: 'ok', is_error: false } },
       ],
     } as unknown as CanonicalMessage;
-    const out = adapter.toProviderMessages([msg], baseCfg({ vision: true }));
-    expect(out[0]!.role).toBe('tool');
-    expect(typeof out[0]!.content).toBe('string');
+    // a tool message is sent only behind the assistant message that holds its call
+    const call = {
+      uuid: 'u1', role: 'assistant', timestamp: new Date().toISOString(),
+      content: [{ type: 'tool_use', toolUse: { id: 't1', name: 'Bash', input: {} } }],
+    } as unknown as CanonicalMessage;
+    const out = adapter.toProviderMessages([call, msg], baseCfg({ vision: true }));
+    expect(out[1]!.role).toBe('tool');
+    expect(typeof out[1]!.content).toBe('string');
   });
 });
 

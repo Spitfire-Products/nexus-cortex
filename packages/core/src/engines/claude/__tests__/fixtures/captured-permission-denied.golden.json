@@ -1,0 +1,280 @@
+{
+  "records": [
+    {
+      "uuid": "00000000-0000-4000-8000-000000001004",
+      "timestamp": "2000-01-01T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "toolUse": {
+              "id": "toolu_0000000000000000000001",
+              "name": "echo_text",
+              "input": {
+                "text": "hi"
+              }
+            }
+          },
+          {
+            "type": "tool_use",
+            "toolUse": {
+              "id": "toolu_0000000000000000000002",
+              "name": "add_numbers",
+              "input": {
+                "a": 2,
+                "b": 3
+              }
+            }
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 11356,
+        "outputTokens": 0,
+        "totalTokens": 11356,
+        "cache": {
+          "cacheCreationTokens": 0,
+          "cacheReadTokens": 11354,
+          "uncachedInputTokens": 2,
+          "cacheHitRate": 0.9998238816484678
+        }
+      },
+      "mergedFrom": [
+        "00000000-0000-4000-8000-000000001007"
+      ]
+    },
+    {
+      "uuid": "00000000-0000-4000-8000-000000001012",
+      "timestamp": "2000-01-01T00:00:00.000Z",
+      "type": "assistant",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "",
+            "signature": "c2lnbmF0dXJlLWZha2U="
+          },
+          {
+            "type": "text",
+            "text": "Both tool calls were denied: `mcp__cortex__echo_text` and `mcp__cortex__add_numbers` each returned a permission error because Claude Code is running in \"don't ask\" mode. I haven't worked around that. I didn't run the calls through Bash or any other tool.\n\nI didn't get a result from either tool, so I can't confirm the echo or the sum. If you want them run, approve those two tools or switch the session out of \"don't ask\" mode and I'll call them again."
+          }
+        ]
+      },
+      "timeline": {
+        "sessionId": "session-test",
+        "conversationId": "conversation-test",
+        "turnNumber": 3
+      },
+      "model": {
+        "id": "claude-haiku-5-5",
+        "provider": "anthropic",
+        "apiPattern": "claude-code"
+      },
+      "usage": {
+        "inputTokens": 12042,
+        "outputTokens": 0,
+        "totalTokens": 12042,
+        "cache": {
+          "cacheCreationTokens": 686,
+          "cacheReadTokens": 11354,
+          "uncachedInputTokens": 2,
+          "cacheHitRate": 0.9428666334495931
+        }
+      },
+      "mergedFrom": [
+        "00000000-0000-4000-8000-000000001013"
+      ]
+    }
+  ],
+  "chunks": [
+    {
+      "type": "message_start",
+      "data": {
+        "engine": "claude-code",
+        "sessionId": "00000000-0000-4000-8000-000000001001",
+        "model": "claude-haiku-5-5",
+        "claudeCodeVersion": "2.1.353"
+      }
+    },
+    {
+      "type": "tool_use_complete",
+      "toolUse": {
+        "id": "toolu_0000000000000000000001",
+        "name": "echo_text",
+        "input": {
+          "text": "hi"
+        }
+      }
+    },
+    {
+      "type": "tool_use_complete",
+      "toolUse": {
+        "id": "toolu_0000000000000000000002",
+        "name": "add_numbers",
+        "input": {
+          "a": 2,
+          "b": 3
+        }
+      }
+    },
+    {
+      "type": "text_delta",
+      "delta": "Both tool calls were denied: `mcp__cortex__echo_text` and `mcp__cortex__add_numbers` each returned a permission error because Claude Code is running in \"don't ask\" mode. I haven't worked around that. I didn't run the calls through Bash or any other tool.\n\nI didn't get a result from either tool, so I can't confirm the echo or the sum. If you want them run, approve those two tools or switch the session out of \"don't ask\" mode and I'll call them again.",
+      "snapshot": "Both tool calls were denied: `mcp__cortex__echo_text` and `mcp__cortex__add_numbers` each returned a permission error because Claude Code is running in \"don't ask\" mode. I haven't worked around that. I didn't run the calls through Bash or any other tool.\n\nI didn't get a result from either tool, so I can't confirm the echo or the sum. If you want them run, approve those two tools or switch the session out of \"don't ask\" mode and I'll call them again."
+    },
+    {
+      "type": "message_stop",
+      "data": {
+        "usage": {
+          "inputTokens": 12042,
+          "outputTokens": 367,
+          "totalTokens": 12409,
+          "cache": {
+            "cacheCreationTokens": 686,
+            "cacheReadTokens": 11354,
+            "uncachedInputTokens": 2,
+            "cacheHitRate": 0.9428666334495931
+          },
+          "costUsd": 0.00068198,
+          "costEstimated": true
+        },
+        "durationMs": 2577,
+        "toolCallIterations": 3,
+        "engine": {
+          "name": "claude-code",
+          "sessionId": "00000000-0000-4000-8000-000000001001",
+          "resultSubtype": "success",
+          "terminalReason": "completed",
+          "stopReason": "end_turn",
+          "durationApiMs": 2877,
+          "requests": 2,
+          "permissionDenials": [
+            {
+              "tool_name": "echo_text",
+              "tool_use_id": "toolu_0000000000000000000001"
+            },
+            {
+              "tool_name": "add_numbers",
+              "tool_use_id": "toolu_0000000000000000000002"
+            }
+          ],
+          "totalInputTokens": 23398,
+          "modelUsage": {
+            "claude-haiku-5-5": {
+              "inputTokens": 1232,
+              "outputTokens": 389,
+              "cacheReadInputTokens": 22708,
+              "cacheCreationInputTokens": 686,
+              "webSearchRequests": 0,
+              "costUSD": 0.00068198,
+              "contextWindow": 1000000,
+              "maxOutputTokens": 128000,
+              "thinkingTokens": 78,
+              "cacheCreationEphemeral5mInputTokens": 0,
+              "cacheCreationEphemeral1hInputTokens": 686,
+              "canonicalModel": "claude-haiku-5-5",
+              "provider": "firstParty",
+              "costBasis": "list"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "events": [
+    {
+      "kind": "rate_limit_event",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "status": "allowed"
+      }
+    },
+    {
+      "kind": "permission_denied",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "tool_name": "echo_text",
+        "tool_use_id": "toolu_0000000000000000000001",
+        "decision_reason_type": "mode",
+        "message": "Permission to use mcp__cortex__echo_text has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+      }
+    },
+    {
+      "kind": "tool_result_error",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "tool_use_id": "toolu_0000000000000000000001",
+        "text": "Permission to use mcp__cortex__echo_text has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+      }
+    },
+    {
+      "kind": "permission_denied",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "tool_name": "add_numbers",
+        "tool_use_id": "toolu_0000000000000000000002",
+        "decision_reason_type": "mode",
+        "message": "Permission to use mcp__cortex__add_numbers has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+      }
+    },
+    {
+      "kind": "tool_result_error",
+      "at": "2000-01-02T00:00:00.000Z",
+      "data": {
+        "tool_use_id": "toolu_0000000000000000000002",
+        "text": "Permission to use mcp__cortex__add_numbers has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe this capability is essential to complete the user's request, STOP and explain to the user what you were trying to do and why you need this permission. Let the user decide how to proceed."
+      }
+    }
+  ],
+  "stats": {
+    "messages": 13,
+    "assistantFragments": 4,
+    "assistantRecords": 2,
+    "syntheticErrors": 0,
+    "unknown": {},
+    "ignored": {
+      "system/thinking_tokens": 2
+    },
+    "malformed": 0,
+    "toolUseIds": [
+      "toolu_0000000000000000000001",
+      "toolu_0000000000000000000002"
+    ],
+    "toolResultIds": [
+      "toolu_0000000000000000000001",
+      "toolu_0000000000000000000002"
+    ],
+    "sawResult": true
+  },
+  "init": {
+    "sessionId": "00000000-0000-4000-8000-000000001001",
+    "model": "claude-haiku-5-5",
+    "claudeCodeVersion": "2.1.353",
+    "apiKeySource": "none",
+    "permissionMode": "dontAsk",
+    "tools": [
+      "mcp__cortex__add_numbers",
+      "mcp__cortex__echo_text"
+    ],
+    "mcpServers": [
+      {
+        "name": "cortex",
+        "status": "connected"
+      }
+    ],
+    "unexpectedTools": []
+  }
+}
