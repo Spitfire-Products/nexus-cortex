@@ -28,7 +28,7 @@ describe('sub-agent nesting marker', () => {
     }
     expect(run(['--version'], { CORTEX_TOOL_PARENT_DEPTH: '1' }).status).toBe(0);
     expect(run(['--help'], { CORTEX_TOOL_PARENT_DEPTH: '1' }).status).toBe(0);
-  });
+  }, 60_000);   // six starts of the bin: over the 5 s default on a slow CI runner
   it('an empty marker is unmarked (test configs blank it) and the override lets --version through either way', () => {
     expect(run(['--version'], { CORTEX_TOOL_PARENT_DEPTH: '' }).status).toBe(0);
     expect(run(['--version'], { CORTEX_TOOL_PARENT_DEPTH: '1', CORTEX_ALLOW_NESTED_AGENT: 'true' }).status).toBe(0);

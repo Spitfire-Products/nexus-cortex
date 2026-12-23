@@ -56,6 +56,8 @@ describe('ContextBudgetManager — per-message token memo (Round 4)', () => {
       method: 'tiktoken' as any,
       modelId: FAKE_MODEL.id,
     } as any);
+    // spying on an already-spied method returns the SAME spy with its call history (vitest 3 and later): each test counts from zero
+    countSpy.mockClear();
   });
 
   it('tokenizer is called once per message, then result is cached', () => {
