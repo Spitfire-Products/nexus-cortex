@@ -94,15 +94,17 @@ conversation, so the model does not see them. To let the model use the library o
 | `--source <name>` | yes | yes | Which connected source to ask (default: see [which source answers](#connecting-a-data-source)) |
 | `--choose key=value` | yes | yes | Answer an earlier "ambiguous" result; repeat it for several |
 | `--json` | no | yes | Print the raw JSON answer instead of the rendered text |
+| `--allow-partial` | no | yes | Answer even when some words of the question are not used by any definition (ontology 0.2.1 and later otherwise give no figure) |
 
 `cortex ask --help` and `cortex data --help` list these flags. They show no example; the examples are on this page.
 
 **How `/ask` chooses between data and documents.** The data side is tried first only when all of these hold: the `nexus-ontology` program is on your `PATH`,
-a data configuration file exists (`~/.cortex/ontology.json`, `<folder>/.cortex/ontology.json` or the file named by `ONTOLOGY_CONFIG`), and you gave none of
+a data configuration file exists (`~/.cortex/ontology.json` or `<folder>/.cortex/ontology.json`) or `ONTOLOGY_CONFIG` is set, and you gave none of
 `--search`, `--corpus`, `-k`, `--json`, `--library`. The data attempt is limited to 20 seconds. Then:
 
 - the data side answered, or found the question ambiguous, or refused it: you see that answer under a `[data]` line;
-- the data side said it could not answer, was not reachable, or failed in any other way: the library answers, under a `[library]` line;
+- the data side said it could not answer, was not reachable, or failed in any other way: the library answers, under a `[library]` line. That line says why when
+  words of the question were not used, and when `ONTOLOGY_CONFIG` is set and the data source could not be read (for example the file it names is missing);
 - the data side is not set up: the library answers with no label, exactly as if the data feature did not exist.
 
 **Forcing the library.** In a shell use `cortex ask --library "<question>"`. In the UI use `--corpus <id>` (an answer), `-k <n>` or `--search` (passages),
@@ -379,7 +381,7 @@ Every answer has one of four statuses.
 |---|---|
 | `ok` | A figure (`[ok, partial]` when words of the question were not used by any definition: the figure then answers the question WITHOUT them, `ignored` lists the words and a `PARTIAL` warning says so), plus *how it was computed* (the `SELECT` statements sent and the steps done in code), the *definitions used*, how time words were read, and every rule applied |
 | `ambiguous` | A word fits two or more definitions. Nothing is guessed: you get each choice and the flag to add |
-| `unanswerable` | Names what is missing: no metric matches, no time column, or a table or column the source lacks |
+| `unanswerable` | Names what is missing: no metric matches, no time column, or a table or column the source lacks. With ontology 0.2.1 also a question with words that no definition uses, shown as `[NOT ANSWERED]` with those words and no figure (`cortex data --allow-partial` answers without them) |
 | `refused` | A write request, an excluded term, too many rows (more than 100,000), a query that ran longer than 30 seconds, or a source that could not be read (database down, login expired) |
 
 An ambiguous answer, with the flag that resolves it (this one comes from the package's built-in demo data; the harness never answers from it):
@@ -522,7 +524,7 @@ Everything `add` and `connect` do can also be written by hand. Read the effectiv
 
 Limits when adding: 5,000 files, 200 MB of text, 2 MB per file, 40 directory levels (`--force` lifts the first three).
 
-**Data sources: `ontology.json`.** The FIRST of these that exists is used (they are not merged): the file named by `ONTOLOGY_CONFIG`, `<current folder>/.cortex/ontology.json`, `~/.cortex/ontology.json`.
+**Data sources: `ontology.json`.** The FIRST of these that exists is used (they are not merged): the file named by `ONTOLOGY_CONFIG`, `<current folder>/.cortex/ontology.json`, `~/.cortex/ontology.json`. With ontology 0.2.1 and later, when `ONTOLOGY_CONFIG` is set only that file is read, and a missing one is an error.
 
 | Field | Effect |
 |---|---|
@@ -551,7 +553,7 @@ These are read by the packages themselves, from the environment of the process t
 | `SGREP` | Path of the `sgrep` program |
 | `ONTOLOGY_READONLY` | `1` or `true`: `connect`, `approve` and `remove` refuse, even as a dry run |
 | `ONTOLOGY_NO_DEMO` | `1` or `true`: with no configuration there are zero sources instead of the built-in demo. The harness always sets it |
-| `ONTOLOGY_CONFIG` | A data configuration file, read before `<folder>/.cortex/ontology.json` and `~/.cortex/ontology.json` |
+| `ONTOLOGY_CONFIG` | A data configuration file, read before `<folder>/.cortex/ontology.json` and `~/.cortex/ontology.json` (ontology 0.2.1 and later read no other file when it is set) |
 
 If the agent's library search fails with `The library search did not finish within 30s (LIBRARIAN_WORKER_TIMEOUT_MS).`, raise `LIBRARIAN_WORKER_TIMEOUT_MS` (a very large library on a slow disk, or a cold
 `sgrep` cache). If a worker cannot start on your system, the search runs in the calling thread by itself; `LIBRARIAN_NO_WORKER=1` forces that.

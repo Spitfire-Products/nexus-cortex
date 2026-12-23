@@ -8,7 +8,7 @@
 
 [![npm](https://img.shields.io/npm/v/@nexus-cortex/cli)](https://www.npmjs.com/package/@nexus-cortex/cli)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
-[![node](https://img.shields.io/badge/node-%E2%89%A518-green)](https://nodejs.org)
+[![node](https://img.shields.io/badge/node-%E2%89%A520-green)](https://nodejs.org)
 
 Nexus Cortex is the engine *underneath* the agent — not another interactive terminal app, but the harness you build on. One orchestrator drives many models across many providers through a pluggable adapter layer, with sub-agents, MCP, sandboxed artifacts, a permission engine, context management, and append-only session history built in.
 

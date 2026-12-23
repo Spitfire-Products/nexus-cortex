@@ -52,6 +52,8 @@ export interface DataAnswer {
   /** words of the question were not used by any definition: the figure answers it WITHOUT them (the sentence is in `warnings`; `ignored` lists the words) */
   partial?: boolean;
   ignored?: string[];
+  /** 0.2.1: the words nothing used, on an `unanswerable` answer that carries NO figure because of them (0.2.0 and older never send it) */
+  droppedWords?: string[];
   clarifications?: Array<{ kind: string; mention: string; question: string; interpretations: Array<{ id: string; label: string; definition?: string }> }>;
   missing?: string[];
   reason?: string;
@@ -71,6 +73,8 @@ export interface DataRequest {
   source?: string;
   /** `--choose key=value` answers to an earlier ambiguity (repeatable). */
   choose?: string[];
+  /** `--allow-partial` (ontology 0.2.1): answer even though words of the question were not used. 0.2.0 ignores the flag (it answers that way anyway). */
+  allowPartial?: boolean;
   /** Return the child's raw JSON as `text` instead of the rendered text (`cortex data --json`). The status is still parsed. */
   json?: boolean;
 }
@@ -84,6 +88,13 @@ export interface DataResult {
   status?: DataStatus;
   /** The ontology's machine reason for an unanswerable / refused answer (e.g. `source_error` = the data source could not be read). */
   reason?: string;
+  /** The words nothing used, when that is why there is no figure (ontology 0.2.1). */
+  droppedWords?: string[];
+}
+
+/** The dropped words of an answer that is NOT ANSWERED because of them; empty for every other answer (and for packages that do not send the field). */
+function droppedWordsOf(a: DataAnswer): string[] {
+  return a.status === 'unanswerable' && Array.isArray(a.droppedWords) ? a.droppedWords.map(String).filter(Boolean) : [];
 }
 
 // ───────────── rendering ─────────────
@@ -125,11 +136,16 @@ function renderQuery(q: NonNullable<DataAnswer['semanticQuery']>): string {
  * were resolved, the interpretation notes, how it was computed, the definitions used, the semantic query that ran and warnings. An ambiguous answer
  * hands the question back with each choice and the exact `--choose "mention=id"` to add; unanswerable / refused show their reason. Fields mirror the
  * ontology CLI's own `show()`. The result has terminal control sequences stripped (values come from a database).
+ * An unanswerable answer with `droppedWords` (0.2.1) reads NOT ANSWERED with the package's message and the words, and shows nothing that could be
+ * taken for a figure (no table, computation, definitions, query, source or trust line). "partial" is a word for answers that carry a figure only.
  */
 export function renderDataAnswer(a: DataAnswer, opts: { maxRows?: number } = {}): string {
   const maxRows = opts.maxRows ?? DATA_MAX_ROWS_SHOWN;
   const L: string[] = [];
-  if (a.status === 'ambiguous' && a.clarifications?.length) {
+  const dropped = droppedWordsOf(a);
+  if (dropped.length) {
+    L.push(`[NOT ANSWERED] ${a.summary ?? ''}`.trimEnd(), `words not used: ${dropped.join(', ')}`);
+  } else if (a.status === 'ambiguous' && a.clarifications?.length) {
     L.push('[ambiguous] I need one thing clarified before running this.');
     for (const c of a.clarifications) {
       L.push('', `? ${c.question}`);
@@ -137,7 +153,8 @@ export function renderDataAnswer(a: DataAnswer, opts: { maxRows?: number } = {})
     }
     L.push('', 'Ask again with the choice added, e.g. --choose "<mention>=<id>" before the question.');
   } else {
-    L.push(`[${a.status}${a.partial ? `, partial${a.ignored?.length ? ` — not used: ${a.ignored.join(', ')}` : ''}` : ''}] ${a.summary ?? ''}`.trimEnd());
+    const notUsed = a.partial && a.ignored?.length ? ` — not used: ${a.ignored.join(', ')}` : '';
+    L.push(`[${a.status}${a.partial && a.status === 'ok' ? ', partial' : ''}${notUsed}] ${a.summary ?? ''}`.trimEnd());
     if ((a.status === 'unanswerable' || a.status === 'refused') && a.reason && !(a.summary ?? '').includes(a.reason)) L.push(`reason: ${a.reason}`);
     const table = renderTable(a, maxRows);
     if (table.length) L.push('', ...table);
@@ -146,17 +163,17 @@ export function renderDataAnswer(a: DataAnswer, opts: { maxRows?: number } = {})
   }
   if (a.interpretedTime) L.push('', `time: ${a.interpretedTime.label ?? a.interpretedTime.kind} -> ${a.interpretedTime.from}..${a.interpretedTime.to}`);
   if (a.interpretation?.length) L.push('', 'interpretation:', ...a.interpretation.map((x) => `  - ${x}`));
-  if (a.explain?.length) L.push('', 'how it was computed:', ...a.explain.map((x) => `  ${x}`));
-  if (a.definitionsUsed?.length) L.push('', 'definitions used:', ...a.definitionsUsed.map((d) => `  ${d.kind} ${d.id}: ${d.definition}`));
-  if (a.semanticQuery?.metric) L.push('', `query: ${renderQuery(a.semanticQuery)}`);
+  if (!dropped.length && a.explain?.length) L.push('', 'how it was computed:', ...a.explain.map((x) => `  ${x}`));
+  if (!dropped.length && a.definitionsUsed?.length) L.push('', 'definitions used:', ...a.definitionsUsed.map((d) => `  ${d.kind} ${d.id}: ${d.definition}`));
+  if (!dropped.length && a.semanticQuery?.metric) L.push('', `query: ${renderQuery(a.semanticQuery)}`);
   // 0.2.0: how far the definitions behind the figure are vouched for, and what it was derived from (the citation to give with the number)
-  if (a.sources && (a.sources.tables?.length || a.sources.definitions?.length)) {
+  if (!dropped.length && a.sources && (a.sources.tables?.length || a.sources.definitions?.length)) {
     const defs = (a.sources.definitions ?? []).filter((d) => d.kind !== 'entity').map((d) => `${d.kind} ${d.id}${d.trust ? ` (${d.trust})` : ''}`).join(', ');
     L.push('', `from: tables ${(a.sources.tables ?? []).join(', ') || '(none)'}${a.sources.joins?.length ? `; joins ${a.sources.joins.join(', ')}` : ''}; definitions ${defs || '(none)'}; revision ${a.sources.ontologyRevision ?? 0}${a.sources.ontologyHash ? ` (${a.sources.ontologyHash.slice(0, 12)})` : ''}`);
   }
   // An unreviewed (auto-drafted) ontology: say so on its own line right under the headline, not buried in the warnings.
   const draftWarning = a.unreviewed ? a.warnings?.find((w) => w.startsWith(UNREVIEWED_PREFIX)) : undefined;
-  if (draftWarning) L.splice(1, 0, '', `!! UNREVIEWED: ${draftWarning}`);
+  if (draftWarning) L.splice(dropped.length ? 2 : 1, 0, '', `!! UNREVIEWED: ${draftWarning}`);   // the dropped words stay under NOT ANSWERED
   if (a.trust && a.status === 'ok') L.splice(1, 0, `trust: ${a.trust}${a.draftDefinitions?.length ? ` — draft: ${a.draftDefinitions.join(', ')}` : ''}`);
   const warnings = (a.warnings ?? []).filter((w) => w !== draftWarning);
   if (warnings.length) L.push('', 'warnings:', ...warnings.map((x) => `  ! ${x}`));
@@ -213,6 +230,7 @@ export function buildOntologyArgs(req: DataRequest): string[] {
   const args = ['ask', req.question];
   if (req.source) args.push('--source', req.source);
   for (const c of req.choose ?? []) args.push('--choose', c);
+  if (req.allowPartial) args.push('--allow-partial');
   args.push('--json');
   return args;
 }
@@ -226,6 +244,7 @@ export function ontologyAvailable(env: NodeJS.ProcessEnv = process.env): boolean
 
 /**
  * The places the ontology package reads its config from, in its own order ($ONTOLOGY_CONFIG, <cwd>/.cortex/ontology.json, ~/.cortex/ontology.json).
+ * With ONTOLOGY_CONFIG set, 0.2.1 reads that file and NO other (a missing one is its error); 0.2.0 went on to the other two. See `namedOntologyConfig`.
  * Existence only: core does not read or interpret the package's config. (Without a config file the package falls back to a built-in SYNTHETIC
  * demo — which must never answer a real question, so routing treats "no config" as "no data source".)
  */
@@ -234,6 +253,13 @@ export function ontologyConfigFiles(env: NodeJS.ProcessEnv = process.env, cwd: s
 }
 export function ontologyConfigured(env: NodeJS.ProcessEnv = process.env, cwd?: string, home?: string): boolean {
   return ontologyConfigFiles(env, cwd, home).some((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } });
+}
+/** The file ONTOLOGY_CONFIG names (resolved against `cwd`, as the package does) and whether it is there; undefined when the variable is not set. */
+export function namedOntologyConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): { path: string; isFile: boolean } | undefined {
+  const named = env['ONTOLOGY_CONFIG'];
+  if (!named) return undefined;
+  const file = path.resolve(cwd, named);
+  try { return { path: file, isFile: fs.statSync(file).isFile() }; } catch { return { path: file, isFile: false }; }
 }
 
 /**
@@ -261,7 +287,8 @@ export async function askData(req: DataRequest, opts: AskRunOptions = {}): Promi
   const r = await runOptionalBinary({ bin: ONTOLOGY_BIN, args: buildOntologyArgs({ ...req, question }), notInstalledText: ONTOLOGY_NOT_INSTALLED }, { ...opts, env });
   const answer = r.timedOut || r.notInstalled ? undefined : parseDataAnswer(r.stdout);
   if (!answer) return { ok: r.ok, text: r.text, exitCode: r.exitCode };
-  return { ok: answer.status === 'ok', text: req.json ? r.stdout : renderDataAnswer(withHarnessSetupWording(answer)), exitCode: r.exitCode, status: answer.status, ...(answer.reason ? { reason: answer.reason } : {}) };
+  const dropped = droppedWordsOf(answer);
+  return { ok: answer.status === 'ok', text: req.json ? r.stdout : renderDataAnswer(withHarnessSetupWording(answer)), exitCode: r.exitCode, status: answer.status, ...(answer.reason ? { reason: answer.reason } : {}), ...(dropped.length ? { droppedWords: dropped } : {}) };
 }
 
 /** `/data <text>` as typed in a TUI: parse the flags + question, then run. Usage / bad flags / not installed all come back as `ok:false` text. */

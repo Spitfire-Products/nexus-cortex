@@ -1,6 +1,6 @@
 {
   "name": "nexus-cortex-monorepo",
-  "version": "4.141.63",
+  "version": "4.141.64",
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [
@@ -23,6 +23,9 @@
     "sync:env": "node scripts/sync-env-defaults.mjs && node scripts/sync-features.mjs",
     "sync:features": "node scripts/sync-features.mjs",
     "check:env-sync": "node scripts/sync-env-defaults.mjs --check"
+  },
+  "overrides": {
+    "vite": "^6.4.6"
   },
   "devDependencies": {
     "@types/html-to-text": "^9.0.4",

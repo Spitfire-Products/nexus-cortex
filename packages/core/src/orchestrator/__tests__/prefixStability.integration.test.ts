@@ -391,6 +391,11 @@ function renderReport(): string {
   return lines.join('\n');
 }
 
+// This is the longest file of the package (one test per mode × scenario × transport, several minutes in one process). The limits are generous on
+// purpose: they are there to catch a hang, not to time a slow machine. A whole-job or wrapper limit around the run has to allow for the total.
+const CELL_TIMEOUT_MS = 300_000;
+const REPORT_HOOK_TIMEOUT_MS = 120_000;
+
 describe('prefix stability (measurement)', () => {
   for (const mode of ['send', 'stream'] as Mode[]) {
     for (const scenario of SCENARIOS) {
@@ -398,7 +403,7 @@ describe('prefix stability (measurement)', () => {
         it(`${mode} · ${scenario.id} · ${spec.key}`, async () => {
           const r = await runCell(scenario, spec, mode);
           if (r.error) throw new Error(`orchestrator crashed: ${r.error}`); // a crash is a harness failure; divergences are not
-        }, 120000);
+        }, CELL_TIMEOUT_MS);
       }
     }
   }
@@ -415,5 +420,5 @@ describe('prefix stability (measurement)', () => {
       fs.writeFileSync(target, `${head}${MARK}\n\n${md}`);
     } catch (e) { console.error('[prefix] could not write report', e); }
     console.log(`\n${md}\n[prefix] report written to ${target}`);
-  });
+  }, REPORT_HOOK_TIMEOUT_MS);
 });

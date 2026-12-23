@@ -21,7 +21,7 @@ export async function runAsk(words: string[], opts: { search?: boolean; corpus?:
   const { library, ...req } = opts;
   // --library / --search / --corpus / -k / --json = the librarian only; otherwise a data source (when set up) is tried first, see core askAnything.
   const r = await askAnythingRequest({ question: words.join(' '), ...req }, { ...CLI_LIMITS, ...run, ...(library ? { libraryOnly: true } : {}) });
-  // A data answer that is ambiguous / unanswerable / refused is an answer (stdout, exit 1), not an error.
-  if (r.ok || r.source === 'data') { if (r.text) console.log(r.text); } else console.error(r.text);
+  // A data answer that is ambiguous / unanswerable / refused is an answer (stdout, exit 1), not an error. A data source that could not be read has no status: stderr.
+  if (r.ok || (r.source === 'data' && r.status)) { if (r.text) console.log(r.text); } else console.error(r.text);
   return r.exitCode;
 }

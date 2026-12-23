@@ -80,6 +80,14 @@ describe('surfaceStatusLines', () => {
     const without = (await surfaceStatusLines('ontology', { env: { PATH: dir }, cwd: dir, home: dir })).join('\n');
     expect(without).toMatch(/config: none — create ~\/\.cortex\/ontology\.json/);
   });
+  it('ontology: ONTOLOGY_CONFIG naming a missing file is said as such, not replaced by another config that is found', async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-'));
+    fs.mkdirSync(path.join(dir, '.cortex')); fs.writeFileSync(path.join(dir, '.cortex', 'ontology.json'), '{}');
+    const gone = path.join(dir, 'nope.json');
+    const out = (await surfaceStatusLines('ontology', { env: { PATH: dir, ONTOLOGY_CONFIG: gone }, cwd: dir, home: dir })).join('\n');
+    expect(out).toContain(`config: ONTOLOGY_CONFIG names ${gone}, which is not a file that exists`);
+    expect(out).not.toContain(`config: ${path.join(dir, '.cortex', 'ontology.json')}`);
+  });
   it('specs name the env switch, package, server and the three tools of each surface', () => {
     expect(SURFACE_SPECS.librarian).toMatchObject({ envKey: 'NEXUS_LIBRARIAN', packageName: '@nexus-cortex/librarian', server: 'nexus-librarian', tools: ['corpus_list', 'corpus_search', 'corpus_answer'] });
     expect(SURFACE_SPECS.ontology).toMatchObject({ envKey: 'NEXUS_ONTOLOGY', packageName: '@nexus-cortex/ontology', server: 'nexus-ontology', tools: ['data_describe', 'data_query', 'data_sql'] });

@@ -6,6 +6,8 @@ export default defineConfig({
   server: { ws: false, host: '127.0.0.1' },
   test: {
     globals: true,
+    // forked processes, not worker threads: a thread's process.env is a COPY, so setting HOME in a test never moved os.homedir()
+    pool: 'forks',
     environment: 'node',
     testTimeout: 30000,
     exclude: [

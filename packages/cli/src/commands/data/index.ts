@@ -15,7 +15,7 @@ export function ontologyAvailable(): boolean {
 }
 
 /** Run `nexus-ontology ask …` with the user's words. Returns the process exit code. */
-export async function runData(words: string[], opts: { source?: string; choose?: string[]; json?: boolean } = {}): Promise<number> {
+export async function runData(words: string[], opts: { source?: string; choose?: string[]; allowPartial?: boolean; json?: boolean } = {}): Promise<number> {
   const r = await askData({ question: words.join(' '), ...opts }, CLI_LIMITS);
   // An ambiguous / unanswerable / refused answer is an answer (stdout, exit 1), not an error.
   if (r.ok || r.status) { if (r.text) console.log(r.text); } else console.error(r.text);

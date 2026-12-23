@@ -1,6 +1,6 @@
 {
   "name": "@nexus-cortex/core",
-  "version": "4.141.63",
+  "version": "4.141.64",
   "description": "Core orchestration library implementing Claude CLI architecture patterns",
   "type": "module",
   "main": "./dist/index.js",
@@ -53,27 +53,28 @@
     "@gradio/client": "^2.3.1",
     "@growthbook/growthbook": "1.8.0",
     "@modelcontextprotocol/sdk": "^1.20.2",
-    "@nexus-cortex/executors": "4.141.63",
-    "@nexus-cortex/types": "4.141.63",
+    "@nexus-cortex/executors": "4.141.64",
+    "@nexus-cortex/types": "4.141.64",
     "@types/uuid": "^10.0.0",
     "ajv": "^8.12.0",
     "chokidar": "^3.6.0",
     "diff": "^8.0.4",
+    "glob": "^14.0.6",
     "nexus-canon": "1.16.0",
     "openai": "^4.104.0",
     "tiktoken": "^1.0.22",
-    "undici": "^5.28.4",
+    "undici": "^6.29.1",
     "uuid": "^13.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "@vitest/coverage-v8": "^1.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
     "dotenv": "^17.2.3",
     "typescript": "^5.3.3",
-    "vitest": "^1.0.0"
+    "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "publishConfig": {
     "access": "public"

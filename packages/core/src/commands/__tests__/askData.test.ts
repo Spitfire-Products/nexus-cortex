@@ -308,3 +308,48 @@ describe('ontology 0.2.0 fields: trust, the citation line, harness wording', () 
   });
 });
 
+
+describe('ontology 0.2.1: a question with words nothing used is NOT ANSWERED', () => {
+  // shaped as nexus-ontology 0.2.1 prints it: no figure, `droppedWords`, and `partial` / `ignored` still set
+  const SUMMARY = 'Cannot answer: no definition for "purple". Not used: purple. No figure is given, because it would answer a different question.';
+  const dropped: DataAnswer = {
+    status: 'unanswerable', reason: 'dropped_words', summary: SUMMARY, droppedWords: ['purple'], partial: true, ignored: ['purple'], missing: ['a definition for "purple"'],
+    columns: [], rows: [], units: {}, explain: [], definitionsUsed: [{ id: 'order_count', kind: 'metric', definition: 'number of orders' }], interpretation: ['ignored words (not part of any definition): purple'], warnings: [],
+  };
+  it('says NOT ANSWERED with the package message and the dropped words; never "partial"', () => {
+    const t = renderDataAnswer(dropped);
+    expect(t.split('\n').slice(0, 2)).toEqual([`[NOT ANSWERED] ${SUMMARY}`, 'words not used: purple']);
+    expect(t).not.toMatch(/partial|\[unanswerable|definitions used|reason:|missing:/);
+  });
+  it('never shows a figure, even if the object carried one', () => {
+    const t = renderDataAnswer({ ...dropped, rows: [{ order_count: 41 }], columns: [{ name: 'order_count' }], explain: ['count orders = 41'], trust: 'reviewed', semanticQuery: { metric: 'order_count' } });
+    expect(t).toMatch(/^\[NOT ANSWERED\]/); expect(t).not.toMatch(/41|how it was computed|query:|trust:/);
+  });
+  it('unreviewed definitions: the warning comes after the dropped words, not between them and the headline', () => {
+    const w = 'These definitions were drafted automatically and have not been reviewed; treat the figures as provisional (approve with: nexus-ontology approve shop).';
+    expect(renderDataAnswer({ ...dropped, unreviewed: true, warnings: [w] }).split('\n').slice(0, 4)).toEqual([`[NOT ANSWERED] ${SUMMARY}`, 'words not used: purple', '', `!! UNREVIEWED: ${w}`]);
+  });
+  it('unknown_value: the same form, with the words as given', () => {
+    const t = renderDataAnswer({ ...dropped, reason: 'unknown_value', droppedWords: ['Legal', 'department'], ignored: ['Legal', 'department'] });
+    expect(t).toMatch(/^\[NOT ANSWERED\] /); expect(t).toContain('words not used: Legal, department'); expect(t).not.toContain('partial');
+  });
+  it('an answer that is not ok never carries the word "partial"; without droppedWords it keeps its status (an older package does not send the field)', () => {
+    const old = renderDataAnswer({ status: 'unanswerable', summary: 'Cannot answer: missing x.', partial: true, ignored: ['lot'] });
+    expect(old).toBe('[unanswerable — not used: lot] Cannot answer: missing x.');
+    expect(renderDataAnswer({ status: 'refused', summary: 'Refused', partial: true })).toBe('[refused] Refused');
+    // a malformed field is not trusted and does not crash
+    expect(renderDataAnswer({ status: 'unanswerable', summary: 's', droppedWords: 'purple' as unknown as string[] })).toBe('[unanswerable] s');
+  });
+  it.runIf(posix)('askData: text is NOT ANSWERED, exit 1, the words are on the result; --json is the package object unchanged', async () => {
+    const bin = jsonBin(dropped);
+    const r = await askData({ question: 'how many purple orders' }, { resolveBinary: () => bin });
+    expect(r).toMatchObject({ ok: false, exitCode: 1, status: 'unanswerable', reason: 'dropped_words', droppedWords: ['purple'] });
+    expect(r.text.startsWith('[NOT ANSWERED] ')).toBe(true);
+    const raw = await askData({ question: 'how many purple orders', json: true }, { resolveBinary: () => bin });
+    expect(JSON.parse(raw.text)).toEqual(dropped);
+  });
+  it('allowPartial adds --allow-partial (and only then)', () => {
+    expect(buildOntologyArgs({ question: 'q', source: 's', allowPartial: true })).toEqual(['ask', 'q', '--source', 's', '--allow-partial', '--json']);
+    expect(buildOntologyArgs({ question: 'q', allowPartial: false })).toEqual(['ask', 'q', '--json']);
+  });
+});

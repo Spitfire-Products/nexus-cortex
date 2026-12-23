@@ -1,6 +1,6 @@
 {
   "name": "@nexus-cortex/executors",
-  "version": "4.141.63",
+  "version": "4.141.64",
   "description": "Tool execution layer for Nexus Cortex",
   "type": "module",
   "main": "./dist/index.js",
@@ -30,13 +30,13 @@
   "dependencies": {
     "@google/genai": "^1.27.0",
     "@modelcontextprotocol/sdk": "^1.20.2",
-    "@nexus-cortex/core": "4.141.63",
-    "@nexus-cortex/types": "4.141.63",
+    "@nexus-cortex/core": "4.141.64",
+    "@nexus-cortex/types": "4.141.64",
     "@types/diff": "^7.0.2",
     "ajv": "^8.12.0",
     "diff": "^8.0.2",
     "express": "^4.18.2",
-    "glob": "^13.0.6",
+    "glob": "^14.0.6",
     "html-to-text": "^9.0.5",
     "playwright": "1.64.1",
     "socket.io": "^4.6.1"
@@ -46,9 +46,9 @@
     "@types/html-to-text": "^9.0.4",
     "@types/node": "^20.0.0",
     "@types/ws": "^8.18.1",
-    "@vitest/coverage-v8": "^1.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^5.3.0",
-    "vitest": "^1.0.0"
+    "vitest": "^4.1.12"
   },
   "keywords": [
     "cortex",
@@ -76,7 +76,7 @@
     "url": "https://github.com/Spitfire-Products/nexus-cortex/issues"
   },
   "optionalDependencies": {
-    "esbuild": "^0.24.0",
+    "esbuild": "^0.28.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   }

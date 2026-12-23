@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   // A test run needs no hot-reload channel: without this the runner's Vite server opens its websocket on port 24678 on every network interface
@@ -9,6 +9,8 @@ export default defineConfig({
     // forked processes, not worker threads: a thread's process.env is a COPY, so setting HOME there never moved os.homedir() (see the setup file)
     pool: 'forks',
     environment: 'node',
+    // the runner's own default stopped excluding built output in vitest 4
+    exclude: [...configDefaults.exclude, '**/dist/**'],
     // every test file gets its own HOME / CORTEX_HOME (nothing may write into the real ~/.cortex)
     setupFiles: ['./vitest.setup.ts'],
     // 4.133.0: the shipped default is user-hybrid (browser MCP auto-connect); tests pin the pre-4.133 profile (same as publish.yml).

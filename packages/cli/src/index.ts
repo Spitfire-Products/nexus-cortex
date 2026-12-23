@@ -709,6 +709,7 @@ program
   .description('Ask your databases in plain language — needs the optional @nexus-cortex/ontology package and a connected database (cortex ontology connect …)')
   .option('--source <name>', 'which configured data source to ask')
   .option('--choose <key=value>', 'answer an earlier "ambiguous" result (repeatable)', (v: string, prev: string[] = []) => [...prev, v])
+  .option('--allow-partial', 'answer even when some words of the question are not used by any definition (the answer is marked partial and names them); without it ontology 0.2.1 and later gives no figure and says NOT ANSWERED')
   .option('--json', "print the ontology's raw JSON answer instead of the rendered text")
   .addHelpText('after', `
 Examples:
@@ -719,7 +720,7 @@ Examples:
 
 Every figure shows its trust level (certified, reviewed or draft) and where it came from (tables, definitions, revision). A word the definitions lack becomes a proposal
 (the agent's data_propose, or: cortex ontology learn shop); you review it: cortex ontology proposals shop, then cortex ontology review shop <id> --accept. Details: docs/library-and-data.md`)
-  .action(async (words: string[], options: { source?: string; choose?: string[]; json?: boolean }, command: Command) => {
+  .action(async (words: string[], options: { source?: string; choose?: string[]; allowPartial?: boolean; json?: boolean }, command: Command) => {
     const { runData } = await import('./commands/data/index.js');
     // same program-level --json capture as `ask` (see mergeAskOptions)
     process.exit(await runData(words, { ...options, ...((command.optsWithGlobals() as { json?: boolean }).json ? { json: true } : {}) }));

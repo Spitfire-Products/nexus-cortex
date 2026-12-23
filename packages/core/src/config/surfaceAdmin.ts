@@ -7,7 +7,7 @@
  */
 import { findOnPath, runOptionalBinary, type AskRunOptions } from '../commands/runOptionalBinary.js';
 import { LIBRARIAN_BIN, LIBRARIAN_NOT_INSTALLED } from '../commands/askLibrary.js';
-import { ONTOLOGY_BIN, ontologyConfigFiles } from '../commands/askData.js';
+import { ONTOLOGY_BIN, namedOntologyConfig, ontologyConfigFiles } from '../commands/askData.js';
 import fs from 'fs';
 import { LIBRARIAN_PACKAGE, resolveLibrarian, localLibrarianPackageDir } from './localLibrarian.js';
 import { libraryStateFor, scopedLibraryCorpora, libraryStatePath } from './projectLibrary.js';
@@ -142,7 +142,9 @@ export async function surfaceStatusLines(kind: SurfaceKind, opts: SurfaceStatusO
     lines.push('  agent setup tools: data_detect (only looks), data_connect / data_approve / data_remove (when the AGENT calls them you are asked first, like a file write; the commands you type yourself — cortex ontology connect … — do not ask: they are you acting; sub-agents get the surface read-only); a new connection is read-only and its drafted definitions are marked unreviewed until approved');
     const srcLines = findOnPath(spec.bin, env) ? await ontologySourceLines(env, opts.run) : null; if (srcLines) lines.push(...srcLines);
     const found = ontologyConfigFiles(env, opts.cwd, opts.home).filter((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } });
-    lines.push(found.length ? `  config: ${found[0]}` : '  config: none — create ~/.cortex/ontology.json, or just connect a database: cortex ontology connect --sqlite <file> | --stdb <database> (or ask the agent); until then the agent has no data source and never answers from the built-in synthetic demo');
+    const named = namedOntologyConfig(env, opts.cwd);
+    if (named && !named.isFile) lines.push(`  config: ONTOLOGY_CONFIG names ${named.path}, which is not a file that exists — ontology 0.2.1 and later reports this as an error and reads no other config: fix the path, or unset ONTOLOGY_CONFIG`);
+    else lines.push(found.length ? `  config: ${found[0]}` : '  config: none — create ~/.cortex/ontology.json, or just connect a database: cortex ontology connect --sqlite <file> | --stdb <database> (or ask the agent); until then the agent has no data source and never answers from the built-in synthetic demo');
   }
   return lines;
 }

@@ -186,6 +186,40 @@ describe.runIf(posix)('askAnything routing', () => {
   });
 });
 
+describe.runIf(posix)('askAnything: the library fallback says why the data did not answer', () => {
+  it('words nothing used (ontology 0.2.1): one line with the dropped words, then the library answer', async () => {
+    const r = rig(answer('unanswerable', { reason: 'dropped_words', droppedWords: ['purple', 'round'], partial: true, ignored: ['purple', 'round'] }));
+    const res = await askAnything('how many round purple orders', r.opts);
+    expect(res).toEqual({ ok: true, text: '[library] your data did not answer this (words not used: purple, round)\nlibrary answer [1]', exitCode: 0, source: 'library' });
+  });
+
+  /** ONTOLOGY_CONFIG names a file that is not there; the binary answers as 0.2.1 does. `ontologyConfigured` is NOT injected: the real check runs. */
+  const badConfig = (lib: 'ok' | 'missing' = 'ok'): { opts: AskAnythingOptions; calls: Rig['calls'] } => {
+    const r = rig({ sh: 'echo "error: ONTOLOGY_CONFIG names $ONTOLOGY_CONFIG, which does not exist. No other config is used in its place: fix the path." >&2; exit 1' }, { lib });
+    const { ontologyConfigured: _drop, ...opts } = r.opts;
+    return { opts: { ...opts, env: { ONTOLOGY_CONFIG: path.join(dir, 'nope.json'), CORTEX_HOME: dir, HOME: dir, PATH: '/usr/bin:/bin' } }, calls: r.calls };
+  };
+  it('a missing ONTOLOGY_CONFIG file is shown in one line before the library answers', async () => {
+    const r = badConfig();
+    const res = await askAnything('how many orders', r.opts);
+    expect(res).toMatchObject({ ok: true, exitCode: 0, source: 'library' });
+    expect(res.text).toBe(`[library] the data source could not be read: ONTOLOGY_CONFIG names ${path.join(dir, 'nope.json')}, which does not exist. No other config is used in its place: fix the path.\nlibrary answer [1]`);
+    expect(r.calls().data.length).toBe(1);
+  });
+  it('a question the data binary is never given (leading "--") is not reported as an unreadable data source', async () => {
+    const r = badConfig();
+    expect((await askAnything('--weird thing', r.opts)).text).toBe('[library]\nlibrary answer [1]');
+    expect(r.calls().data).toEqual([]);
+  });
+  it('a missing ONTOLOGY_CONFIG and no librarian: the data error is the result, not "not installed"', async () => {
+    const r = badConfig('missing');
+    const res = await askAnything('how many orders', r.opts);
+    expect(res).toMatchObject({ ok: false, exitCode: 1, source: 'data' });
+    expect(res.status).toBeUndefined();
+    expect(res.text).toMatch(/^\[data\]\nerror: ONTOLOGY_CONFIG names .*nope\.json, which does not exist/);
+  });
+});
+
 describe.runIf(posix)('/data never falls back', () => {
   it('unanswerable and failures stay data results; the librarian is never run', async () => {
     const r = rig(answer('unanswerable', { missing: ['x'] }));

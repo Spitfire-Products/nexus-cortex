@@ -137,6 +137,7 @@ export {
   ontologyAvailable,
   ontologyConfigured,
   ontologyConfigFiles,
+  namedOntologyConfig,
   ONTOLOGY_BIN,
   ONTOLOGY_NOT_INSTALLED,
   DATA_USAGE,

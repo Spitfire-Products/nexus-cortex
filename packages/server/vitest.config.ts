@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   // A test run needs no hot-reload channel: without this the runner's Vite server opens its websocket on port 24678 on every network interface
@@ -11,6 +11,8 @@ export default defineConfig({
     // every test file gets its own HOME (nothing may write into the real ~/.cortex); fails closed if the home did not move
     setupFiles: ['./vitest.setup.ts'],
     environment: 'node',
+    // the runner's own default stopped excluding built output in vitest 4
+    exclude: [...configDefaults.exclude, '**/dist/**'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],

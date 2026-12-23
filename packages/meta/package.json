@@ -1,6 +1,6 @@
 {
   "name": "nexus-cortex",
-  "version": "4.141.63",
+  "version": "4.141.64",
   "description": "A headless, multi-provider AI agent harness. One install gives you the `cortex` CLI and HTTP server: npm i -g nexus-cortex.",
   "type": "module",
   "bin": {
@@ -19,12 +19,12 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@nexus-cortex/cli": "4.141.63",
-    "@nexus-cortex/server": "4.141.63",
-    "@nexus-cortex/tui": "4.141.63"
+    "@nexus-cortex/cli": "4.141.64",
+    "@nexus-cortex/server": "4.141.64",
+    "@nexus-cortex/tui": "4.141.64"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "keywords": [
     "ai",
