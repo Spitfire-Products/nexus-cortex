@@ -208,12 +208,16 @@ export class HelperModelMiddleware {
   private compactionManager?: StoredCompactionManager;
   private timeline?: SessionTimeline;
   private modelRegistry?: ModelRegistry;
+  private readonly responsesStateless: boolean;
 
   constructor(options?: {
     compactionManager?: StoredCompactionManager;
     timeline?: SessionTimeline;
     modelRegistry?: ModelRegistry;
+    /** Stateless OpenAI Responses (embedded use): helper requests to OpenAI send store:false too. */
+    responsesStateless?: boolean;
   }) {
+    this.responsesStateless = options?.responsesStateless === true;
     // Initialize helper adapter registry
     this.helperAdapterRegistry = helperRegistry;
 
@@ -1082,6 +1086,11 @@ export class HelperModelMiddleware {
   }
 
   private getHelperModelConfig(modelId: string): ModelConfig {
+    const config = this.lookupHelperModelConfig(modelId);
+    return this.responsesStateless && config.provider === 'openai' ? { ...config, responsesStateless: true } as ModelConfig : config;
+  }
+
+  private lookupHelperModelConfig(modelId: string): ModelConfig {
     // PRIORITY 1: Try main model registry first (enables premium models for mentorship)
     if (this.modelRegistry && this.modelRegistry.hasModel(modelId)) {
       return this.modelRegistry.getModel(modelId);

@@ -246,7 +246,7 @@ Action: To read more of the file, use the 'offset' and 'limit' parameters. For e
         'transcribe it verbatim. Do not paraphrase, reword, or convert between declaration forms ' +
         '(e.g. `const X = {...} as const` vs `enum X { ... }`, arrow function vs function declaration). ' +
         'Only modify what the user explicitly requested.</system-reminder>\n\n';
-      const contentWithReminder = VERBATIM_REMINDER + content;
+      const contentWithReminder = this.config.omitModelNotes ? content : VERBATIM_REMINDER + content;
 
       return this.createSuccessResult(contentWithReminder, {
         executionTime: Date.now() - startTime,

@@ -17,6 +17,7 @@
     "@nexus-cortex/desktop",
     "@nexus-cortex/librarian",
     "@nexus-cortex/ontology",
-    "@nexus-cortex/genie"
+    "@nexus-cortex/genie",
+    "@nexus-cortex/redact"
   ]
 }

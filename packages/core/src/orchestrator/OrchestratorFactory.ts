@@ -9,6 +9,7 @@
  */
 
 import path from 'path';
+import { resolveClosedTools, resolveResponsesStateless } from './embedded.js';
 import { CortexOrchestrator, type OrchestratorConfig } from './CortexOrchestrator.js';
 import { bootstrapEnv } from '../config/SettingsLoader.js';
 import { AdapterRegistry } from '../adapters/AdapterRegistry.js';
@@ -244,6 +245,12 @@ export async function createOrchestrator(
     }
   }
 
+  // Embedded use (orchestrator/embedded.ts): both unset by default. A closed tool list also means no mentor: nothing may add a tool or a
+  // second model's request around a refused call.
+  const closedTools = resolveClosedTools(config.closedTools);
+  const responsesStateless = resolveResponsesStateless(config.responsesStateless);
+  if (closedTools) config = { ...config, reactiveMentorship: { ...config.reactiveMentorship, enabled: false } as OrchestratorConfig['reactiveMentorship'] };
+
   // Auto-load reactiveMentorship from env if not explicitly provided
   // This ensures mentorship works regardless of how the orchestrator is created
   // (server, CLI, tests all benefit without needing to manually pass config)
@@ -355,7 +362,8 @@ export async function createOrchestrator(
   const compactionManager = new StoredCompactionManager(normalizedConfig.storageDir!);
   const helperMiddleware = new HelperModelMiddleware({
     compactionManager: compactionManager,
-    modelRegistry: modelRegistry // Enable mentorship to use ANY model from registry
+    modelRegistry: modelRegistry, // Enable mentorship to use ANY model from registry
+    responsesStateless
     // timeline will be set when session is created
   });
   const contextBudgetManager = new ContextBudgetManager();
@@ -382,7 +390,8 @@ export async function createOrchestrator(
     workingDirectory: normalizedConfig.workingDirectory || normalizedConfig.projectPath || process.cwd(),
     additionalDirectories,
     enableSandbox: normalizedConfig.enableSandbox ?? true,
-    allowedCommands: normalizedConfig.allowedCommands || []
+    allowedCommands: normalizedConfig.allowedCommands || [],
+    ...(closedTools ? { omitModelNotes: true } : {}),
   };
   const executorRegistry = createExecutorRegistry(executorConfig);
   if (additionalDirectories.length > 0 && normalizedConfig.debug) {
@@ -530,6 +539,10 @@ export async function createOrchestrator(
   helperMiddleware.setActionProviderResolver(() => {
     try { return orchestrator.getCurrentModel()?.provider; } catch { return undefined; }
   });
+
+  gatewayTranslation.setEmbeddedMode({ closedTools, responsesStateless });
+  orchestrator.setEmbeddedMode({ closedTools, responsesStateless });
+  if (responsesStateless) apiClient.setResponsesStateless(true);
 
   // HB-TURN-STATUS: the status tail reads running background shells from the SAME registry Bash/BashOutput/KillShell use.
   orchestrator.setBackgroundShellsProvider(() => BackgroundProcessRegistry.getInstance().getAllProcesses());

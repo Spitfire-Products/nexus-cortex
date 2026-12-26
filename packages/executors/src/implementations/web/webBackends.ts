@@ -325,6 +325,8 @@ async function openaiCall(
       tools: [{ type: 'web_search_preview' }],
       input,
       max_output_tokens: maxOutputTokens,
+      // Stateless OpenAI Responses (embedded use): nothing is stored there.
+      ...((process.env.CORTEX_RESPONSES_STATELESS ?? '').trim().toLowerCase() === 'openai' ? { store: false } : {}),
     }),
   });
 

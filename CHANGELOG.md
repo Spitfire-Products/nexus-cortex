@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [4.142.0] - unreleased
+
+### Added
+- **Embedded use** (`docs/embedded.md`, example in `examples/embedded/`). `CORTEX_CLOSED_TOOLS` / `closedTools`: a closed tool list (the request lists exactly the named tools, every other name is refused at execution, only the named MCP servers connect, a plain text answer ends the turn; a request holds only the caller's text, the model's items, tool results and the two sentences the document quotes). `CORTEX_RESPONSES_STATELESS=openai` / `responsesStateless`: OpenAI Responses without stored state (`store: false`, full history, no `previous_response_id`, reasoning replayed only with its encrypted content). Both are off by default.
+
+### Fixed
+- **A resumed OpenAI Responses session lost its history** on the non-streaming path (only the new message was sent, without a response id).
+
 ## [4.139.5] - 2026-11-18
 
 ### Fixed

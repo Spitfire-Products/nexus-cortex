@@ -250,6 +250,7 @@ export class ResponsesAPIHelperAdapter extends BaseHelperAdapter {
         config.limits.outputTokens,
       ),
       ...(reasoningEffort ? { reasoning: { effort: reasoningEffort as 'low' | 'medium' | 'high' } } : {}),
+      ...((config as { responsesStateless?: boolean }).responsesStateless ? { store: false } : {}),
       // Note: We don't use store: true or previous_response_id for helper calls
       // These are single-shot summarization requests, not ongoing conversations
     });

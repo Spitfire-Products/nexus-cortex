@@ -510,6 +510,8 @@ export class ChatCompletionsAPIHelperAdapter extends BaseHelperAdapter {
           : {})
     };
 
+    if ((config as { responsesStateless?: boolean }).responsesStateless) (requestBody as { store?: boolean }).store = false;
+
     // Make real API call
     const response = await cortexProxyFetch(url, {
       method: 'POST',

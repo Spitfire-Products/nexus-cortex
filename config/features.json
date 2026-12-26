@@ -252,6 +252,15 @@
         "kind": "value"
       }
     },
+    "CORTEX_CLOSED_TOOLS": {
+      "defaultValue": "(none)",
+      "rules": [],
+      "meta": {
+        "what": "Embedded use: a closed tool list (exact names; <server>__<tool>; <server>__* only wildcard) — the request lists exactly these, every other name is refused, only the named MCP servers connect. unset = no restriction",
+        "group": "Loop control",
+        "kind": "value"
+      }
+    },
     "CORTEX_COMPACTION_CHECKPOINT_PCT": {
       "defaultValue": 0.75,
       "rules": [],
@@ -1922,6 +1931,15 @@
       "rules": [],
       "meta": {
         "what": "R228 (bug fix): every Responses request that chains previous_response_id (EndTurn gate, wall/empty retries, inaction retry, tools-off synthesis) sends only the input items added since the held response and moves the slice checkpoint; if the held response is unavailable (store off / expired / error) the chain is dropped and the FULL history is resent once without previous_response_id (responses_chain_fallback event). off | on",
+        "group": "Loop control",
+        "kind": "value"
+      }
+    },
+    "CORTEX_RESPONSES_STATELESS": {
+      "defaultValue": "off",
+      "rules": [],
+      "meta": {
+        "what": "Embedded use: openai = OpenAI Responses without stored state (no previous_response_id, store:false, full history, reasoning replayed only with encrypted content). off | openai",
         "group": "Loop control",
         "kind": "value"
       }

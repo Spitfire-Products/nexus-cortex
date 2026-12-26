@@ -297,6 +297,9 @@ export interface ExecutorConfig {
    */
   activeAnchorProfile?: string | null;
 
+  /** Closed tool list (embedded use): a tool returns its output only, without a note addressed to the model (Read's reminder names Write and Edit). */
+  omitModelNotes?: boolean;
+
   /**
    * Whether `$()` command substitution is permitted in ShellTool. The guard
    * exists to stop a nested command from bypassing the command-level permission

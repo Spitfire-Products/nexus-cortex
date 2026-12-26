@@ -193,6 +193,21 @@ export class APIClient {
   /** HB-GEMINI-EXPLICIT-CACHE (DARK): per-client cachedContents snapshots, keyed by session + head. Inert when off. */
   private geminiCache = new GeminiExplicitCacheManager({ fetchImpl: (url, init) => cortexProxyFetch(url, init) as any });
 
+  /** Stateless OpenAI Responses (CORTEX_RESPONSES_STATELESS / responsesStateless); set once by the factory, off by default. */
+  private responsesStateless = false;
+
+  setResponsesStateless(on: boolean): void {
+    this.responsesStateless = on;
+  }
+
+  /** The stateless form of an OpenAI Responses request: nothing stored there, no chain, reasoning back only encrypted. Never touches xAI. */
+  private applyStatelessResponses(body: Record<string, any>, modelConfig: ModelConfig): void {
+    if (!this.responsesStateless || modelConfig.provider?.toLowerCase() !== 'openai') return;
+    delete body.previous_response_id;
+    body.store = false;
+    if (modelConfig.reasoning?.supported) body.include = ['reasoning.encrypted_content'];
+  }
+
   constructor() {
     // Initialize clients lazily when needed
   }
@@ -1342,7 +1357,9 @@ export class APIClient {
     // R215 (DARK, CORTEX_RESPONSES_INLINE_REMINDERS=on): keep reminders IN PLACE as user input_text items
     // (xAI never receives `instructions`; OpenAI lost their position after the tool output). R63 system
     // delivery below is unchanged — `instructions` then carries only the static system prompt.
-    const { instructions, cleanedItems: inputItems } = isResponsesInlineRemindersEnabled()
+    const { instructions, cleanedItems: inputItems } = request.verbatimUserText
+      ? { instructions: undefined as string | undefined, cleanedItems: request.messages as any[] }
+      : isResponsesInlineRemindersEnabled()
       ? { instructions: undefined as string | undefined, cleanedItems: inlineRemindersForResponses(request.messages) }
       : this.extractSystemRemindersForResponsesAPI(request.messages);
 
@@ -1461,6 +1478,8 @@ export class APIClient {
         : effectiveReasoningEffort;
       responsesRequest.reasoning = { effort, summary: 'auto' };
     }
+
+    this.applyStatelessResponses(responsesRequest, modelConfig);
 
     // Add tools if present (already in correct format from ResponsesAPIAdapter)
     if (request.tools && request.tools.length > 0) {
@@ -2699,7 +2718,9 @@ export class APIClient {
     //
     // Extract <system-reminder> content from user messages into `instructions` parameter.
     // R215 (DARK): CORTEX_RESPONSES_INLINE_REMINDERS=on keeps them in place (mirrors sendResponsesAPI).
-    const { instructions, cleanedItems: inputItems } = isResponsesInlineRemindersEnabled()
+    const { instructions, cleanedItems: inputItems } = request.verbatimUserText
+      ? { instructions: undefined as string | undefined, cleanedItems: request.messages as any[] }
+      : isResponsesInlineRemindersEnabled()
       ? { instructions: undefined as string | undefined, cleanedItems: inlineRemindersForResponses(request.messages) }
       : this.extractSystemRemindersForResponsesAPI(request.messages);
 
@@ -2731,6 +2752,9 @@ export class APIClient {
     }
 
     const isXAI = modelConfig.provider?.toLowerCase() === 'xai';
+    const applyStateless = (body: Record<string, any>) => this.applyStatelessResponses(body, modelConfig);
+    // Stateless form: the finished output items, as received (the final message is rebuilt from them, reasoning items included).
+    const keptItems: any[] | null = this.responsesStateless && modelConfig.provider?.toLowerCase() === 'openai' ? [] : null;
 
     const chunks = async function* () {
       // Import OpenAI SDK dynamically — set baseURL from model config endpoint
@@ -2787,6 +2811,8 @@ export class APIClient {
       if (isOpenAICacheKeyEnabled() && modelConfig.provider?.toLowerCase() === 'openai' && request.conversationId) {
         responsesRequest.prompt_cache_key = request.conversationId;
       }
+
+      applyStateless(responsesRequest);
 
       // Set system context as instructions (enables provider-side caching).
       // R63: merge the R28 static system prompt (previously dropped on this
@@ -2859,6 +2885,11 @@ export class APIClient {
           }
           if (chunk.response) {
             finalResponse = chunk.response;
+          }
+
+          if (keptItems && chunk.type === 'response.output_item.done' && chunk.item) {
+            const key = (i: any) => i.call_id ?? i.id;
+            if (!key(chunk.item) || !keptItems.some((i) => i.type === chunk.item.type && key(i) === key(chunk.item))) keptItems.push(chunk.item);
           }
 
           // Debug: Log chunks to see event types (only with DEBUG=true)
@@ -3022,6 +3053,13 @@ export class APIClient {
             }
           ]
         });
+      }
+
+      // Stateless form: hand on what the provider sent (order kept). A call or a text that arrived only as deltas is added at the end.
+      if (keptItems && keptItems.length > 0) {
+        const have = new Set(keptItems.map((i) => i.call_id).filter(Boolean));
+        const missing = outputItems.filter((i) => (i.type === 'function_call' && !have.has(i.call_id)) || (i.type === 'message' && !keptItems.some((k) => k.type === 'message')));
+        outputItems.splice(0, outputItems.length, ...keptItems, ...missing);
       }
 
       finalMessageResolve({

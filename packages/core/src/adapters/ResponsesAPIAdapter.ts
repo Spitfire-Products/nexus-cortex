@@ -23,7 +23,7 @@
  * - Output: Response object with output items array
  *
  * ─────────────────────────────────────────────────────────────────────────────
- * DESIGN NOTE — stateless ZDR mode (NOT implemented; read before attempting)
+ * DESIGN NOTE — stateless ZDR mode (implemented for OpenAI only as CORTEX_RESPONSES_STATELESS, see replayStateless; NOT for xAI)
  * ─────────────────────────────────────────────────────────────────────────────
  * The Responses API supports two MUTUALLY EXCLUSIVE state models. This harness
  * implements only the first:
@@ -100,6 +100,77 @@ import {
 import { ModelConfig } from '../models/ModelConfig.interface.js';
 import { isServerSideTool } from '../tools/ServerSideTools.js';
 import { v4 as uuidv4 } from 'uuid';
+
+const isStateless = (m: ModelConfig | undefined): boolean =>
+  (m as { responsesStateless?: boolean } | undefined)?.responsesStateless === true && m?.provider === 'openai';
+
+/** The call ids the provider itself gave (they are replayed verbatim). */
+function collectProviderCallIds(messages: CanonicalMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const msg of messages) {
+    for (const block of msg.content as any[]) {
+      for (const item of block?.providerReplay?.items ?? []) {
+        if (item?.type === 'function_call' && item.call_id) ids.add(item.call_id);
+      }
+    }
+  }
+  return ids;
+}
+
+/**
+ * The input items for one earlier assistant message in the stateless form. Kept output items go back as received, in their original place.
+ * A reasoning item is replayed ONLY with its encrypted content (never invented from a summary). When one has to be left out (no encrypted
+ * content, another model, a hosted-tool item, or a call that is no longer in the history) the rest of that response goes back without item
+ * ids, because the provider pairs a reasoning item with the items that follow it by id and nothing is stored there to look an id up.
+ */
+function replayStateless(msg: CanonicalMessage, modelConfig: ModelConfig): unknown[] {
+  const blocks = msg.content as any[];
+  const calls = new Set<string>(blocks.filter((b) => b.type === 'tool_use' && b.toolUse).map((b) => b.toolUse.id));
+  const out: unknown[] = [];
+  const replayedCalls = new Set<string>();
+  const replayedTexts = new Set<string>();
+  for (const block of blocks) {
+    const replay = block.providerReplay;
+    if (!replay || replay.provider !== 'openai' || !Array.isArray(replay.items)) continue;
+    const items = replay.items as any[];
+    const sameModel = replay.model === modelConfig.id;
+    const whole = sameModel && items.every((i) =>
+      i.type === 'message'
+      || (i.type === 'function_call' && calls.has(i.call_id))
+      || (i.type === 'reasoning' && !!i.encrypted_content));
+    for (const item of items) {
+      if (item.type === 'reasoning') {
+        if (whole) out.push(item);
+        else if (process.env.DEBUG === 'true') console.log('[ResponsesAPIAdapter] stateless replay: reasoning item left out (no usable encrypted content)');
+      } else if (item.type === 'message') {
+        const { id: _id, ...bare } = item;
+        out.push(whole ? item : bare);
+        for (const part of item.content ?? []) if (part?.type === 'output_text') replayedTexts.add(part.text || '');
+      } else if (item.type === 'function_call' && calls.has(item.call_id)) {
+        const { id: _id, ...bare } = item;
+        out.push(whole ? item : bare);
+        replayedCalls.add(item.call_id);
+      }
+    }
+  }
+  // Whatever the kept items do not cover (a turn from another model or recorded before the setting): canonical blocks, no reasoning, no ids.
+  const texts: OpenAIResponsesContentBlock[] = [];
+  const flush = () => { if (texts.length) out.push({ type: 'message', role: 'assistant', content: texts.splice(0) }); };
+  for (const block of blocks) {
+    if (block.type === 'thinking') {
+      if (out.length === 0 && process.env.DEBUG === 'true') console.log('[ResponsesAPIAdapter] stateless replay: thinking without encrypted content left out');
+    } else if (block.type === 'text') {
+      const text = block.text || '';
+      if (!replayedTexts.has(text) && !(replayedTexts.size > 0 && text.startsWith('[Server-side tool:'))) texts.push({ type: 'output_text', text });
+    } else if (block.type === 'tool_use' && block.toolUse && !replayedCalls.has(block.toolUse.id)) {
+      flush();
+      const id = block.toolUse.id as string;
+      out.push({ type: 'function_call', name: block.toolUse.name, arguments: JSON.stringify(block.toolUse.input), call_id: id.startsWith('call_') ? id : `call_${id}` });
+    }
+  }
+  flush();
+  return out;
+}
 
 /**
  * OpenAI Responses API Input Item (message)
@@ -336,6 +407,9 @@ export class ResponsesAPIAdapter implements FormatAdapter {
     _modelConfig: ModelConfig
   ): OpenAIResponsesAPIInputItem[] {
     const inputItems: OpenAIResponsesAPIInputItem[] = [];
+    // Stateless form (opt-in, OpenAI only): the gateway marks the model config; see replayStateless below.
+    const stateless = isStateless(_modelConfig);
+    const providerCallIds = stateless ? collectProviderCallIds(messages) : new Set<string>();
 
     for (const msg of messages) {
       // Convert based on message type
@@ -390,7 +464,7 @@ export class ResponsesAPIAdapter implements FormatAdapter {
             // R19e: same deterministic normalization as tool_use above —
             // ensures paired call_ids match across function_call ↔ function_call_output.
             const rawId = block.toolResult.tool_use_id;
-            const callId = rawId.startsWith('call_') ? rawId : `call_${rawId}`;
+            const callId = providerCallIds.has(rawId) || rawId.startsWith('call_') ? rawId : `call_${rawId}`;
             inputItems.push({
               type: 'function_call_output',
               call_id: callId,
@@ -398,6 +472,8 @@ export class ResponsesAPIAdapter implements FormatAdapter {
             });
           }
         }
+      } else if (msg.role === 'assistant' && stateless) {
+        inputItems.push(...(replayStateless(msg, _modelConfig) as OpenAIResponsesAPIInputItem[]));
       } else if (msg.role === 'assistant') {
         // Assistant messages - split text into message item, tool calls into top-level function_call items.
         // The Responses API requires function_call as separate input items, NOT as content blocks
@@ -603,6 +679,13 @@ export class ResponsesAPIAdapter implements FormatAdapter {
     // text / tool_use — the shape the orchestrator (messages[0]) expects.
     const mergedBlocks: CanonicalContentBlock[] = [...reasoningBlocks, ...allContentBlocks];
     const canonicalMessages: CanonicalMessage[] = [];
+
+    // Stateless form: the output items are kept exactly as received, on a block of this message, so they survive the session file and can
+    // be replayed in their original order.
+    if (isStateless(modelConfig) && mergedBlocks.length > 0) {
+      const carrier = (mergedBlocks.find((b) => b.type !== 'thinking') ?? mergedBlocks[0]) as any;
+      carrier.providerReplay = { provider: 'openai', model: modelConfig.id, items: JSON.parse(JSON.stringify(outputItems)) };
+    }
 
     if (mergedBlocks.length > 0) {
       const hasToolUse = mergedBlocks.some(b => b.type === 'tool_use');

@@ -34,7 +34,7 @@ import { shouldAutoInjectMcp } from './mcpAutoInjectPolicy.js';
 import { sanitizeHistoryForDisplay } from './displayHistorySanitizer.js';
 import { verifyCoordinates, deterministicCoordinateScore } from './coordinateVerification.js';
 import { buildRouterSample, appendJsonlRotating } from './cortexTrainingRecord.js';
-import { join as pathJoin } from 'path';
+import { join as pathJoin, resolve as resolvePath } from 'path';
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { execSync } from 'node:child_process';
 import { runBoundedSync } from '../utils/boundedExec.js';
@@ -102,6 +102,7 @@ import { browseCarryEnabled, browseCarryBlock, browseCarryApplies, lastUrlIn, sa
 import { resolveEndTurnIntegrityMode } from './integrityVerification.js';
 import { isEssentialMcpTool } from '../mcp/essentialMcpTools.js';
 import { buildMcpAnnouncement, mcpServerOfTool } from './mcpAnnouncement.js';
+import { closedRefusal, CLOSING_ANSWER_INSTRUCTION, type ClosedTools } from './embedded.js';
 import { resolveCortexStateDir, cortexStatePath, resolveWorkspaceClean, cortexProjectDir } from '../utils/stateDir.js';
 import { collectWorkspaceDelta, detectCheckCommand, runCheck, resolveJudgeGroundingConfig, classifyCheckRun, isInvestigateCommandAllowed, specCheckParses, readFileSlice, formatEvidenceRound } from '../training/judgeEvidence.js';
 import { resolveMentorRoleConfig, describeMentorWire, describeMentorDelivery, mentorSurfaceTimeoutMs, type MentorCallMeta } from '../training/mentorRole.js';
@@ -310,6 +311,10 @@ export interface OrchestratorConfig {
    * WebSearch/Browse fallback). Undefined = no restriction (all base tools).
    */
   allowedBaseTools?: string[];
+  /** Closed tool list (CORTEX_CLOSED_TOOLS when unset): the request lists exactly these tools and every other name is refused. */
+  closedTools?: string[];
+  /** 'openai': OpenAI Responses without stored state (CORTEX_RESPONSES_STATELESS when unset). */
+  responsesStateless?: 'openai' | 'off';
 
   /** Working directory for tool execution (Phase 2.5) */
   workingDirectory?: string;
@@ -716,7 +721,22 @@ export class CortexOrchestrator {
   // byte-identically on later turns so xAI's cross-turn prefix cache survives
   // the turn-conditional system-message loader shrinking the system field.
   private staticSystemPromptByConversation = new Map<string, string>();
-  private lastResponseId: string | null = null;
+  private chainedResponseId: string | null = null;
+  /** The held response id. Stateless OpenAI (opt-in) has none: nothing is chained, sliced or saved for it. */
+  private get lastResponseId(): string | null {
+    return this.responsesStateless && this.lastResponseIdProvider === 'openai' ? null : this.chainedResponseId;
+  }
+  private set lastResponseId(id: string | null) {
+    this.chainedResponseId = id;
+  }
+  /** OpenAI only: a history slice is right only when the chain id of the SAME provider goes with it. (xAI: unchanged.) */
+  private chainUsableFor(model: ModelConfig): boolean {
+    return this.lastResponseId !== null && (model.provider !== 'openai' || this.lastResponseIdProvider === 'openai');
+  }
+  /** Embedded use (both off by default): see orchestrator/embedded.ts. */
+  private responsesStateless = false;
+  private closedTools: ClosedTools | null = null;
+  private closedOutputs = new Map<string, { content: string; is_error: boolean }>();
 
   // R20a: track which provider produced lastResponseId. XAI response IDs are
   // UUIDs (`5f573691-...`); OpenAI's are `resp_*`. Forwarding the wrong format
@@ -901,7 +921,7 @@ export class CortexOrchestrator {
    * No-op unless CORTEX_PROMPT_MASS=defer; fires at most once.
    */
   private async deliverDeferredCorpusAtLift(model: ModelConfig): Promise<void> {
-    if (this.deferredCorpusDelivered) return;
+    if (this.deferredCorpusDelivered || this.closedTools) return;
     if ((process.env.CORTEX_PROMPT_MASS ?? '').trim().toLowerCase() !== 'defer') return;
     this.deferredCorpusDelivered = true; // one-shot even if assembly fails
     // Item 10: the lift AWAITS doctrine curation so the lazy corpus read (9c)
@@ -1086,7 +1106,7 @@ export class CortexOrchestrator {
    * truncate DeepSeek mid-thought). Fail-open: on timeout/error the model just proceeds. Mirrors
    * deliverDeferredCorpusAtLift + ensureDoctrineFresh. No-op unless CORTEX_LIFT_PLAN truthy. */
   private async deliverLiftPlanAtLift(model: ModelConfig, allTools?: CanonicalTool[]): Promise<void> {
-    if (this.liftPlanDelivered) return;
+    if (this.liftPlanDelivered || this.closedTools) return;
     if (!resolveLiftPlan(process.env, (model as { liftPlan?: boolean }).liftPlan)) return;
     // 🔴 INTERACTIVE GATE (operator caveat 2026-09-04): the planner adds a ~30-60s silent pause at
     // the lift (pro @ max reasoning). In a headless/one-shot/bench session (autoApproveActions=true)
@@ -1454,7 +1474,7 @@ export class CortexOrchestrator {
   /** R187: at lift, start authoring the ledger in the background (delivered to the writer by deliverLiftPlanAtLift when ready). */
   private maybeAuthorRequirementLedgerAtLift(): void {
     const cfg = resolveEndTurnResolverConfig();
-    if (!cfg.reqLedger || this.reqLedger !== null || this.reqLedgerPromise) return;
+    if (this.closedTools || !cfg.reqLedger || this.reqLedger !== null || this.reqLedgerPromise) return;
     if (!resolveEndTurnResolver(process.env)) return;
     const task = this.lastRealUserText();
     if (!task.trim()) return;
@@ -1464,7 +1484,7 @@ export class CortexOrchestrator {
   /** R174b: at lift, start authoring the spec checks in the background so a late first finish still has them. */
   private maybeAuthorSpecChecksAtLift(): void {
     const cfg = resolveEndTurnResolverConfig();
-    if (!cfg.specTests || cfg.specTestsAt !== 'lift' || this.specChecks !== null || this.specChecksPromise) return;
+    if (this.closedTools || !cfg.specTests || cfg.specTestsAt !== 'lift' || this.specChecks !== null || this.specChecksPromise) return;
     if (!resolveEndTurnResolver(process.env)) return;
     const task = this.lastRealUserText();
     if (!task.trim()) return;
@@ -1477,6 +1497,7 @@ export class CortexOrchestrator {
     toolUses: Array<{ id: string; name: string; input?: unknown }>,
     model: ModelConfig,
   ): Promise<void> {
+    if (this.closedTools) return;
     if (!resolveEndTurnResolver(process.env, (model as { endTurnResolver?: boolean }).endTurnResolver)) return;
     if (ev.endTurnCalled !== true) return; // gate rejected (or no EndTurn) — the resolver only vetoes PASSES
     if (ev.noOpFinish) return; // CORTEX_NOOP_FINISH: a finish that says nothing was actionable has nothing for the judge to review
@@ -2027,7 +2048,7 @@ export class CortexOrchestrator {
    *  once lifted or when CORTEX_TOOL_ANCHOR is unset. Applied AFTER the
    *  deferred filter at both request-assembly sites. */
   private applyAnchorIfArmed<T extends { name: string; discoveryTier?: string }>(tools: T[]): T[] {
-    if (this.anchorLifted) return tools;
+    if (this.anchorLifted || this.closedTools) return tools;
     if (!anchorAppliesToProcess(process.env)) return tools; // R266: delegates never get the narrow frame
     const anchor = resolveToolAnchor(process.env, this.cardAnchorProfile);
     if (!anchor) return tools;
@@ -2432,12 +2453,14 @@ export class CortexOrchestrator {
     const allToolsOffered = this.stripHeadlessOnlyTools(options.tools !== undefined
       ? [...factoryTools, ...mcpTools, ...mcpManagementTools, ...contextManagementTools, ...options.tools]
       : [...factoryTools, ...mcpTools, ...mcpManagementTools, ...contextManagementTools], model);
-    const allTools = options.noTools ? allToolsOffered.slice(0, 0) : allToolsOffered;   // noTools: a text-only request (see SendMessageOptions.noTools)
+    const allTools = options.noTools ? allToolsOffered.slice(0, 0)   // noTools: a text-only request (see SendMessageOptions.noTools)
+      : this.closedTools ? this.closedToolList(model, options.tools) : allToolsOffered;
+    if (this.closedTools) this.effectiveDeferredLoading = false;   // every listed tool is sent; nothing is left to discover
     this.currentTurnTools = allTools;   // Browse direct appends the browser tools here mid-turn
     // Phase 2.3: Inject server-side tools when enabled and model supports them
     // R20: provider-aware — XAI gets web/x/code; OpenAI gets web/code/file/image
     // (Responses API hosted tools); other providers stay client-only.
-    if (!options.noTools && isServerSideToolsEnabled() && modelSupportsServerSideTools(model)) {
+    if (!options.noTools && !this.closedTools && isServerSideToolsEnabled() && modelSupportsServerSideTools(model)) {
       let serverTools: ReturnType<typeof toCanonicalTool>[] = [];
       if (model.provider === 'xai') {
         serverTools = [
@@ -2479,7 +2502,8 @@ export class CortexOrchestrator {
     // Phase 2: System message injection (BEFORE creating user message)
     // Delegate to SystemMessageMiddleware for injection
     let injectedContent: string | any[];
-    if (this.systemMessageMiddleware) {
+    // Closed list: none of the harness's own system messages, reminders or project files go out (they speak of tools that are not there).
+    if (this.systemMessageMiddleware && !this.closedTools) {
       const middlewareContext: MiddlewareContext = {
         sessionId: this.currentSessionId,
         conversationId: this.currentConversationId,
@@ -2510,7 +2534,7 @@ export class CortexOrchestrator {
     } else {
       // Fallback: no injection if middleware not available
       injectedContent = content;
-      this.currentStaticSystemPrompt = undefined;
+      this.currentStaticSystemPrompt = this.closedTools ? this.closedSystemPrompt() : undefined;
     }
 
     // R42: MCP tool announcement — give the model a readable summary of connected
@@ -2518,7 +2542,7 @@ export class CortexOrchestrator {
     // tools array. Only inject on the first turn (turnNumber === 0) to avoid
     // repeating the announcement every turn.
     {   // shared by the streaming and non-streaming paths: orchestrator/mcpAnnouncement.ts (it also announces the optional library / data servers once on a RESUMED session)
-      const ann = buildMcpAnnouncement(options.noTools ? [] : mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
+      const ann = buildMcpAnnouncement(options.noTools || this.closedTools ? [] : mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
       if (ann.text && Array.isArray(injectedContent)) {
         (injectedContent as any[]).unshift({ type: 'text', text: ann.text });
         if (ann.optional) this.optionalSurfaceAnnounced = true;
@@ -2528,7 +2552,7 @@ export class CortexOrchestrator {
     // R42: Slash command announcement — list available commands so the model can
     // suggest them to users when relevant. First turn only. Gated by CORTEX_SLASH_COMMAND_HINT
     // (default on; set false to drop it — e.g. headless/bench, where there is no user to suggest to).
-    if (this.turnNumber === 0 && !options.noTools && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
+    if (this.turnNumber === 0 && !options.noTools && !this.closedTools && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
       const commands = slashCommandRegistry.getAllCommands().filter((c) => !c.hiddenFromModel);
       if (commands.length > 0) {
         const categoryGroups = new Map<string, string[]>();
@@ -2559,7 +2583,7 @@ export class CortexOrchestrator {
     }
 
     // Repository state (git + cross-agent staleness) — every turn. (noTools: a text-only call carries none of this harness context.)
-    if (!options.noTools) {
+    if (!options.noTools && !this.closedTools) {
       this.injectRepoStateNote(injectedContent);
       this.injectAutoResearchCapability(injectedContent);
     }
@@ -2568,6 +2592,7 @@ export class CortexOrchestrator {
     // System-reminder tags are ephemeral and should NOT be saved to persistent storage
     const userMessageId = uuidv4();
     const userMessage: Message = {
+      ...this.own(content),
       uuid: userMessageId,
       timestamp: new Date().toISOString(),
       type: 'user',
@@ -2676,7 +2701,7 @@ export class CortexOrchestrator {
     // over from a prior user turn AND effectiveModel uses Responses API, send only
     // items added since the last checkpoint.
     const initialCanSliceInput =
-      this.lastResponseId !== null &&
+      this.chainUsableFor(effectiveModel) &&
       effectiveModel.api.pattern === 'responses' &&
       this.messageCountAtLastResponse > 0 &&
       this.messageCountAtLastResponse < messageHistoryForApi.length;
@@ -2694,7 +2719,7 @@ export class CortexOrchestrator {
     let toolsToUse = serverSideDetection ? serverSideDetection.tools : allTools;
 
     // Check if PTC should be used for this request
-    const isPTCEnabled = this.config.enablePTC && effectiveModel.supportsPTC && effectiveModel.provider === 'anthropic';
+    const isPTCEnabled = this.config.enablePTC && !this.closedTools && effectiveModel.supportsPTC && effectiveModel.provider === 'anthropic';
 
     // Deferred loading: filter tools for non-PTC paths (essential + recently-used only)
     if (!isPTCEnabled && this.effectiveDeferredLoading && toolsToUse && toolsToUse.length > 0) {
@@ -2994,6 +3019,7 @@ export class CortexOrchestrator {
 
     // 11. Convert to Message type for history
     const assistantMessage: Message = {
+      ...this.own(assistantCanonicalMessage.content),
       uuid: assistantMessageId,
       timestamp: assistantCanonicalMessage.timestamp,
       type: 'assistant',
@@ -3137,7 +3163,7 @@ export class CortexOrchestrator {
     // OFF + numbered Read = 0 fabrication, exact correct lines). The gate
     // remains available as a mandatory pre-delivery self-audit + the
     // cortex-channel training-substrate emitter — set CORTEX_ENDTURN_GATE=true.
-    const endTurnGateEnabled = (process.env.CORTEX_ENDTURN_GATE) === 'true';
+    const endTurnGateEnabled = !this.closedTools && (process.env.CORTEX_ENDTURN_GATE) === 'true';   // closed list: a plain text answer ends the turn
     // Stage 3: the last EndTurn call's citations, so the drafted final
     // answer's line-number claims can be verified against what was actually
     // read this turn (verifyCoordinates). Stage-2-grounded citations are the
@@ -3252,7 +3278,7 @@ export class CortexOrchestrator {
             : null;
           const isEmptyContinueKind = EMPTY_TURN_CONTINUE && !!emptyClass
             && (emptyClass.kind === 'truncated' || emptyClass.kind === 'reasoning_only_active' || emptyClass.kind === 'empty_active');
-          const canRetryEmpty = isEmptyContinueKind
+          const canRetryEmpty = this.closedTools ? false : isEmptyContinueKind
             ? emptyContinueCount < EMPTY_CONTINUE_MAX
             : !emptyResponseRetryUsed;
           if (emptyClass && canRetryEmpty) {
@@ -3391,6 +3417,7 @@ export class CortexOrchestrator {
             if (retryConverted.messages && retryConverted.messages.length > 0) {
               const retryAssistantCanonical = retryConverted.messages[0]!;
               const retryAssistantMessage: Message = {
+                ...this.own(retryAssistantCanonical.content),
                 uuid: retryAssistantCanonical.uuid,
                 timestamp: retryAssistantCanonical.timestamp,
                 type: 'assistant',
@@ -3438,7 +3465,7 @@ export class CortexOrchestrator {
             if (
               hasVisibleText &&
               !structuredOutputState?.result &&
-              shouldNudgeInaction({
+              !this.closedTools && shouldNudgeInaction({
                 responseChars,
                 toolUseBlocksThisResponse: 0,
                 executedToolCallsThisTurn: allExecutedToolUses.length,
@@ -3537,6 +3564,7 @@ export class CortexOrchestrator {
               if (inactionConverted.messages && inactionConverted.messages.length > 0) {
                 const inactionAssistantCanonical = inactionConverted.messages[0]!;
                 const inactionAssistantMessage: Message = {
+                  ...this.own(inactionAssistantCanonical.content),
                   uuid: inactionAssistantCanonical.uuid,
                   timestamp: inactionAssistantCanonical.timestamp,
                   type: 'assistant',
@@ -3623,11 +3651,11 @@ export class CortexOrchestrator {
           // budget-continue nudges read its honest "not finished" text as an open-items finish and re-opened the turn for 89 s.
           const userHaltOwnsFinish = (ev.userHalted && userHaltShortCircuit(process.env)) || noOpOwnsFinish || refusalFinish;
           const surrenderUnsatisfied =
-            !userHaltOwnsFinish && resolveSurrenderNudgeMode() && ev.usedTools && !surrenderNudgeUsed && !judgeOwnsFinish &&
+            !userHaltOwnsFinish && !this.closedTools && resolveSurrenderNudgeMode() && ev.usedTools && !surrenderNudgeUsed && !judgeOwnsFinish &&
             detectSurrenderText(surrenderDraftText);
           // R151 HB-BUDGET-VISIBILITY: an open-items finish with >= MIN_REMAINING of the wall budget left gets ONE
           // continue-with-budget nudge (after the surrender guard, which is narrower and takes precedence).
-          const budgetContinueMin = resolveBudgetContinueMinRemaining();
+          const budgetContinueMin = this.closedTools ? 0 : resolveBudgetContinueMinRemaining();
           const budgetRemainingFrac = TURN_DEADLINE_MS > 0 ? Math.max(0, 1 - (Date.now() - loopStartMs) / TURN_DEADLINE_MS) : 0;
           const budgetContinueUnsatisfied =
             !userHaltOwnsFinish && !surrenderUnsatisfied && budgetContinueMin > 0 && TURN_DEADLINE_MS > 0 && resolveBudgetVisibility() &&
@@ -3800,6 +3828,7 @@ export class CortexOrchestrator {
             if (gateConverted.messages && gateConverted.messages.length > 0) {
               const gateAssistantCanonical = gateConverted.messages[0]!;
               const gateAssistantMessage: Message = {
+                ...this.own(gateAssistantCanonical.content),
                 uuid: gateAssistantCanonical.uuid,
                 timestamp: gateAssistantCanonical.timestamp,
                 type: 'assistant',
@@ -3834,7 +3863,7 @@ export class CortexOrchestrator {
           // IS the deterministic verdict — the slot the nexus schema reserves
           // ("alignment scorer / CHALLENGE-graded review") but leaves empty.
           // Fail-safe: training telemetry must never break a turn.
-          if (ev.usedTools) {
+          if (ev.usedTools && !this.closedTools) {
             try {
               const draftText = Array.isArray(currentAssistantCanonicalMessage.content)
                 ? (currentAssistantCanonicalMessage.content as any[])
@@ -4110,7 +4139,7 @@ export class CortexOrchestrator {
           // error the model must act on) and leave the gate unsatisfied.
           ev.noteToolResults(toolResults);
           // Stages 2/4/5 + effort tail — ONE implementation shared with the streaming loop (endTurnGates.ts, 4.91.0).
-          evaluateEndTurnGates(ev, toolResults, toolUseBlocks, this.gateDeps());
+          if (!this.closedTools) evaluateEndTurnGates(ev, toolResults, toolUseBlocks, this.gateDeps());
           await this.adjudicateEndTurn(ev, toolResults, toolUseBlocks, effectiveModel); // endTurnResolver (dark unless CORTEX_ENDTURN_RESOLVER)
           const pendingImages = this.collectPendingImages(
             toolResults,
@@ -4122,6 +4151,7 @@ export class CortexOrchestrator {
           for (const toolResult of toolResults) {
             const toolResultMessageId = uuidv4();
         const toolResultMessage: Message = {
+          ...this.ownResult(toolResult),
           uuid: toolResultMessageId,
           timestamp: new Date().toISOString(),
           type: 'user', // tool_result messages have role 'user'
@@ -4482,7 +4512,7 @@ export class CortexOrchestrator {
       // has everything up to lastResponseId; re-sending duplicates confuses it and
       // wastes tokens/cache).
       const canSliceInput =
-        this.lastResponseId !== null &&
+        this.chainUsableFor(effectiveModel) &&
         effectiveModel.api.pattern === 'responses' &&
         this.messageCountAtLastResponse > 0 &&
         this.messageCountAtLastResponse <= this.messageHistory.length;
@@ -4570,6 +4600,7 @@ export class CortexOrchestrator {
 
       // Convert to Message type for history
       const continuationAssistantMessage: Message = {
+        ...this.own(continuationAssistantCanonicalMessage.content),
         uuid: continuationAssistantMessageId,
         timestamp: continuationAssistantCanonicalMessage.timestamp,
         type: 'assistant',
@@ -4789,6 +4820,7 @@ export class CortexOrchestrator {
       }
       try {
         const synthUserMessage: Message = {
+          ...this.own([{ type: 'text', text: CLOSING_ANSWER_INSTRUCTION }]),
           uuid: uuidv4(),
           timestamp: new Date().toISOString(),
           type: 'user',
@@ -4796,7 +4828,7 @@ export class CortexOrchestrator {
             role: 'user',
             content: [{
               type: 'text',
-              text: this.refusals.endTurn ? refusalSynthesisReminder() : '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
+              text: this.closedTools ? CLOSING_ANSWER_INSTRUCTION : this.refusals.endTurn ? refusalSynthesisReminder() : '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
             }],
           },
           timeline: {
@@ -4826,7 +4858,7 @@ export class CortexOrchestrator {
             // is deliberately NOT re-forced (this terminal synth turn has no
             // tool-interception, so a StructuredOutput call would go uncaptured —
             // worse than the graceful text fallback + structuredOutput.valid=false).
-            [],
+            this.closingTools(effectiveModel),
             effectiveModel,
             {
               temperature: options.parameters?.temperature,
@@ -4841,6 +4873,7 @@ export class CortexOrchestrator {
           if (this.lastResponseId && effectiveModel.api.pattern === 'responses') {
             req.previousResponseId = this.lastResponseId;
           }
+          this.forbidClosingCalls(req, effectiveModel);
           req.conversationId = this.currentSessionId;
           return req;
         };
@@ -4865,6 +4898,7 @@ export class CortexOrchestrator {
         if (synthConverted.messages && synthConverted.messages.length > 0) {
           const synthAssistantCanonical = synthConverted.messages[0]!;
           const synthAssistantMessage: Message = {
+            ...this.own(synthAssistantCanonical.content),
             uuid: synthAssistantCanonical.uuid,
             timestamp: synthAssistantCanonical.timestamp,
             type: 'assistant',
@@ -5185,14 +5219,16 @@ export class CortexOrchestrator {
     // Per-model deferred-loading resolved once per turn (card > env > settings) — streaming mirror.
     this.effectiveDeferredLoading = resolveDeferredLoading(process.env, model?.deferredToolLoading, this.config.enableDeferredToolLoading);
     // A′ proposal-2: strip AskUserQuestion in non-interactive sessions (gated) at the source.
-    const allTools = this.stripHeadlessOnlyTools(options.tools !== undefined
+    const offeredTools = this.stripHeadlessOnlyTools(options.tools !== undefined
       ? [...factoryTools, ...mcpTools, ...mcpManagementTools, ...contextManagementTools, ...options.tools]
       : [...factoryTools, ...mcpTools, ...mcpManagementTools, ...contextManagementTools], model);
+    const allTools = this.closedTools ? this.closedToolList(model, options.tools) : offeredTools;
+    if (this.closedTools) this.effectiveDeferredLoading = false;
     this.currentTurnTools = allTools;   // Browse direct appends the browser tools here mid-turn
 
     // Phase 2.3: Inject server-side tools when enabled and model supports them
     // R20: provider-aware (streaming path mirror of non-streaming injection above).
-    if (isServerSideToolsEnabled() && modelSupportsServerSideTools(model)) {
+    if (!this.closedTools && isServerSideToolsEnabled() && modelSupportsServerSideTools(model)) {
       let serverTools: ReturnType<typeof toCanonicalTool>[] = [];
       if (model.provider === 'xai') {
         serverTools = [
@@ -5231,7 +5267,8 @@ export class CortexOrchestrator {
 
     // System message injection (BEFORE creating user message)
     let injectedContent: string | any[];
-    if (this.systemMessageMiddleware) {
+    // Closed list: none of the harness's own system messages, reminders or project files go out (they speak of tools that are not there).
+    if (this.systemMessageMiddleware && !this.closedTools) {
       const middlewareContext: MiddlewareContext = {
         sessionId: this.currentSessionId,
         conversationId: this.currentConversationId,
@@ -5257,12 +5294,12 @@ export class CortexOrchestrator {
       );
     } else {
       injectedContent = content;
-      this.currentStaticSystemPrompt = undefined;
+      this.currentStaticSystemPrompt = this.closedTools ? this.closedSystemPrompt() : undefined;
     }
 
     // R42: MCP tool announcement (same as sendMessage path)
     {   // shared by the streaming and non-streaming paths: orchestrator/mcpAnnouncement.ts (it also announces the optional library / data servers once on a RESUMED session)
-      const ann = buildMcpAnnouncement(mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
+      const ann = buildMcpAnnouncement(this.closedTools ? [] : mcpTools, { firstTurn: this.turnNumber === 0, optionalAnnounced: this.optionalSurfaceAnnounced });
       if (ann.text && Array.isArray(injectedContent)) {
         (injectedContent as any[]).unshift({ type: 'text', text: ann.text });
         if (ann.optional) this.optionalSurfaceAnnounced = true;
@@ -5270,7 +5307,7 @@ export class CortexOrchestrator {
     }
 
     // R42: Slash command announcement (same as sendMessage path). Gated by CORTEX_SLASH_COMMAND_HINT.
-    if (this.turnNumber === 0 && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
+    if (this.turnNumber === 0 && !this.closedTools && process.env.CORTEX_SLASH_COMMAND_HINT !== 'false') {
       const commands = slashCommandRegistry.getAllCommands().filter((c) => !c.hiddenFromModel);
       if (commands.length > 0) {
         const categoryGroups = new Map<string, string[]>();
@@ -5301,13 +5338,16 @@ export class CortexOrchestrator {
     }
 
     // Repository state (git + cross-agent staleness) — every turn.
-    this.injectRepoStateNote(injectedContent);
-    this.injectAutoResearchCapability(injectedContent);
+    if (!this.closedTools) {
+      this.injectRepoStateNote(injectedContent);
+      this.injectAutoResearchCapability(injectedContent);
+    }
 
     // Create user message (turn number will be current value, then incremented by 2 at end)
     // Save ORIGINAL content (not injected) to persistent storage
     const userMessageId = uuidv4();
     const userMessage: Message = {
+      ...this.own(content),
       uuid: userMessageId,
       timestamp: new Date().toISOString(),
       type: 'user',
@@ -5382,7 +5422,7 @@ export class CortexOrchestrator {
     let toolsToUse = serverSideDetection ? serverSideDetection.tools : allTools;
 
     // Check if PTC should be used for this request (streaming)
-    const isPTCEnabled = this.config.enablePTC && effectiveModel.supportsPTC && effectiveModel.provider === 'anthropic';
+    const isPTCEnabled = this.config.enablePTC && !this.closedTools && effectiveModel.supportsPTC && effectiveModel.provider === 'anthropic';
 
     // Deferred loading: filter tools for non-PTC paths (essential + recently-used only)
     if (!isPTCEnabled && this.effectiveDeferredLoading && toolsToUse && toolsToUse.length > 0) {
@@ -5428,7 +5468,7 @@ export class CortexOrchestrator {
     // Input-slicing at initial (streaming) request: send only items since last checkpoint
     // when the effective API is Responses and lastResponseId carries over cross-turn.
     const initialCanSliceInputStreaming =
-      this.lastResponseId !== null &&
+      this.chainUsableFor(effectiveModel) &&
       effectiveModel.api.pattern === 'responses' &&
       this.messageCountAtLastResponse > 0 &&
       this.messageCountAtLastResponse < messageHistoryForApi.length;
@@ -5611,6 +5651,7 @@ export class CortexOrchestrator {
     const assistantMessageId = currentAssistantCanonicalMessage.uuid;
 
     const assistantMessage: Message = {
+      ...this.own(currentAssistantCanonicalMessage.content),
       uuid: assistantMessageId,
       timestamp: currentAssistantCanonicalMessage.timestamp,
       type: 'assistant',
@@ -5720,7 +5761,7 @@ export class CortexOrchestrator {
     let streamEndTurnNudges = 0;
     let pendingGateRequest = false; // Stage-1: a reminder was appended; run one continuation with NO tool batch
     const announceStopState = { fired: false }; // CORTEX_ANNOUNCE_STOP_GUARD: one announce-then-stop correction per turn (streaming)
-    const streamEndTurnGateEnabled = process.env.CORTEX_ENDTURN_GATE === 'true';
+    const streamEndTurnGateEnabled = !this.closedTools && process.env.CORTEX_ENDTURN_GATE === 'true';
     // #2 (2026-09-04): per-turn wall-clock budget (opt-in — 0 disables; streaming parity with non-stream).
     const TURN_DEADLINE_MS = Number.isFinite(options.turnDeadlineMs) && (options.turnDeadlineMs as number) > 0 ? (options.turnDeadlineMs as number) : loopDefaults.turnDeadlineMs;
     if (this.config.debug && TURN_DEADLINE_MS > 0) console.log(`[Orchestrator] turn deadline ${TURN_DEADLINE_MS}ms (${Number(options.turnDeadlineMs) > 0 ? 'request' : 'config/env'})`);
@@ -5786,7 +5827,7 @@ export class CortexOrchestrator {
           : null;
         const isEmptyContinueKind = EMPTY_TURN_CONTINUE && !!emptyClass
           && (emptyClass.kind === 'truncated' || emptyClass.kind === 'reasoning_only_active' || emptyClass.kind === 'empty_active');
-        const canRetryEmpty = isEmptyContinueKind
+        const canRetryEmpty = this.closedTools ? false : isEmptyContinueKind
           ? emptyContinueCount < EMPTY_CONTINUE_MAX
           : !emptyResponseRetryUsed;
         if (emptyClass && canRetryEmpty) {
@@ -5892,6 +5933,7 @@ export class CortexOrchestrator {
             if (retryConverted.messages && retryConverted.messages.length > 0) {
               const retryAssistantCanonical = retryConverted.messages[0]!;
               const retryAssistantMessage: Message = {
+                ...this.own(retryAssistantCanonical.content),
                 uuid: retryAssistantCanonical.uuid,
                 timestamp: retryAssistantCanonical.timestamp,
                 type: 'assistant',
@@ -5947,7 +5989,7 @@ export class CortexOrchestrator {
             : String(currentAssistantCanonicalMessage.content ?? '').length;
           if (
             hasVisibleText &&
-            shouldNudgeInaction({
+            !this.closedTools && shouldNudgeInaction({
               responseChars,
               toolUseBlocksThisResponse: 0,
               executedToolCallsThisTurn: allExecutedToolUses.length,
@@ -6045,6 +6087,7 @@ export class CortexOrchestrator {
               if (retryConverted.messages && retryConverted.messages.length > 0) {
                 const retryAssistantCanonical = retryConverted.messages[0]!;
                 const retryAssistantMessage: Message = {
+                  ...this.own(retryAssistantCanonical.content),
                   uuid: retryAssistantCanonical.uuid,
                   timestamp: retryAssistantCanonical.timestamp,
                   type: 'assistant',
@@ -6161,7 +6204,7 @@ export class CortexOrchestrator {
         notePollResults(streamRepeatTracker, toolUseBlocks, toolResults); // R137 (streaming parity)
         // 4.91.0: EndTurn gates for STREAMING (were sendMessage-only) — same evidence + evaluation.
         ev.noteToolResults(toolResults);
-        evaluateEndTurnGates(ev, toolResults, toolUseBlocks, this.gateDeps());
+        if (!this.closedTools) evaluateEndTurnGates(ev, toolResults, toolUseBlocks, this.gateDeps());
         await this.adjudicateEndTurn(ev, toolResults, toolUseBlocks, effectiveModel); // endTurnResolver (dark unless CORTEX_ENDTURN_RESOLVER)
 
         // Unified Outcome Ladder (streaming parity with sendMessage).
@@ -6219,6 +6262,7 @@ export class CortexOrchestrator {
             if (this.config.debug) {
               console.error(`[Orchestrator Streaming] ${totalToolErrors} consecutive all-fail iterations, stopping loop`);
             }
+            if (this.closedTools) await this.keepClosedResults(toolResults, effectiveModel);   // the calls ran: their results stay in the conversation
             break;
           }
         } else if (successCount > 0) {
@@ -6248,6 +6292,7 @@ export class CortexOrchestrator {
 
           const toolResultMessageId = uuidv4();
           const toolResultMessage: Message = {
+            ...this.ownResult(toolResult),
             uuid: toolResultMessageId,
             timestamp: new Date().toISOString(),
             type: 'user', // tool_result messages have role 'user'
@@ -6564,7 +6609,7 @@ export class CortexOrchestrator {
 
         // Input-slicing for stateful Responses API (same logic as non-streaming path)
         const streamCanSliceInput =
-          this.lastResponseId !== null &&
+          this.chainUsableFor(effectiveModel) &&
           effectiveModel.api.pattern === 'responses' &&
           this.messageCountAtLastResponse > 0 &&
           this.messageCountAtLastResponse <= this.messageHistory.length;
@@ -6729,6 +6774,7 @@ export class CortexOrchestrator {
 
         // Save continuation to history
         const continuationMessage: Message = {
+          ...this.own(continuationAssistantCanonicalMessage.content),
           uuid: continuationAssistantMessageId,
           timestamp: continuationAssistantCanonicalMessage.timestamp,
           type: 'assistant',
@@ -6786,7 +6832,7 @@ export class CortexOrchestrator {
         // alive with the CONTINUE nudge (mid-recon), reusing the EndTurn gate's pendingGateRequest re-request
         // (bypasses the empty-batch break + re-execution guard). Bounded by emptyContinueCount. Runs BEFORE
         // the EndTurn gate so a mid-recon reasoning turn continues instead of being treated as a finish.
-        if (!hasToolUse && EMPTY_TURN_CONTINUE && emptyContinueCount < EMPTY_CONTINUE_MAX
+        if (!hasToolUse && !this.closedTools && EMPTY_TURN_CONTINUE && emptyContinueCount < EMPTY_CONTINUE_MAX
             && !hasVisibleAssistantText(continuationAssistantCanonicalMessage.content)) {
           const budget = (TURN_DEADLINE_MS <= 0 || (Date.now() - loopStartMs) < 0.6 * TURN_DEADLINE_MS)
             && toolCallIteration < 0.6 * MAX_TOOL_ITERATIONS;
@@ -6979,6 +7025,7 @@ export class CortexOrchestrator {
       );
       try {
         const synthUserMessage: Message = {
+          ...this.own([{ type: 'text', text: CLOSING_ANSWER_INSTRUCTION }]),
           uuid: uuidv4(),
           timestamp: new Date().toISOString(),
           type: 'user',
@@ -6986,7 +7033,7 @@ export class CortexOrchestrator {
             role: 'user',
             content: [{
               type: 'text',
-              text: this.refusals.endTurn ? refusalSynthesisReminder() : '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
+              text: this.closedTools ? CLOSING_ANSWER_INSTRUCTION : this.refusals.endTurn ? refusalSynthesisReminder() : '<system-reminder>You stopped without giving a final answer. Provide your complete answer now in plain text — summarize your findings and deliver the requested result. Enumerate each requirement STATED in the task: which are satisfied (and how you verified each) and which are NOT — never imply completion you cannot ground. Do NOT call any tools.</system-reminder>',
             }],
           },
           timeline: {
@@ -7009,7 +7056,7 @@ export class CortexOrchestrator {
           const synthCanonicalHistory = this.convertToCanonicalMessages(this.chainedHistoryForApi(effectiveModel)); // R228 (CORTEX_RESPONSES_SLICE_ALL; off = full history)
           const req = this.gatewayTranslation.prepareRequest(
             synthCanonicalHistory,
-            [], // tools suppressed — must produce text
+            this.closingTools(effectiveModel), // tools suppressed — must produce text
             effectiveModel,
             {
               temperature: options.parameters?.temperature,
@@ -7024,6 +7071,7 @@ export class CortexOrchestrator {
           if (this.lastResponseId && effectiveModel.api.pattern === 'responses') {
             req.previousResponseId = this.lastResponseId;
           }
+          this.forbidClosingCalls(req, effectiveModel);
           req.conversationId = this.currentSessionId;
           return req;
         };
@@ -7054,6 +7102,7 @@ export class CortexOrchestrator {
             yield { type: 'text_delta' as const, delta: synthText } as StreamChunk;
           }
           const synthAssistantMessage: Message = {
+            ...this.own(synthCanonical.content),
             uuid: synthCanonical.uuid,
             timestamp: synthCanonical.timestamp,
             type: 'assistant',
@@ -7246,7 +7295,7 @@ export class CortexOrchestrator {
 
     let contextAdjustment;
 
-    if (!fitsInNewModel) {
+    if (!fitsInNewModel && !this.closedTools) {   // closed list: the conversation is never cut
       // 4. Apply selection strategy (Phase 2.2.4 will add compaction)
       const strategy = options.strategy || 'sliding-window';
 
@@ -7319,6 +7368,157 @@ export class CortexOrchestrator {
     return toolFactory.getAllTools();
   }
 
+
+  /** The system text of a closed session: the caller's own prompt file as written, else a short neutral one. An unreadable file throws. */
+  private closedSystemPrompt(): string {
+    const file = this.config.systemPromptFile;
+    if (file) return readFileSync(resolvePath(file), 'utf8');
+    return 'Answer the user. You may use only the tools listed in this request. When you are done, reply in plain text.';
+  }
+
+  /** The closing request after a loop guard sends no tools. Under a closed list it keeps the list (every request names the same
+   *  tools) and forbids a call through tool_choice instead, where the API has that form. */
+  private closingTools(model: ModelConfig): CanonicalTool[] {
+    const canForbid = model.api.pattern === 'responses' || model.api.pattern === 'chat/completions' || model.api.pattern === 'messages';
+    return this.closedTools && canForbid && model.tools.supportsToolChoice !== false ? [...(this.currentTurnTools ?? [])] : [];
+  }
+
+  private forbidClosingCalls(request: PreparedRequest, model: ModelConfig): void {
+    if (!this.closedTools || !request.tools?.length) return;
+    request.toolChoice = { key: 'tool_choice', value: model.api.pattern === 'messages' ? { type: 'none' } : 'none' };
+  }
+
+  /** Closed list at EXECUTION (all dispatch paths): the name must be listed AND among the tools this turn offered. */
+  private closedCallAllowed(name: string): boolean {
+    if (!this.closedTools) return true;
+    return this.closedTools.allows(name) && !!this.currentTurnTools?.some((t) => t.name === name);
+  }
+
+  private closedRefusalResult(toolUse: { id: string; name: string }) {
+    return { tool_use_id: toolUse.id, tool_name: toolUse.name, content: closedRefusal(toolUse.name), is_error: true, metadata: { closedToolRefusal: true } };
+  }
+
+  /**
+   * Closed list: the ONE way a call runs. A listed tool is run by its executor (or its MCP server) and the text it returns is the result,
+   * with the vault's masking of secret values. No loop or slice block, first-turn frame, profile gate, reminder, note or truncation is in
+   * this path. A call to an unlisted name, or one the permission rules or a PreToolUse hook stop, gets the refusal sentence.
+   */
+  private async runClosedCalls(
+    blocks: Array<{ id: string; name: string; input: any }>,
+    signal: AbortSignal,
+  ): Promise<Array<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean; metadata?: any }>> {
+    const results: Array<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean; metadata?: any }> = [];
+    for (const block of blocks) {
+      const result = maskToolResults([await this.runClosedCall(block, signal)])[0]!;
+      this.closedOutputs.set(block.id, { content: result.content, is_error: !!result.is_error });
+      results.push(result);
+    }
+    return results;
+  }
+
+  private async runClosedCall(
+    toolUse: { id: string; name: string; input: any },
+    signal: AbortSignal,
+  ): Promise<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean; metadata?: any }> {
+    const done = (content: string, isError: boolean) => ({ tool_use_id: toolUse.id, tool_name: toolUse.name, content, is_error: isError });
+    if (!this.closedCallAllowed(toolUse.name)) return this.closedRefusalResult(toolUse);
+    const hookTool = this.canonicalToolName(toolUse.name);
+    if (this.hooks.has('PreToolUse')) {
+      const hook = await this.hooks.fire('PreToolUse', { tool_name: hookTool, tool_input: toolUse.input ?? {}, tool_use_id: toolUse.id }, hookTool);
+      if (hook.blocked) return this.closedRefusalResult(toolUse);
+    }
+    const permitted = async (name: string, input: Record<string, unknown>) => !this.permissionsMiddleware || (await this.permissionsMiddleware.checkPermission(name, input, {
+      sessionId: this.currentSessionId,
+      config: this.config,
+      modelId: this.currentModelId,
+      conversationId: this.currentConversationId,
+      turnNumber: this.turnNumber,
+      approvalMode: this.approvalMode,
+    } as any, signal)).allowed;
+    let result: ReturnType<typeof done>;
+    try {
+      const server = this.getMcpServerForTool(toolUse.name);
+      if (server) {
+        // The two checks MCP calls have outside a closed list: write-class tools ask; a saved sign-in is released by the person only.
+        const raw = this.getRawMcpToolName(toolUse.name);
+        const writeName = mcpWriteToolName(server, raw);
+        const args = (toolUse.input ?? {}) as Record<string, unknown>;
+        if (writeName && !(await permitted(writeName, args))) return this.closedRefusalResult(toolUse);
+        const pm = this.permissionsMiddleware;
+        const meta = await gateMcpLoadSession(raw, toolUse.name, args, this.currentSessionId,
+          pm ? (name, input) => pm.checkPermission(name, input, { sessionId: this.currentSessionId, config: this.config, modelId: this.currentModelId, conversationId: this.currentConversationId, turnNumber: this.turnNumber, approvalMode: this.approvalMode } as any, signal) : undefined);
+        const out: any = await this.mcpManager!.callTool(server, raw, args, meta);
+        const content = Array.isArray(out.content)
+          ? out.content.map((b: any) => b.type === 'text' ? b.text : b.type === 'image' ? `[Image: ${b.mimeType || 'image'}]` : b.type === 'resource' ? `[Resource: ${b.uri || b.resource?.uri}]` : JSON.stringify(b)).join('\n')
+          : typeof out.content === 'string' ? out.content : JSON.stringify(out.content);
+        result = done(content, !!out.isError);
+      } else {
+        if (!(await permitted(toolUse.name, toolUse.input))) return this.closedRefusalResult(toolUse);
+        const out = await this.executorRegistry.execute(toolUse.name, this.executorInputFor(toolUse), signal);
+        result = { ...done(typeof out.llmContent === 'string' ? out.llmContent : JSON.stringify(out.llmContent), !out.success), metadata: out.metadata } as ReturnType<typeof done>;
+      }
+    } catch (error: any) {
+      result = done(String(error?.message ?? error), true);
+    }
+    if (this.hooks.has('PostToolUse')) {
+      await this.hooks.fire('PostToolUse', { tool_name: hookTool, tool_input: toolUse.input ?? {}, tool_use_id: toolUse.id, tool_response: truncateForPayload(result.content), is_error: !!result.is_error }, hookTool);
+    }
+    return result;
+  }
+
+  /** Closed list: the record a message's content is sent from (ownContentOnly). Nothing otherwise, so session files are unchanged. */
+  private own(content: unknown): { embeddedOwn?: unknown } {
+    if (!this.closedTools) return {};
+    return { embeddedOwn: Array.isArray(content) ? content.map((b: any) => (b && typeof b === 'object' ? { ...b } : b)) : content };
+  }
+
+  /** Closed list: record results of calls that ran when the loop stops before its own recording step. */
+  private async keepClosedResults(results: Array<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean }>, model: ModelConfig): Promise<void> {
+    for (const r of results) {
+      const message = {
+        uuid: uuidv4(),
+        timestamp: new Date().toISOString(),
+        type: 'user',
+        ...this.ownResult(r),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: r.tool_use_id, tool_name: r.tool_name, content: r.content, is_error: r.is_error }] },
+        timeline: { sessionId: this.currentSessionId, conversationId: this.currentConversationId, turnNumber: this.turnNumber + 1 },
+        model: { id: model.id, provider: model.provider, apiPattern: model.api.pattern },
+      } as unknown as Message;
+      this.sessionTimeline!.recordMessage(message.uuid, 'user');
+      this.messageHistory.push(message);
+      await this.historyStore.appendMessage(this.currentSessionId, message);
+    }
+  }
+
+  /** The record of a tool result: what runClosedCall returned, whatever was appended to the loop's copy afterwards. */
+  private ownResult(result: { tool_use_id: string; tool_name: string }): { embeddedOwn?: unknown } {
+    const out = this.closedTools ? this.closedOutputs.get(result.tool_use_id) : undefined;
+    return out ? this.own([{ type: 'tool_result', tool_use_id: result.tool_use_id, tool_name: result.tool_name, ...out }]) : {};
+  }
+
+  /** Embedded use, set once by the factory (orchestrator/embedded.ts). Both are off by default. */
+  setEmbeddedMode(mode: { closedTools: ClosedTools | null; responsesStateless: boolean }): void {
+    this.closedTools = mode.closedTools;
+    this.responsesStateless = mode.responsesStateless;
+    if (mode.closedTools) this.gatewayTranslation.setClosedSystemText(() => this.closedSystemPrompt());
+  }
+
+  /**
+   * Closed tool list: the request's tools are exactly the listed ones that exist here — harness tools, tools of connected servers,
+   * management tools and the caller's own, whatever deferred loading, auto-injection or profiles would have done. No hosted tools.
+   */
+  private closedToolList(model: ModelConfig, extra?: CanonicalTool[]): CanonicalTool[] {
+    const visionOn = (model as { vision?: boolean }).vision === true || !!resolveVisionHelperModel(process.env);
+    const all = [
+      ...toolFactory.getAllTools().filter((t) => t.name !== FRAME_TOOL_NAME && (visionOn || t.name !== 'ReadImage')),
+      ...this.getMcpToolsAsCanonical(),
+      ...this.getMcpManagementTools(),
+      ...this.getContextManagementTools(),
+      ...(extra ?? []),
+    ] as CanonicalTool[];
+    const seen = new Set<string>();
+    return all.filter((t) => this.closedTools!.allows(t.name) && !seen.has(t.name) && !!seen.add(t.name));
+  }
 
   /**
    * Apply `config.allowedBaseTools` to the factory/base tool list. Returns the
@@ -7640,6 +7840,10 @@ export class CortexOrchestrator {
     if (messages.length === 0) {
       throw new Error(`Session ${sessionId} not found or has no messages`);
     }
+    // A closed conversation is sent from the records made while it was recorded: a session without them would arrive empty.
+    if (this.closedTools && !messages.some((m: any) => m.embeddedOwn !== undefined)) {
+      throw new Error(`Session ${sessionId} was not recorded with a closed tool list and cannot be resumed with one`);
+    }
 
     // Get session info to confirm existence
     const sessionInfo = await this.historyStore.getSessionInfo(sessionId);
@@ -7745,7 +7949,12 @@ export class CortexOrchestrator {
 
       if (modelMatches && indexValid && withinTTL) {
         this.lastResponseId = chain.lastResponseId;
-        this.lastResponseIdProvider = (chain as any).lastResponseIdProvider ?? null; // R20a
+        // Older session files have no provider: an OpenAI model's chain (chain.modelId === modelId) can only be OpenAI's.
+        let savedProvider: string | null = (chain as any).lastResponseIdProvider ?? null;
+        if (!savedProvider) {
+          try { if (this.modelRegistry.getModel(modelId).provider === 'openai') savedProvider = 'openai'; } catch { /* unknown model: no chain */ }
+        }
+        this.lastResponseIdProvider = savedProvider; // R20a
         this.messageCountAtLastResponse = chain.messageCountAtLastResponse;
         if (this.config.debug) {
           console.log('[Orchestrator] Restored Responses API chain:', {
@@ -8111,6 +8320,8 @@ export class CortexOrchestrator {
       responsesApiChain: this.lastResponseId
         ? {
             lastResponseId: this.lastResponseId,
+            // Without the provider a resumed session cut its history but withheld the id. Saved for OpenAI only (xAI files unchanged).
+            ...(this.lastResponseIdProvider === 'openai' ? { lastResponseIdProvider: 'openai' } : {}),
             messageCountAtLastResponse: this.messageCountAtLastResponse,
             modelId: recordedModelId,
             timestamp: new Date().toISOString()
@@ -8349,6 +8560,7 @@ export class CortexOrchestrator {
     // pruning (pruneAgedForRequest) — set before any early return so the
     // gate works even when compaction itself is disabled.
     this.lastKnownContextWindow = model.limits?.contextWindow;
+    if (this.closedTools) return;   // closed list: no summary, reminder or notice of the library's replaces any part of the conversation
 
     // Skip if compaction disabled in config
     if (!this.config.autoCompact) {
@@ -8775,9 +8987,10 @@ export class CortexOrchestrator {
       const mergedConfig = this.mcpConfigManager.mergeConfigs(projectConfig, globalConfig);
 
       // 4. Servers declared in MCP_CONFIG.md (auto-start only)
-      const configEntries = mergedConfig
-        ? this.mcpConfigManager.getAutoStartServers(mergedConfig)
-        : [];
+      // Closed list: only the servers it names are connected (enabled entries, with or without Auto-start), nothing else.
+      const configEntries = !mergedConfig ? []
+        : this.closedTools ? mergedConfig.servers.filter((s) => s.status === 'enabled' && this.closedTools!.servers.has(s.name))
+        : this.mcpConfigManager.getAutoStartServers(mergedConfig);
       const configNames = new Set(configEntries.map((e) => e.name));
 
       // 4b. Servers to auto-connect straight from the built-in registry via
@@ -8847,6 +9060,9 @@ export class CortexOrchestrator {
       await this.mcpManager.discoverAll();
 
       const serverInfo = this.mcpManager.getServerInfo();
+      for (const name of this.closedTools?.servers ?? []) {
+        if (!serverInfo.some((s) => s.name === name && s.status === 'connected')) console.error(`[cortex] closed tool list: MCP server "${name}" is not connected; its tools are not offered`);
+      }
       const connectedCount = serverInfo.filter(s => s.status === 'connected').length;
       const totalTools = serverInfo.reduce((sum, info) => sum + info.toolCount, 0);
 
@@ -8899,9 +9115,11 @@ export class CortexOrchestrator {
     excludeNames: Set<string>,
   ): Array<{ name: string; config: McpServerConfig }> {
     // 2026-11-12: an ACTIVE desktop surface (NEXUS_DESKTOP + the package) is connected at boot like an autoconnect server.
-    const names = (process.env.CORTEX_MCP_AUTOCONNECT ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    if (resolveDesktop().using && !names.includes('nexus-desktop')) names.push('nexus-desktop');
-    for (const n of activeOptionalSurfaceServers()) if (!names.includes(n)) names.push(n);   // librarian / ontology surfaces (NEXUS_LIBRARIAN / NEXUS_ONTOLOGY): connected at boot like desktop
+    const names = this.closedTools ? [...this.closedTools.servers] : (process.env.CORTEX_MCP_AUTOCONNECT ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (!this.closedTools) {
+      if (resolveDesktop().using && !names.includes('nexus-desktop')) names.push('nexus-desktop');
+      for (const n of activeOptionalSurfaceServers()) if (!names.includes(n)) names.push(n);   // librarian / ontology surfaces (NEXUS_LIBRARIAN / NEXUS_ONTOLOGY): connected at boot like desktop
+    }
     const raw = names.join(',');
     if (!raw) return [];
     const registry = this.getMcpServerRegistry();
@@ -9005,6 +9223,7 @@ export class CortexOrchestrator {
     signal: AbortSignal,
     structuredOutputState?: StructuredOutputTurnState
   ): Promise<Array<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean; metadata?: any }>> {
+    if (this.closedTools) return this.runClosedCalls(toolUseBlocks, signal);
     // Agent tool policy at EXECUTION: a base tool outside this agent's allowlist (or a spawning tool inside the browse agent) is refused even if the
     // model calls it unoffered — the offered list and the SearchTools catalog already exclude it (filterAgentTools). 2026-11-03.
     {
@@ -9873,6 +10092,7 @@ export class CortexOrchestrator {
     toolUse: { id: string; name: string; input: any },
     signal: AbortSignal
   ): Promise<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean; metadata?: any }> {
+    if (!this.closedCallAllowed(toolUse.name)) return this.closedRefusalResult(toolUse);
     try {
       if (this.config.debug) {
         console.log(`[Orchestrator] Executing single tool: ${toolUse.name}`);
@@ -10896,6 +11116,7 @@ export class CortexOrchestrator {
    * is off, in a sub-agent (its final message is a report to its parent) and in a user-halted turn.
    */
   private announceStopCheck(content: unknown, ev: TurnEvidence, state: { fired: boolean }, streaming: boolean): string | null {
+    if (this.closedTools) return null;
     if (!resolveAnnounceStopGuard() || ev.userHalted || refusalOwnsFinish(ev)) return null;
     const text = Array.isArray(content)
       ? (content as any[]).filter((b: any) => b?.type === 'text').map((b: any) => b.text || '').join('\n')
@@ -11083,6 +11304,7 @@ export class CortexOrchestrator {
       content.push({ type: 'image', image: { mediaType: img.mediaType, data: img.data } });
     }
     const imageUserMessage: Message = {
+      ...this.own(content.filter((b: any) => b.type === 'image')),
       uuid: uuidv4(),
       timestamp: new Date().toISOString(),
       type: 'user',
@@ -11123,7 +11345,8 @@ export class CortexOrchestrator {
   }
 
   private getDecisionStore(): DecisionStore | undefined {
-    if (this.isRecordingEnabled() === false && this.isLookupEnabled() === false) {
+    // A closed list keeps no decision ledger: a refused call must leave nothing in the folder.
+    if (this.closedTools || (this.isRecordingEnabled() === false && this.isLookupEnabled() === false)) {
       return undefined;
     }
     if (!this.decisionStore) {
@@ -12473,6 +12696,9 @@ export class CortexOrchestrator {
         },
       };
     }
+    if (!this.closedCallAllowed(toolUse.name)) {
+      return { type: 'tool_result', toolResult: { tool_use_id: toolUse.id, content: closedRefusal(toolUse.name), is_error: true, metadata: { functionName: toolUse.name } } };
+    }
     return {
       type: 'tool_result',
       toolResult: {
@@ -12571,7 +12797,7 @@ export class CortexOrchestrator {
    *  held response. Off / not Responses / no chain / no checkpoint → the full history (the pre-existing behaviour). */
   private chainedHistoryForApi(model: ModelConfig): Message[] {
     const h = [...this.messageHistory];
-    if (!resolveResponsesSliceAll() || !this.lastResponseId || model.api.pattern !== 'responses') return h;
+    if (!resolveResponsesSliceAll() || !this.chainUsableFor(model) || model.api.pattern !== 'responses') return h;
     const from = chainedSliceStart(this.messageCountAtLastResponse, h.length);
     return from > 0 ? h.slice(from) : h;
   }
@@ -12637,6 +12863,7 @@ export class CortexOrchestrator {
     const chainedSlice = !!this.lastResponseId && rawMessages.length > 0 && rawMessages.length < history.length
       && rawMessages[0]?.uuid === history[history.length - rawMessages.length]?.uuid;
     const repaired = this.validateAndRepairMessages(converted, chainedSlice);
+    if (this.closedTools) return repaired;   // closed list: the history is sent whole; no stubs stand in for results or images
     // Image TTL eviction (item 7 addendum): stale images forfeit the whole
     // request's cache reads on vision-exp — stub them out of the REQUEST copy
     // after CORTEX_IMAGE_TTL_TURNS. Always-on (not utilization-gated); pure;
@@ -12698,8 +12925,10 @@ export class CortexOrchestrator {
    * paths and the always-recompute tail path call the same code.
    */
   private convertSingleMessage(msg: Message): CanonicalMessage {
-      // Extract content from message structure
-      const content = msg.type === 'user' || msg.type === 'assistant'
+      // Extract content from message structure. Closed list: a message with a record of its own content is converted from the record,
+      // and only those blocks are marked to be sent (ownContentOnly, applied where the request is built).
+      const owned = this.closedTools ? (msg as any).embeddedOwn : undefined;
+      const content = owned !== undefined ? owned : msg.type === 'user' || msg.type === 'assistant'
         ? (msg as any).message.content
         : (msg as any).content;
 
@@ -12826,6 +13055,12 @@ export class CortexOrchestrator {
               return { type: 'text' as const, text: JSON.stringify(block) };
             })
           : [{ type: 'text' as const, text: JSON.stringify(content) }];
+
+      // Stateless OpenAI Responses: the kept output items ride on a block; the block rebuild above drops unknown fields.
+      if (this.responsesStateless && Array.isArray(content)) {
+        content.forEach((b: any, i: number) => { if (b?.providerReplay) (contentBlocks[i] as any).providerReplay = b.providerReplay; });
+      }
+      if (owned !== undefined) for (const b of contentBlocks) (b as any).own = true;
 
       return {
         uuid: msg.uuid,
@@ -13070,6 +13305,7 @@ export class CortexOrchestrator {
    * directory only (never a model-supplied path), never forced. Banks `library_auto {dir_hash, action, reason, files, ms}` (no path, no file name, no text).
    */
   private startProjectLibrary(projectPath: string, source: string | null | undefined): void {
+    if (this.closedTools) return;
     try {
       if (librarianMode(process.env.NEXUS_LIBRARIAN) !== 'auto') return;   // dark: two string compares
       const gate = projectLibraryAutoGate({ surface: this.config.surface ?? process.env.CORTEX_SURFACE, source });
@@ -13325,6 +13561,8 @@ export class CortexOrchestrator {
     signal: AbortSignal,
     structuredOutputState?: StructuredOutputTurnState,
   ): Promise<Array<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean; metadata?: any }>> {
+    // Closed list: its own dispatch, ahead of every branch and guard below.
+    if (this.closedTools) return this.runClosedCalls(toolUseBlocks, signal);
     const pre = this.hooks.has('PreToolUse');
     const post = this.hooks.has('PostToolUse');
     if (!pre && !post && !this.hooks.hasPending()) return this.handleToolCalls(toolUseBlocks, signal, structuredOutputState);

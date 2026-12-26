@@ -19,6 +19,7 @@ import { noteServedModel, formatDriftWarning } from './servedModelDrift.js';
 import { translateToolChoice, type WireToolChoice, type NormalizedToolChoice } from '../orchestrator/toolChoiceTranslation.js';
 import { isChatRemindersToSystemEnabled, liftRemindersFromCanonical, isResponsesStopReasonEnabled, mapResponsesStopReason, mapHFSpaceStopReason } from '../orchestrator/transportFixes.js';
 import { isForcedChoiceFullToolsEnabled } from '../orchestrator/transportCacheFixes.js';
+import { ownContentOnly } from '../orchestrator/embedded.js';
 import {
   isOpenAIToolsReasoningEnabled,
   isGeminiToolsThinkingEnabled,
@@ -92,6 +93,8 @@ export interface PreparedRequest {
    * (chat/completions adapter only, flag on); the APIClient chat builder appends them to the system message.
    */
   liftedReminders?: string[];
+  /** Closed tool list: user text is the caller's own words; the transport must not move tagged parts of it into the system text. */
+  verbatimUserText?: boolean;
 
   /** Model ID to use */
   modelId: string;
@@ -352,12 +355,19 @@ export class GatewayTranslationLayer {
       options = { ...options, toolChoice: undefined };
     }
 
+    // Embedded use (both unset by default): the closed tool list is applied to EVERY request built here; the stateless mark tells the
+    // Responses adapter to replay kept items instead of inventing them.
+    // A closed list also sends only the conversation's own content (ownContentOnly) under the closed system text.
+    if (this.closedTools && tools) tools = tools.filter((t) => this.closedTools!.allows(t.name));
+    if (this.closedTools) messages = ownContentOnly(messages, this.closedTools.allows);
+    modelConfig = this.markStateless(modelConfig);
+
     // Get appropriate adapter
     const adapter = this.adapterRegistry.getAdapterForModel(modelConfig);
 
     // Extract system message (handled separately for some providers).
     // R28: prefer the explicit byte-stable static prompt when provided.
-    const systemMessage = options?.staticSystemPrompt ?? this.extractSystemMessage(messages);
+    const systemMessage = this.closedTools ? this.closedSystemText?.() : options?.staticSystemPrompt ?? this.extractSystemMessage(messages);
     const nonSystemMessages = messages.filter(msg => msg.role !== 'system');
 
     // R231 (DARK, CORTEX_CHAT_REMINDERS_TO_SYSTEM): chat/completions mirror of the Responses-OFF reminder delivery —
@@ -442,10 +452,31 @@ export class GatewayTranslationLayer {
       parameters,
       systemMessage,
       ...(liftedReminders ? { liftedReminders } : {}),
+      ...(this.closedTools ? { verbatimUserText: true } : {}),
       modelId: modelIdToSend,
       conversationId: options?.conversationId, // R28b: enables x-grok-conv-id sticky routing
       toolChoice: wireToolChoice
     };
+  }
+
+  private closedTools: { allows(name: string): boolean } | null = null;
+  private responsesStateless = false;
+  private closedSystemText: (() => string) | null = null;
+
+  /** The system text of a closed conversation: it replaces whatever a caller of prepareRequest passed. */
+  setClosedSystemText(text: () => string): void {
+    this.closedSystemText = text;
+  }
+
+  /** Set once by the factory; both are off unless embedded use asks for them. */
+  setEmbeddedMode(mode: { closedTools: { allows(name: string): boolean } | null; responsesStateless: boolean }): void {
+    this.closedTools = mode.closedTools;
+    this.responsesStateless = mode.responsesStateless;
+  }
+
+  private markStateless(modelConfig: ModelConfig): ModelConfig {
+    if (!this.responsesStateless || modelConfig.provider !== 'openai' || modelConfig.api.pattern !== 'responses') return modelConfig;
+    return { ...modelConfig, responsesStateless: true } as ModelConfig;
   }
 
   /**
@@ -515,6 +546,8 @@ export class GatewayTranslationLayer {
   ): ConvertedResponse {
     // Get appropriate adapter
     const adapter = this.adapterRegistry.getAdapterForModel(modelConfig);
+
+    modelConfig = this.markStateless(modelConfig);
 
     // Extract messages from provider response
     const providerMessages = this.extractMessagesFromResponse(providerResponse, modelConfig);
