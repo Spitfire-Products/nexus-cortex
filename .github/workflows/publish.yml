@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.22.1   # 2026-10-24: Node 20 EOL; ci.yml proved npm 11.19.1 installs cleanly on 24.22.1 (run 40143731776)
+          node-version: 24.24.0   # 2026-10-24: Node 20 EOL; ci.yml proved npm 11.19.1 installs cleanly on 24.22.1 (run 40143731776) | 24.24.0 = 2026-12-07 security release (2026-12-22)
       - name: Install deps
         run: |
           node -v && npm -v
@@ -49,7 +49,7 @@ jobs:
         run: |
           for p in core executors server cli tui; do
             [ -d packages/$p ] || { echo "skip $p (not in this release)"; continue; }
-            (cd packages/$p && npx vitest run --passWithNoTests)
+            (cd packages/$p && npx --no-install vitest run --passWithNoTests)
           done
 
   publish:
@@ -77,7 +77,7 @@ jobs:
       # not change the npm the next step runs.
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.22.1   # 2026-10-24: Node 20 EOL; ci.yml proved npm 11.19.1 installs cleanly on 24.22.1 (run 40143731776)
+          node-version: 24.24.0   # 2026-10-24: Node 20 EOL; ci.yml proved npm 11.19.1 installs cleanly on 24.22.1 (run 40143731776) | 24.24.0 = 2026-12-07 security release (2026-12-22)
       # `npm ci` reify intermittently aborts on this runner with "Exit handler never
       # called!" then exits 0, leaving an INCOMPLETE install (bins not linked). Gate
       # fallbacks on whether tsc linked, NOT exit code; lead with --ignore-scripts (skips
