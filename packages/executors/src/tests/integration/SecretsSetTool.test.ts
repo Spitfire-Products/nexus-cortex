@@ -6,7 +6,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { SecretsSetToolExecutor } from '../../implementations/secrets/index.js';
-import { _resetVaultSessionForTests, toolChildEnv, maskSecretText } from '@nexus-cortex/core';
+import { _resetVaultSessionForTests, toolChildEnv, maskSecretText, openVaultNonInteractive } from '@nexus-cortex/core';
 
 let dir: string; const saved: Record<string, string | undefined> = {};
 const touch = ['CORTEX_HOME', 'CORTEX_SECRETS_KEY', 'CORTEX_SECRETS_KEY_FILE', 'EXEC_KEY'];
@@ -38,6 +38,16 @@ describe('SecretsSet executor', () => {
     expect(tool().validateToolParams({ name: 'A' } as any)).toMatch(/exactly one/);
     expect(tool().validateToolParams({ name: 'A', value: 'x', from_env: 'B' })).toMatch(/exactly one/);
     expect(tool().validateToolParams({ name: 'A', value: 'x' })).toBeNull();
+  });
+
+  it('overwriting with a new value says that the old expiry date was removed: name and date, no value', async () => {
+    await tool().execute({ name: 'EXEC_KEY', value: 'first-exec-value-0001' }, new AbortController().signal);
+    openVaultNonInteractive().vault!.setExpiry('EXEC_KEY', new Date(2030, 0, 25, 23, 59, 59, 999).getTime(), 14);
+    const r: any = await tool().execute({ name: 'EXEC_KEY', value: 'second-exec-value-002', overwrite: true }, new AbortController().signal);
+    const text = JSON.stringify(r);
+    expect(text).toContain('stored EXEC_KEY: the old expiry date 2030-01-25 was removed with the new value');
+    expect(text).not.toContain('exec-value');
+    expect(openVaultNonInteractive().vault!.meta('EXEC_KEY')!.expiresAt).toBeUndefined();
   });
 
   it('an existing secret is not replaced without overwrite (error result, no value)', async () => {

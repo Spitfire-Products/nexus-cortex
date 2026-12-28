@@ -97,6 +97,17 @@ export function markSecretRemindersShown(reminders: SecretReminder[], opts: Remi
   } catch { /* never in the way of a start */ }
 }
 
+/** Forget what was shown for one secret (its date went with its old value: Vault.set). Writes only when there is a record; never throws. */
+export function forgetSecretReminder(name: string, opts: ReminderOptions = {}): void {
+  try {
+    const stateFile = stateFileOf(opts);
+    const state = readState(stateFile);
+    if (!Object.prototype.hasOwnProperty.call(state, name)) return;
+    delete state[name];
+    writeState(stateFile, state);
+  } catch { /* never in the way of a save */ }
+}
+
 /** Due notice lines, marked as shown. What a TUI calls once at start. [] in a process an agent's tool started. */
 export function takeSecretReminderLines(opts: ReminderOptions = {}): string[] {
   try {

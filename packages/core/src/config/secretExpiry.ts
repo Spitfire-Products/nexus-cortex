@@ -166,3 +166,11 @@ export function reminderStepNow(expiresAt: number, remindDays: number, now: numb
   for (let i = 0; i < steps.length - 1; i++) if (days <= (steps[i] as number)) index = i;
   return index < 0 ? null : { step: steps[index]!, covers: steps.slice(0, index + 1) };
 }
+
+/** The answer of a save that removed the date of the old value: the name, the old date and the reminder days asked for, nothing about either value. */
+export function expiryRemovedText(name: string, expiresAt: number, reminderNotStored?: number): string {
+  const removed = `stored ${name}: the old expiry date ${expiryDateString(expiresAt)} was removed with the new value`;
+  const command = `cortex secrets expire ${name} <YYYY-MM-DD>`;
+  return reminderNotStored === undefined ? `${removed} (set one: ${command})`
+    : `${removed}, and the reminder was not stored because it needs a date (${command} --remind ${reminderNotStored})`;
+}

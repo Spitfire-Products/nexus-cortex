@@ -18,7 +18,7 @@ import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
 import {
   Vault, openVaultNonInteractive, initVaultDefault, vaultPath, getGlobalEnvPath, parseEnvFile,
   detectProvider, suggestSecretName, providerForName, providerIcon, SECRET_PROVIDERS,
-  planExpiryChange, expiryDateString, expiryLabel, daysUntil, hasExpiry, REMINDER_DAY_CHOICES, DEFAULT_REMINDER_DAYS,
+  planExpiryChange, expiryDateString, expiryLabel, daysUntil, hasExpiry, REMINDER_DAY_CHOICES, DEFAULT_REMINDER_DAYS, expiryRemovedText,
 } from '@nexus-cortex/core';
 
 export interface SecretsDialogProps {
@@ -134,8 +134,9 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
     if (ch === 'i') {
       try {
         const envPath = getGlobalEnvPath(); const parsed = fs.existsSync(envPath) ? parseEnvFile(fs.readFileSync(envPath, 'utf8')) : {};
-        const moved = Object.entries(parsed).filter(([k, v]) => SECRET_NAME.test(k) && String(v ?? '').trim()).map(([k, v]) => { vault.set(k, String(v), { category: 'imported' }); return k; });
-        note(moved.length ? `imported ${moved.length} key(s) from ${envPath} — run \`cortex secrets import-env --strip\` to blank them there` : 'no secret-looking keys with values in ~/.cortex/.env');
+        const removed: string[] = [];
+        const moved = Object.entries(parsed).filter(([k, v]) => SECRET_NAME.test(k) && String(v ?? '').trim()).map(([k, v]) => { const r = vault.set(k, String(v), { category: 'imported' }); if (r.expiryRemoved !== undefined) removed.push(expiryRemovedText(k, r.expiryRemoved)); return k; });
+        note(moved.length ? [`imported ${moved.length} key(s) from ${envPath} — run \`cortex secrets import-env --strip\` to blank them there`, ...removed].join('; ') : 'no secret-looking keys with values in ~/.cortex/.env');
         refresh();
       } catch (e) { setMsg(`error: ${(e as Error).message}`); }
       return;
@@ -169,14 +170,15 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
       // The name follows the SPA's PROVIDER_TYPE convention with the provider's own first expected secret type (GitHub → GITHUB_TOKEN-style).
       // Pasted value → the provider picker, with the auto-detected provider pre-selected (Enter accepts it); then the type; then the name.
       if (mode.k === 'add-value') { const p = detectProvider(v); const i = providerOptions.findIndex((o) => o.id === (p?.id ?? 'custom')); setPick(Math.max(0, i)); setInput(''); setMode({ k: 'pick-provider', value: v, detected: p?.id ?? null }); return; }
-      if (mode.k === 'add-name') { vault.set(v, mode.value, { ...(mode.provider ? { provider: mode.provider } : {}), ...(mode.type ? { type: mode.type } : {}) }); note(`stored ${v}`); refresh(); toExpires(v); return; }
+      if (mode.k === 'add-name') { const r = vault.set(v, mode.value, { ...(mode.provider ? { provider: mode.provider } : {}), ...(mode.type ? { type: mode.type } : {}) }); note(r.expiryRemoved !== undefined ? expiryRemovedText(v, r.expiryRemoved) : `stored ${v}`); refresh(); toExpires(v); return; }
       if (mode.k === 'custom-provider') {
         // a provider id the catalog does not know: lower-case, letters/digits/-/_ ("TypeSafe AI" → typesafe-ai)
         const id = v.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
         if (!id) { setMsg('type the provider name (e.g. gemini, inception, typesafe)'); return; }
         setPick(0); setInput(''); setMode({ k: 'pick-type', value: mode.value, name: mode.name, provider: id }); return;
       }
-      if (mode.k === 'edit') { vault.set(mode.name, v); note(`updated ${mode.name}`); refresh(); toExpires(mode.name); return; }
+      // the edit form shows the stored date (details, then the 'Expires' field), so the save names it; the field then changes or empties it
+      if (mode.k === 'edit') { const at = vault.meta(mode.name)?.expiresAt; vault.set(mode.name, v, hasExpiry(at) ? { expiresAt: at } : {}); note(`updated ${mode.name}`); refresh(); toExpires(mode.name); return; }
       if (mode.k === 'bind') { if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v)) { setMsg('env var names: letters, digits and _, not starting with a digit'); return; } vault.bind({ secret: mode.name, envVar: v, scope: 'global' }); note(`bound ${mode.name} → $${v}`); refresh(); back(); return; }
     } catch (e) { setMsg(`error: ${(e as Error).message}`); }
   };

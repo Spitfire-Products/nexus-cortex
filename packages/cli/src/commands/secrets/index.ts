@@ -16,7 +16,7 @@ import {
   Vault, createVault, initVaultDefault, openVaultNonInteractive, vaultPath,
   getGlobalEnvPath, parseEnvFile,
   envWithoutVault,
-  planExpiryChange, expiryListText, expiryDateString, expiryLabel, hasExpiry, UNREADABLE_DATE_MESSAGE, UNREADABLE_DATE_OPTION_MESSAGE,
+  planExpiryChange, expiryListText, expiryDateString, expiryLabel, hasExpiry, UNREADABLE_DATE_MESSAGE, UNREADABLE_DATE_OPTION_MESSAGE, expiryRemovedText,
 } from '@nexus-cortex/core';
 
 const SECRET_NAME = /(_API_KEY|_API_TOKEN|_OAUTH_TOKEN|_TOKEN|_SECRET|_PASSWORD|_ACCESS_KEY)$/;
@@ -106,9 +106,11 @@ export async function runSecrets(action: string, args: string[], opts: Record<st
         const v = await openVault();
         // refused BEFORE the value is read or anything is written
         const plan = opts.expires !== undefined || opts.remind !== undefined ? expiryPlan(v.meta(name) ?? {}, opts.expires, opts.remind) : null;
-        v.set(name, await valueFrom(opts, name), { provider: opts.provider, type: opts.type, category: opts.category, note: opts.note, ...(plan ? { expiresAt: plan.expiresAt, remindDays: plan.remindDays } : {}) });
+        const { expiryRemoved, reminderNotStored } = v.set(name, await valueFrom(opts, name), { provider: opts.provider, type: opts.type, category: opts.category, note: opts.note, // only what was typed is named: the stored date is not handed to a new value
+          ...(plan && opts.expires !== undefined ? { expiresAt: plan.expiresAt } : {}), ...(plan && opts.remind !== undefined ? { remindDays: plan.remindDays } : {}) });
         if (plan?.warning) console.error(plan.warning);
-        if (plan) out(json, { set: name, expiresAt: plan.expiresAt, remindDays: plan.remindDays }, `stored ${name}: ${expirySummary(plan.expiresAt, plan.remindDays)}`);
+        if (expiryRemoved !== undefined) out(json, { set: name, expiryRemoved, ...(reminderNotStored !== undefined ? { reminderNotStored } : {}) }, expiryRemovedText(name, expiryRemoved, reminderNotStored));
+        else if (plan) out(json, { set: name, expiresAt: plan.expiresAt, remindDays: plan.remindDays }, `stored ${name}: ${expirySummary(plan.expiresAt, plan.remindDays)}`);
         else out(json, { set: name }, `stored ${name}`);
         return 0;
       }
@@ -143,13 +145,16 @@ export async function runSecrets(action: string, args: string[], opts: Record<st
         // Move the secret-looking keys from ~/.cortex/.env into the vault; --strip then blanks them in the .env (non-secrets stay).
         const envPath = getGlobalEnvPath(); const v = await openVault();
         const parsed = fs.existsSync(envPath) ? parseEnvFile(fs.readFileSync(envPath, 'utf8')) : {};
-        const moved = Object.entries(parsed).filter(([k, val]) => SECRET_NAME.test(k) && String(val ?? '').trim()).map(([k, val]) => { v.set(k, String(val), { category: 'imported' }); return k; });
+        const expiryRemoved: Record<string, number> = {};
+        const moved = Object.entries(parsed).filter(([k, val]) => SECRET_NAME.test(k) && String(val ?? '').trim()).map(([k, val]) => { const r = v.set(k, String(val), { category: 'imported' }); if (r.expiryRemoved !== undefined) expiryRemoved[k] = r.expiryRemoved; return k; });
         if (opts.strip && moved.length) {
           const lines = fs.readFileSync(envPath, 'utf8').split('\n').map((l) => { const k = l.split('=')[0]?.trim(); return k && moved.includes(k) ? `${k}=   # moved to the secrets vault ${new Date().toISOString().slice(0, 10)}` : l; });
           // The backup keeps every other line, with the moved values blanked — a plaintext copy of the keys would undo the move.
           fs.writeFileSync(`${envPath}.pre-vault.bak`, lines.join('\n'), { mode: 0o600 }); fs.writeFileSync(envPath, lines.join('\n'));
         }
-        out(json, { moved, stripped: !!opts.strip }, moved.length ? `moved ${moved.length} key(s) into the vault: ${moved.join(', ')}${opts.strip ? ` (blanked in ${envPath}; backup .pre-vault.bak)` : ' — add --strip to blank them in the .env'}` : 'no secret-looking keys with values in the .env');
+        const removed = Object.entries(expiryRemoved);
+        out(json, { moved, stripped: !!opts.strip, ...(removed.length ? { expiryRemoved } : {}) }, moved.length ? `moved ${moved.length} key(s) into the vault: ${moved.join(', ')}${opts.strip ? ` (blanked in ${envPath}; backup .pre-vault.bak)` : ' — add --strip to blank them in the .env'}` : 'no secret-looking keys with values in the .env');
+        if (!json) for (const [k, at] of removed) console.log(expiryRemovedText(k, at));
         return 0;
       }
       case 'exec': {

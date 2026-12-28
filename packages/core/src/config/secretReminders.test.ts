@@ -44,12 +44,13 @@ describe('the vault entry', () => {
     expect(readVaultFile(file)!.version).toBe(1);
   });
 
-  it('a value change keeps the date and the reminder; null removes them', () => {
+  it('a new value drops the date and the reminder; null removes them', () => {
     open().set('ZZ_TEST_KEY', 'zz-test-value-first-000', { expiresAt: EXP, remindDays: 14 });
     open().set('ZZ_TEST_KEY', 'zz-test-value-second-00', { provider: undefined, type: undefined });
-    expect(open().meta('ZZ_TEST_KEY')).toMatchObject({ expiresAt: EXP, remindDays: 14 });
+    expect(keys('ZZ_TEST_KEY')).toEqual(['enc', 'updatedAt']);
     expect(open().get('ZZ_TEST_KEY')).toBe('zz-test-value-second-00');
-    open().set('ZZ_TEST_KEY', 'zz-test-value-third-000', { remindDays: null });
+    open().setExpiry('ZZ_TEST_KEY', EXP, 14);
+    open().set('ZZ_TEST_KEY', 'zz-test-value-second-00', { remindDays: null });
     expect(open().meta('ZZ_TEST_KEY')).toMatchObject({ expiresAt: EXP });
     expect(keys('ZZ_TEST_KEY')).not.toContain('remindDays');
     open().set('ZZ_TEST_KEY', 'zz-test-value-fourth-00', { expiresAt: null });

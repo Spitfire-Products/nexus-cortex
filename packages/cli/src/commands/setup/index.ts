@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname } from 'path';
 import {
   ModularModelRegistry, SettingsLoader, getGlobalConfigDir, getGlobalEnvPath, validateSetting, keysOnlyStub,
-  Vault, openVaultNonInteractive, initVaultDefault, vaultPath, providerForName,
+  Vault, openVaultNonInteractive, initVaultDefault, vaultPath, providerForName, expiryRemovedText,
   providerChoices, suggestRoles, webChoices, planToEnv, summaryLines, resolveSetupAnswers,
   type SetupAnswers, type ModelCardSummary, type EnvironmentVariables,
 } from '@nexus-cortex/core';
@@ -97,7 +97,7 @@ function splitSecrets(env: Record<string, string>): { secrets: Record<string, st
   return { secrets, settings };
 }
 
-interface SecretWrite { ok: boolean; where: 'vault' | 'env'; path: string; source?: string; created?: boolean; blanked: string[]; error?: string }
+interface SecretWrite { ok: boolean; where: 'vault' | 'env'; path: string; source?: string; created?: boolean; blanked: string[]; error?: string; expiryRemoved?: Record<string, number> }
 
 /**
  * Secrets vault Phase 3: keys go to the encrypted vault (~/.cortex/secrets.enc), not the plaintext .env. No vault yet → create one the
@@ -109,6 +109,7 @@ async function writeSecrets(secrets: Record<string, string>, opts: SetupOptions,
   if (Object.keys(secrets).length === 0) return { ok: true, where: opts.secretsTo === 'env' ? 'env' : 'vault', path: vaultPath(), blanked: [] };
   if (opts.secretsTo === 'env') { const w = writePlan(secrets); return { ok: w.ok, where: 'env', path: getGlobalEnvPath(), blanked: [], error: w.error ?? (w.ok ? undefined : w.failed.join(', ')) }; }
   let vault: Vault | null = null; let created = false;
+  const expiryRemoved: Record<string, number> = {};
   try {
     let r = openVaultNonInteractive();
     if (!r.status.exists) { initVaultDefault(); created = true; r = openVaultNonInteractive(); }
@@ -118,7 +119,7 @@ async function writeSecrets(secrets: Record<string, string>, opts: SetupOptions,
       vault = Vault.open(pass.trim(), 'passphrase');
     }
     if (!vault) return { ok: false, where: 'vault', path: vaultPath(), blanked: [], error: `the secrets vault ${vaultPath()} is locked — set CORTEX_SECRETS_KEY (or CORTEX_SECRETS_KEY_FILE) to its key, run setup at a terminal to be asked for it, or pass --secrets-to env to write the keys to ${getGlobalEnvPath()} instead` };
-    for (const [k, v] of Object.entries(secrets)) vault.set(k, v, providerForName(k) ? { provider: providerForName(k)!.id } : {});
+    for (const [k, v] of Object.entries(secrets)) { const r = vault.set(k, v, providerForName(k) ? { provider: providerForName(k)!.id } : {}); if (r.expiryRemoved !== undefined) expiryRemoved[k] = r.expiryRemoved; }
   } catch (e) {
     return { ok: false, where: 'vault', path: vaultPath(), blanked: [], error: String((e as Error).message) };
   }
@@ -134,12 +135,12 @@ async function writeSecrets(secrets: Record<string, string>, opts: SetupOptions,
       if (blanked.length) writeFileSync(envPath, lines.join('\n'), 'utf-8');
     }
   } catch { /* read-only home — the vault still wins on precedence */ }
-  return { ok: true, where: 'vault', path: vault.file, source: vault.source, created, blanked };
+  return { ok: true, where: 'vault', path: vault.file, source: vault.source, created, blanked, ...(Object.keys(expiryRemoved).length ? { expiryRemoved } : {}) };
 }
 
 const secretLine = (w: SecretWrite, n: number): string => n === 0 ? '' : w.where === 'env'
   ? `${n} key(s) to ${w.path} (plaintext — \`cortex secrets import-env --strip\` moves them into the encrypted vault)`
-  : `${n} key(s) to the encrypted secrets vault ${w.path}${w.created ? ' (created; ' : ' ('}unlocks via ${w.source ?? 'its key'})${w.blanked.length ? `; blanked the old plaintext copies in ${getGlobalEnvPath()}: ${w.blanked.join(', ')}` : ''}`;
+  : `${n} key(s) to the encrypted secrets vault ${w.path}${w.created ? ' (created; ' : ' ('}unlocks via ${w.source ?? 'its key'})${w.blanked.length ? `; blanked the old plaintext copies in ${getGlobalEnvPath()}: ${w.blanked.join(', ')}` : ''}${Object.entries(w.expiryRemoved ?? {}).map(([k, at]) => `\n${expiryRemovedText(k, at)}`).join('')}`;
 
 /** The browser choice: 'local' installs the local browser now (the choice is the approval); 'hosted' records the hosted MCP. */
 async function applyBrowserChoice(choice: 'local' | 'hosted' | undefined, approved: boolean, out: (s?: string) => void): Promise<{ ok: boolean; message: string } | null> {
@@ -259,7 +260,7 @@ export async function runSetup(opts: SetupOptions = {}): Promise<number> {
       out(JSON.stringify({
         write: true,
         path: getGlobalEnvPath(),
-        secrets: { where: sw.where, path: sw.path, names: Object.keys(secrets), created: !!sw.created, blanked: sw.blanked },
+        secrets: { where: sw.where, path: sw.path, names: Object.keys(secrets), created: !!sw.created, blanked: sw.blanked, ...(sw.expiryRemoved ? { expiryRemoved: sw.expiryRemoved } : {}) },
         env: Object.fromEntries(Object.entries(env).map(([k, v]) => [k, maskSecret(k, v)])),
         answers: { ...answers, keys: Object.fromEntries(Object.entries(answers.keys).map(([k, v]) => [k, maskSecret(k, v)])) },
         probes,

@@ -53,8 +53,14 @@ cortex secrets expire GITHUB_TOKEN never                            # remove bot
 ```
 
 - The reminder is off unless you turn it on. Days before: 30, 14, 7, 3 or 1. It needs a date.
-- A `set` without these options keeps the stored date and reminder. A date that has passed is accepted with a warning; one that
-  cannot be read is refused and nothing is written.
+- A date belongs to a value. A `set` with a **different** value and no `--expires` removes the stored date and reminder and says
+  so (`--json`: `expiryRemoved`, the old date in Unix milliseconds); set the new one with `cortex secrets expire`. The same value
+  set again keeps both. `--remind` alone does not carry the old date over to a new value: no reminder is stored and the answer
+  says that it needs a date. When editing in `/secrets` the stored date is in the form (the `Expires` field after the value), so it
+  stays unless you change or empty it. `cortex setup` and the agent's `SecretsSet` tool say it too when a value they store
+  removes a date.
+- A `set` without `--provider`, `--type`, `--category` or `--note` keeps the stored ones.
+- A date that has passed is accepted with a warning; one that cannot be read is refused and nothing is written.
 - `cortex secrets list` shows the date and `expires in n days` / `expired n days ago`. In `/secrets`, adding or editing a secret
   asks for `Expires` and `Set reminder` after the value; on an edit, Enter on an empty value keeps the value.
 - **Where the reminder shows.** One line per due secret, for example `GITHUB_TOKEN expires in 14 days (2027-12-27).`:

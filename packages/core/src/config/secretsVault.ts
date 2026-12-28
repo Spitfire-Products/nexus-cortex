@@ -18,6 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import os from 'os';
+import { forgetSecretReminder } from './secretReminders.js';   // used only inside set(): the two modules import each other
 
 /** Same rule as SettingsLoader.getGlobalConfigDir (kept local: SettingsLoader imports this module). */
 const getGlobalConfigDir = (): string => path.join(process.env.CORTEX_HOME || os.homedir() || process.cwd(), '.cortex');
@@ -39,8 +40,13 @@ export interface VaultEntry {
   /** Remind this many days before `expiresAt` (absent = no reminder). */
   remindDays?: number;
 }
-/** `set()` metadata. For the two date fields: left out = keep what is stored, null = remove. */
+/**
+ * `set()` metadata. A field left out keeps what is stored. For the two date fields null removes; and a date belongs to a value: a value that
+ * differs from the stored one, with `expiresAt` left out, removes the stored date and reminder.
+ */
 export type VaultSetMeta = Omit<VaultEntry, 'enc' | 'updatedAt' | 'expiresAt' | 'remindDays'> & { expiresAt?: number | null; remindDays?: number | null };
+/** What `set()` reports: `expiryRemoved` = the old date (Unix ms) that went with the old value; `reminderNotStored` = the reminder asked for in that call, which has no date left to hang on. */
+export interface VaultSetResult { expiryRemoved?: number; reminderNotStored?: number }
 export interface VaultBinding { secret: string; envVar: string; scope: 'global' | 'tool'; tool?: string }
 export interface VaultFile { version: 1; id: string; check: EncryptedSecret; secrets: Record<string, VaultEntry>; bindings: VaultBinding[] }
 export type UnlockSource = 'env' | 'env-file' | 'keychain' | 'key-file' | 'passphrase';
@@ -144,12 +150,25 @@ export class Vault {
   names(): string[] { return Object.keys(this.data.secrets).sort(); }
   meta(name: string): Omit<VaultEntry, 'enc'> | null { const e = this.data.secrets[name]; if (!e) return null; const { enc: _enc, ...m } = e; return m; }
   get(name: string): string | null { const e = this.data.secrets[name]; return e ? decryptValue(this.key, e.enc) : null; }
-  set(name: string, value: string, meta: VaultSetMeta = {}): void {
+  /** True when the stored entry holds exactly this value (an entry that cannot be read counts as different). */
+  private holds(entry: VaultEntry, value: string): boolean {
+    try { return decryptValue(this.key, entry.enc) === value; } catch { return false; }
+  }
+  set(name: string, value: string, meta: VaultSetMeta = {}): VaultSetResult {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error('secret names are environment-variable style: letters, digits, _');
     const prev = this.data.secrets[name];
     const { expiresAt, remindDays, ...rest } = meta;
-    this.data.secrets[name] = { ...(prev ? { provider: prev.provider, type: prev.type, category: prev.category, note: prev.note } : {}), ...rest, ...expiryFields(prev, expiresAt, remindDays), enc: encryptValue(this.key, value), updatedAt: Date.now() };
+    // an option a caller passes as undefined was not given: it must not overwrite the stored one
+    const given = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined)) as typeof rest;
+    // a new value with no date named: the old value's date and reminder go with it (none is carried over)
+    const newValue = !!prev && expiresAt === undefined && !this.holds(prev, value);
+    const removed = newValue ? prev.expiresAt : undefined;
+    const dates = expiryFields(newValue ? undefined : prev, expiresAt, remindDays);
+    this.data.secrets[name] = { ...(prev ? { provider: prev.provider, type: prev.type, category: prev.category, note: prev.note } : {}), ...given, ...dates, enc: encryptValue(this.key, value), updatedAt: Date.now() };
     writeVaultFile(this.data, this.file);
+    if (removed === undefined) return {};
+    forgetSecretReminder(name, { vaultFile: this.file });
+    return { expiryRemoved: removed, ...(typeof remindDays === 'number' ? { reminderNotStored: remindDays } : {}) };
   }
   /**
    * Change ONLY the expiry date and the reminder of a stored secret: the encrypted entry and `updatedAt` (the value's date) stay as
@@ -325,7 +344,7 @@ export function describeVaultForAgent(): { unlocked: boolean; source?: string; s
 const RESERVED_ENV = /^(PATH|HOME|USER|SHELL|PWD|TMPDIR|TERM|LANG|LC_[A-Z_]+|LD_[A-Z_]+|DYLD_[A-Z_]+|NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|BASH_ENV|ENV|PROMPT_COMMAND|IFS|CORTEX_[A-Z0-9_]*)$/;
 
 export interface AgentSecretInput { name: string; value?: string; fromEnv?: string; fromFile?: string; deleteFile?: boolean; bind?: boolean; envVar?: string; tool?: string; provider?: string; note?: string; overwrite?: boolean }
-export interface AgentSecretResult { name: string; chars: number; created: boolean; replaced: boolean; boundAs?: string; boundTool?: string; source: 'value' | 'env' | 'file'; fileDeleted?: boolean; vaultPath: string }
+export interface AgentSecretResult { name: string; chars: number; created: boolean; replaced: boolean; boundAs?: string; boundTool?: string; source: 'value' | 'env' | 'file'; fileDeleted?: boolean; vaultPath: string; expiryRemoved?: number }
 
 export function storeSecretForAgent(input: AgentSecretInput, opts: { keychain?: boolean; env?: NodeJS.ProcessEnv } = {}): AgentSecretResult {
   const env = opts.env ?? process.env;
@@ -364,13 +383,13 @@ export function storeSecretForAgent(input: AgentSecretInput, opts: { keychain?: 
   const vault = r.vault;
   const replaced = vault.names().includes(name);
   if (replaced && !input.overwrite) throw new Error(`a secret named ${name} already exists — pass overwrite:true to replace it (the old value is kept in secrets.enc.bak), or choose another name`);
-  vault.set(name, value, { ...(input.provider ? { provider: input.provider } : {}), ...(input.note ? { note: input.note } : {}) });
+  const { expiryRemoved } = vault.set(name, value, { ...(input.provider ? { provider: input.provider } : {}), ...(input.note ? { note: input.note } : {}) });
   if (bind) vault.bind({ secret: name, envVar, scope: input.tool ? 'tool' : 'global', ...(input.tool ? { tool: input.tool } : {}) });
   let fileDeleted: boolean | undefined;
   if (source === 'file' && input.deleteFile) { try { fs.rmSync(input.fromFile!); fileDeleted = true; } catch { fileDeleted = false; } }
   // mask + bind from THIS turn on, also when no vault was open at startup (no session yet)
   if (env === process.env) recordVaultSession(vault, [...(session?.injected.keys() ?? [])], env);
-  return { name, chars: value.length, created, replaced, ...(bind ? { boundAs: envVar, ...(input.tool ? { boundTool: input.tool } : {}) } : {}), source, ...(fileDeleted !== undefined ? { fileDeleted } : {}), vaultPath: vault.file };
+  return { name, chars: value.length, created, replaced, ...(bind ? { boundAs: envVar, ...(input.tool ? { boundTool: input.tool } : {}) } : {}), source, ...(fileDeleted !== undefined ? { fileDeleted } : {}), ...(expiryRemoved !== undefined ? { expiryRemoved } : {}), vaultPath: vault.file };
 }
 
 /** Test hook: forget the recorded session. */

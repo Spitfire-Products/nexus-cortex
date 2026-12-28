@@ -6,7 +6,7 @@
  */
 import { BaseTool, type ToolResult } from '../../base/index.js';
 import type { ExecutorConfig } from '../../base/ToolRegistry.js';
-import { storeSecretForAgent } from '@nexus-cortex/core';
+import { storeSecretForAgent, expiryRemovedText } from '@nexus-cortex/core';
 
 export interface SecretsSetToolParams {
   name: string; value?: string; from_env?: string; from_file?: string; delete_file?: boolean;
@@ -48,6 +48,7 @@ export class SecretsSetToolExecutor extends BaseTool<SecretsSetToolParams, ToolR
       });
       const lines = [
         `Stored «secret:${r.name}» (${r.chars} chars) in the encrypted vault${r.created ? ' (vault created)' : ''}${r.replaced ? ' — replaced the previous value (kept in secrets.enc.bak)' : ''}.`,
+        ...(r.expiryRemoved !== undefined ? [expiryRemovedText(r.name, r.expiryRemoved)] : []),
         r.boundAs
           ? `Bound as $${r.boundAs}${r.boundTool ? ` for ${r.boundTool} only` : ' for your shell and tool processes'} — use "$${r.boundAs}" in commands; never echo it.`
           : 'Not bound: tool processes do not see it (call again with bind:true, or the user runs `cortex secrets bind`).',
