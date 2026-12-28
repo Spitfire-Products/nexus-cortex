@@ -51,7 +51,7 @@ import { InteractiveMenu } from '../commands/system-message/InteractiveMenu.js';
 import { SystemMessageStore } from '@nexus-cortex/core/system-messages/SystemMessageStore.js';
 import type { ModelDisplayInfo, InteractiveMenuDefinition, MenuResult } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine, TuiPresence } from '@nexus-cortex/core';
-import { formatRetryLine } from '@nexus-cortex/core';
+import { formatRetryLine, takeSecretReminderLines } from '@nexus-cortex/core';
 import { loadPromptHistory, appendPromptHistory, pushHistory, reverseSearchOpen, reverseSearchType, reverseSearchBackspace, reverseSearchOlder, reverseSearchCurrent, reverseSearchLabel, type ReverseSearch } from '@nexus-cortex/core';
 import { MentorshipConfigService, slashCommandRegistry, keymapFooterHint, askAnything, askDataFromText, ctrlOLabel, keyHelpFor, sessionModelText } from '@nexus-cortex/core';
 import { InSessionScheduler } from '@nexus-cortex/core';
@@ -1786,6 +1786,9 @@ export const CortexApp: React.FC<CortexAppProps> = ({
 
         setClient(orchestratorClient);
         setInitialized(true);
+
+        // Secrets about to expire: one line each, each step once (core decides). UI-only lines, never part of the conversation.
+        for (const line of takeSecretReminderLines()) addItem({ type: MessageType.Info, infoContent: `🔐 ${line}` }, Date.now());
 
         // Get actual model name and capabilities
         const model = orchestratorClient.getCurrentModel();

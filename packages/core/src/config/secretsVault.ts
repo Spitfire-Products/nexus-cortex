@@ -32,7 +32,15 @@ const KEYCHAIN_ACCOUNT = 'master';
 const CHECK_PLAINTEXT = 'nexus-cortex-vault-ok';
 
 export interface EncryptedSecret { iv: string; ciphertext: string; tag: string; version: number }
-export interface VaultEntry { enc: EncryptedSecret; provider?: string; type?: string; category?: string; note?: string; updatedAt: number }
+export interface VaultEntry {
+  enc: EncryptedSecret; provider?: string; type?: string; category?: string; note?: string; updatedAt: number;
+  /** When the key stops being good (Unix ms, the end of a local calendar day; absent = never). Clear text: a name and a date. */
+  expiresAt?: number;
+  /** Remind this many days before `expiresAt` (absent = no reminder). */
+  remindDays?: number;
+}
+/** `set()` metadata. For the two date fields: left out = keep what is stored, null = remove. */
+export type VaultSetMeta = Omit<VaultEntry, 'enc' | 'updatedAt' | 'expiresAt' | 'remindDays'> & { expiresAt?: number | null; remindDays?: number | null };
 export interface VaultBinding { secret: string; envVar: string; scope: 'global' | 'tool'; tool?: string }
 export interface VaultFile { version: 1; id: string; check: EncryptedSecret; secrets: Record<string, VaultEntry>; bindings: VaultBinding[] }
 export type UnlockSource = 'env' | 'env-file' | 'keychain' | 'key-file' | 'passphrase';
@@ -116,6 +124,14 @@ export function createVault(master: string, file = vaultPath()): VaultFile {
   return v;
 }
 
+/** The two date keys an entry gets: only when set, so an entry without them looks as it always did. */
+function expiryFields(prev: VaultEntry | undefined, expiresAt: number | null | undefined, remindDays: number | null | undefined): { expiresAt?: number; remindDays?: number } {
+  const date = expiresAt === undefined ? prev?.expiresAt : expiresAt ?? undefined;
+  const days = remindDays === undefined ? prev?.remindDays : remindDays ?? undefined;
+  if (date === undefined) return {};
+  return days === undefined ? { expiresAt: date } : { expiresAt: date, remindDays: days };
+}
+
 /** An open vault: values are decrypted only on request and never logged. */
 export class Vault {
   private constructor(private readonly key: Buffer, private data: VaultFile, readonly file: string, readonly source: UnlockSource) {}
@@ -128,11 +144,26 @@ export class Vault {
   names(): string[] { return Object.keys(this.data.secrets).sort(); }
   meta(name: string): Omit<VaultEntry, 'enc'> | null { const e = this.data.secrets[name]; if (!e) return null; const { enc: _enc, ...m } = e; return m; }
   get(name: string): string | null { const e = this.data.secrets[name]; return e ? decryptValue(this.key, e.enc) : null; }
-  set(name: string, value: string, meta: Omit<VaultEntry, 'enc' | 'updatedAt'> = {}): void {
+  set(name: string, value: string, meta: VaultSetMeta = {}): void {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error('secret names are environment-variable style: letters, digits, _');
     const prev = this.data.secrets[name];
-    this.data.secrets[name] = { ...(prev ? { provider: prev.provider, type: prev.type, category: prev.category, note: prev.note } : {}), ...meta, enc: encryptValue(this.key, value), updatedAt: Date.now() };
+    const { expiresAt, remindDays, ...rest } = meta;
+    this.data.secrets[name] = { ...(prev ? { provider: prev.provider, type: prev.type, category: prev.category, note: prev.note } : {}), ...rest, ...expiryFields(prev, expiresAt, remindDays), enc: encryptValue(this.key, value), updatedAt: Date.now() };
     writeVaultFile(this.data, this.file);
+  }
+  /**
+   * Change ONLY the expiry date and the reminder of a stored secret: the encrypted entry and `updatedAt` (the value's date) stay as
+   * they are. Left out = keep, null = remove; no date means no reminder. Returns false, and writes nothing, when nothing changes.
+   */
+  setExpiry(name: string, expiresAt?: number | null, remindDays?: number | null): boolean {
+    const prev = this.data.secrets[name];
+    if (!prev) throw new Error(`no secret ${name}`);
+    const { expiresAt: oldExpires, remindDays: oldRemind, ...rest } = prev;
+    const next = expiryFields(prev, expiresAt, remindDays);
+    if (next.expiresAt === oldExpires && next.remindDays === oldRemind) return false;
+    this.data.secrets[name] = { ...rest, ...next };
+    writeVaultFile(this.data, this.file);
+    return true;
   }
   delete(name: string): boolean { if (!this.data.secrets[name]) return false; delete this.data.secrets[name]; this.data.bindings = this.data.bindings.filter((b) => b.secret !== name); writeVaultFile(this.data, this.file); return true; }
   bindings(): VaultBinding[] { return [...this.data.bindings]; }

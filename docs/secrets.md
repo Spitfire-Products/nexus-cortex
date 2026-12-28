@@ -29,6 +29,8 @@ cortex secrets list                # names + masked previews
 | `cortex secrets init [--passphrase]` | Create the vault. Default: a random key kept in the OS keychain, or in `~/.cortex/vault.key` without one. `--passphrase` makes your passphrase the key. |
 | `cortex secrets status` | Whether a vault exists, whether it unlocked and how. |
 | `cortex secrets set NAME [--provider p] [--stdin \| --from-env VAR]` | Store a value. Never on the command line: a masked prompt, a pipe, or the named variable. |
+| `cortex secrets set NAME … [--expires <YYYY-MM-DD \| never>] [--remind <days \| off>]` | The same, with an expiry date and a reminder (below). |
+| `cortex secrets expire NAME <YYYY-MM-DD \| never> [--remind <days \| off>]` | Change only the expiry date and reminder; the value is not asked for. |
 | `cortex secrets get NAME [--reveal]` | Masked preview; `--reveal` prints the value. |
 | `cortex secrets list [--json]` | Names, providers, masked previews, bindings. |
 | `cortex secrets delete NAME` | Remove a secret and its bindings. |
@@ -38,6 +40,38 @@ cortex secrets list                # names + masked previews
 
 `cortex setup` stores the keys you type in the vault and blanks any old plaintext copy in `~/.cortex/.env`. `--secrets-to env` keeps
 the old behaviour (plaintext `.env`).
+
+## Expiry and reminders
+
+A secret can carry an expiry date (a calendar day in your time zone) and a reminder.
+
+```bash
+cortex secrets set GITHUB_TOKEN --expires 2027-12-27 --remind 14    # with the value (new or existing secret)
+cortex secrets expire GITHUB_TOKEN 2027-12-27 --remind 14           # the date and reminder only; the value is not read or rewritten
+cortex secrets expire GITHUB_TOKEN --remind off                     # keep the date, no reminder
+cortex secrets expire GITHUB_TOKEN never                            # remove both
+```
+
+- The reminder is off unless you turn it on. Days before: 30, 14, 7, 3 or 1. It needs a date.
+- A `set` without these options keeps the stored date and reminder. A date that has passed is accepted with a warning; one that
+  cannot be read is refused and nothing is written.
+- `cortex secrets list` shows the date and `expires in n days` / `expired n days ago`. In `/secrets`, adding or editing a secret
+  asks for `Expires` and `Set reminder` after the value; on an edit, Enter on an empty value keeps the value.
+- **Where the reminder shows.** One line per due secret, for example `GITHUB_TOKEN expires in 14 days (2027-12-27).`:
+  - `cortex` commands: on stderr when the command ends, only when stderr is a terminal, and never with `--json` or `--quiet`.
+  - `neoncortex` and `fuzzycortex`: a line at start.
+  - the server: a line in its own log at start.
+- **Each step once** per machine user: at the days you chose, then at 7, 3 and 1 day and when it has expired. A server running in
+  the background writes its own log line without using up the step, so you are still told in the CLI or a TUI.
+- The reminder is never part of a model request, a system message, a tool result or a session file, and a command started by the
+  agent's own tools prints none.
+- A locked vault gives no reminder.
+- **An expired secret is still loaded** into the environment as before: the harness does not refuse your own keys because of a date
+  you typed. It is only named as expired.
+- What was shown is kept in `~/.cortex/secrets-reminders.json` (owner-only). It holds secret names, dates and reminder steps,
+  never a value.
+- The two fields are stored in the vault file as clear text beside the encrypted value. An older harness version opens the vault and
+  ignores them, but its `set` on such a secret drops them.
 
 ## What the agent sees
 

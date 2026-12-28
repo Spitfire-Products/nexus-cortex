@@ -44,11 +44,13 @@ __quietWarnings();
 // and tracks them itself (2026-11-16: the child saw them as REAL env, so `secrets exec --only A` passed every key and counted 0 injected).
 let __childEnv = () => process.env;
 try {
-  const { bootstrapEnv, envWithoutVault } = await import('@nexus-cortex/core');
+  const { bootstrapEnv, envWithoutVault, installCliSecretReminder } = await import('@nexus-cortex/core');
   if (typeof envWithoutVault === 'function') __childEnv = () => envWithoutVault(process.env);
   const { fileURLToPath: __f } = await import('node:url');
   const { dirname: __d, resolve: __r } = await import('node:path');
   bootstrapEnv(__r(__d(__f(import.meta.url)), '..')); // bin/.. = the cli package root
+  // secrets that are about to expire: one line each on stderr when the command ends (a terminal only; core decides)
+  if (typeof installCliSecretReminder === 'function') installCliSecretReminder({ argv: process.argv.slice(2) });
 } catch { /* core unresolvable or read-only fs — proceed with shell env */ }
 
 // The headless server's credential (CORTEX_SERVER_TOKEN, or the token file the server keeps per port). Added to every request to the server

@@ -6,6 +6,8 @@
  * synced): secrets grouped by provider with the SPA icons, masked previews, paste-a-key → provider auto-detect (SPA keyPatterns) with a
  * PROVIDER_TYPE name suggestion, edit / delete (confirm) / reveal (on screen only) / bind to an env var / import from ~/.cortex/.env.
  * Values only ever appear inside this dialog — nothing is added to the transcript or the model's context.
+ * After a secret is added or edited: 'Expires' (a date; empty = never) and, with a date, 'Set reminder' (off unless turned on). On an
+ * edit, Enter on an empty value keeps the value and goes to these two fields. The rules live in core (config/secretExpiry.ts).
  * Same look as ModelPickerDialog (bordered box, ↑↓, footer hints). `cortex secrets …` is the headless equivalent.
  */
 import React, { useMemo, useState } from 'react';
@@ -16,6 +18,7 @@ import { Colors } from '@nexus-cortex/cli/dist/themes/colors.js';
 import {
   Vault, openVaultNonInteractive, initVaultDefault, vaultPath, getGlobalEnvPath, parseEnvFile,
   detectProvider, suggestSecretName, providerForName, providerIcon, SECRET_PROVIDERS,
+  planExpiryChange, expiryDateString, expiryLabel, daysUntil, hasExpiry, REMINDER_DAY_CHOICES, DEFAULT_REMINDER_DAYS,
 } from '@nexus-cortex/core';
 
 export interface SecretsDialogProps {
@@ -32,7 +35,8 @@ type Mode =
   | { k: 'pick-type'; value?: string; name?: string; provider: string }
   // "Custom / other" asks for the provider's NAME (2026-11-02: it stored no provider at all — Gemini/Inception/TypeSafe keys came out untagged)
   | { k: 'custom-provider'; value?: string; name?: string }
-  | { k: 'edit'; name: string } | { k: 'delete'; name: string } | { k: 'bind'; name: string } | { k: 'reveal'; name: string };
+  | { k: 'edit'; name: string } | { k: 'delete'; name: string } | { k: 'bind'; name: string } | { k: 'reveal'; name: string }
+  | { k: 'expires'; name: string } | { k: 'remind'; name: string };
 
 const SECRET_NAME = /(_API_KEY|_API_TOKEN|_OAUTH_TOKEN|_TOKEN|_SECRET|_PASSWORD|_ACCESS_KEY)$/;
 const mask = (v: string) => (v.length <= 8 ? '••••' : `${v.slice(0, 4)}…${v.slice(-2)} (${v.length})`);
@@ -47,20 +51,22 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
   const [msg, setMsg] = useState<string>(initial.vault ? `unlocked via ${initial.status.source}` : initial.status.exists ? 'locked' : '');
   const [tick, setTick] = useState(0);
   const [pick, setPick] = useState(0);   // cursor in the provider / type pickers   // re-read the vault after a change
+  const [remindOn, setRemindOn] = useState(false);
+  const [remindDays, setRemindDays] = useState<number>(DEFAULT_REMINDER_DAYS);
   const note = (t: string) => { setMsg(t); onNotice?.(t); };
 
   // Rows: secrets grouped by provider (SPA catalog), each group headed by its icon + name.
   const rows = useMemo(() => {
-    if (!vault) return [] as Array<{ name: string; provider: string; bound: boolean }>;
+    if (!vault) return [] as Array<{ name: string; provider: string; bound: boolean; expiresAt?: number; remindDays?: number }>;
     const bound = new Set(vault.bindings().map((b) => b.secret));
     return vault.names().map((name) => {
       const meta = vault.meta(name);
       const provider = meta?.provider || providerForName(name)?.id || 'custom';
-      return { name, provider, bound: bound.has(name) };
+      return { name, provider, bound: bound.has(name), expiresAt: hasExpiry(meta?.expiresAt) ? meta!.expiresAt : undefined, remindDays: meta?.remindDays };
     }).sort((a, b) => a.provider.localeCompare(b.provider) || a.name.localeCompare(b.name));
   }, [vault, tick]);
   const current = rows[Math.min(sel, Math.max(0, rows.length - 1))];
-  const typing = ['locked', 'add-value', 'add-name', 'edit', 'bind', 'custom-provider'].includes(mode.k);
+  const typing = ['locked', 'add-value', 'add-name', 'edit', 'bind', 'custom-provider', 'expires'].includes(mode.k);
 
   const providerOptions = useMemo(() => [...SECRET_PROVIDERS.filter((p) => p.id !== 'custom').map((p) => ({ id: p.id, label: `${providerIcon(p.id)} ${p.name}` })), { id: 'custom', label: '🔑 Custom / other' }], []);
   const typeOptions = (providerId: string): string[] => {
@@ -69,6 +75,12 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
   };
   const refresh = () => setTick((t) => t + 1);
   const back = () => { setInput(''); setMode({ k: 'list' }); };
+  // The two fields after the value: the date starts as what is stored, so Enter on it changes nothing.
+  const toExpires = (name: string) => {
+    const at = vault?.meta(name)?.expiresAt;
+    setInput(hasExpiry(at) ? expiryDateString(at) : '');
+    setMode({ k: 'expires', name });
+  };
 
   useInput((ch, key) => {
     if (key.escape) { if (mode.k === 'list' || mode.k === 'missing' || mode.k === 'locked') onClose(); else back(); return; }
@@ -77,6 +89,22 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
       return;
     }
     if (mode.k === 'reveal') { back(); return; }
+    if (mode.k === 'remind') {
+      if (ch === ' ') { setRemindOn((on) => !on); return; }
+      if (remindOn && (key.upArrow || key.downArrow)) {
+        setRemindDays((d) => {
+          const choices: readonly number[] = REMINDER_DAY_CHOICES;
+          const i = Math.max(0, choices.indexOf(d));
+          return choices[Math.max(0, Math.min(choices.length - 1, i + (key.upArrow ? -1 : 1)))]!;
+        });
+        return;
+      }
+      if (!key.return || !vault) return;
+      try {
+        if (vault.setExpiry(mode.name, undefined, remindOn ? remindDays : null)) { note(remindOn ? `${mode.name}: reminder ${remindDays} ${remindDays === 1 ? 'day' : 'days'} before` : `${mode.name}: reminder off`); refresh(); }
+      } catch (e) { setMsg(`error: ${(e as Error).message}`); }
+      back(); return;
+    }
     if (mode.k === 'pick-provider' || mode.k === 'pick-type') {
       const opts = mode.k === 'pick-provider' ? providerOptions.map((o) => o.id) : typeOptions(mode.provider);
       if (key.upArrow) { setPick((i) => Math.max(0, i - 1)); return; }
@@ -126,18 +154,29 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
     const v = value.trim();
     try {
       if (mode.k === 'locked') { const opened = Vault.open(v, 'passphrase'); setVault(opened); setInput(''); setMode({ k: 'list' }); setMsg('unlocked with the passphrase'); return; }
-      if (!vault || !v) return;
+      if (!vault) return;
+      if (mode.k === 'expires') {
+        const plan = planExpiryChange(vault.meta(mode.name) ?? {}, { expires: v });
+        if (!plan.ok) { setMsg(plan.error); return; }
+        if (vault.setExpiry(mode.name, plan.expiresAt)) { note(plan.expiresAt === null ? `${mode.name}: never expires` : `${mode.name}: expiry ${expiryDateString(plan.expiresAt)}`); refresh(); }
+        if (plan.warning) setMsg(plan.warning);
+        if (plan.expiresAt === null) { back(); return; }
+        const days = vault.meta(mode.name)?.remindDays;
+        setRemindOn(days !== undefined); setRemindDays(days ?? DEFAULT_REMINDER_DAYS); setInput(''); setMode({ k: 'remind', name: mode.name }); return;
+      }
+      if (mode.k === 'edit' && !v) { toExpires(mode.name); return; }   // keep the value
+      if (!v) return;
       // The name follows the SPA's PROVIDER_TYPE convention with the provider's own first expected secret type (GitHub → GITHUB_TOKEN-style).
       // Pasted value → the provider picker, with the auto-detected provider pre-selected (Enter accepts it); then the type; then the name.
       if (mode.k === 'add-value') { const p = detectProvider(v); const i = providerOptions.findIndex((o) => o.id === (p?.id ?? 'custom')); setPick(Math.max(0, i)); setInput(''); setMode({ k: 'pick-provider', value: v, detected: p?.id ?? null }); return; }
-      if (mode.k === 'add-name') { vault.set(v, mode.value, { ...(mode.provider ? { provider: mode.provider } : {}), ...(mode.type ? { type: mode.type } : {}) }); note(`stored ${v}`); refresh(); back(); return; }
+      if (mode.k === 'add-name') { vault.set(v, mode.value, { ...(mode.provider ? { provider: mode.provider } : {}), ...(mode.type ? { type: mode.type } : {}) }); note(`stored ${v}`); refresh(); toExpires(v); return; }
       if (mode.k === 'custom-provider') {
         // a provider id the catalog does not know: lower-case, letters/digits/-/_ ("TypeSafe AI" → typesafe-ai)
         const id = v.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
         if (!id) { setMsg('type the provider name (e.g. gemini, inception, typesafe)'); return; }
         setPick(0); setInput(''); setMode({ k: 'pick-type', value: mode.value, name: mode.name, provider: id }); return;
       }
-      if (mode.k === 'edit') { vault.set(mode.name, v); note(`updated ${mode.name}`); refresh(); back(); return; }
+      if (mode.k === 'edit') { vault.set(mode.name, v); note(`updated ${mode.name}`); refresh(); toExpires(mode.name); return; }
       if (mode.k === 'bind') { if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v)) { setMsg('env var names: letters, digits and _, not starting with a digit'); return; } vault.bind({ secret: mode.name, envVar: v, scope: 'global' }); note(`bound ${mode.name} → $${v}`); refresh(); back(); return; }
     } catch (e) { setMsg(`error: ${(e as Error).message}`); }
   };
@@ -179,6 +218,10 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
                     <Text dimColor> {mask(vault.get(r.name) ?? '')}</Text>
                     {r.bound && <Text color={Colors.AccentGreen}> ⇢ bound</Text>}
                   </Text>
+                  {r.expiresAt !== undefined && (() => {
+                    const due = daysUntil(r.expiresAt, Date.now()) <= (r.remindDays ?? -1);
+                    return <Text color={due ? Colors.AccentYellow : undefined} dimColor={!due}>{'      '}{expiryLabel(r.expiresAt, Date.now())}{r.remindDays !== undefined ? ` (reminder ${r.remindDays} d)` : ''}</Text>;
+                  })()}
                 </Box>
               );
             })}
@@ -193,6 +236,8 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
                   <Text><Text color={Colors.AccentCyan}>Provider:</Text> {SECRET_PROVIDERS.find((p) => p.id === current.provider)?.name ?? current.provider}</Text>
                   {vault.meta(current.name)?.type && <Text><Text color={Colors.AccentCyan}>Type:</Text> {vault.meta(current.name)!.type}</Text>}
                   <Text><Text color={Colors.AccentCyan}>Updated:</Text> {new Date(vault.meta(current.name)?.updatedAt ?? 0).toLocaleDateString()}</Text>
+                  {current.expiresAt !== undefined && <Text><Text color={Colors.AccentCyan}>Expires:</Text> {expiryDateString(current.expiresAt)}</Text>}
+                  {current.expiresAt !== undefined && <Text><Text color={Colors.AccentCyan}>Reminder:</Text> {current.remindDays !== undefined ? `${current.remindDays} d before` : 'off'}</Text>}
                   {vault.bindings().filter((b) => b.secret === current.name).map((b) => <Text key={b.envVar} color={Colors.AccentGreen}>⇢ ${b.envVar}</Text>)}
                 </>
               ) : <Text dimColor>—</Text>}
@@ -226,14 +271,16 @@ export const SecretsDialog: React.FC<SecretsDialogProps> = ({ onClose, onNotice 
           <Box><Text>Name: </Text><TextInput value={input} onChange={setInput} onSubmit={submit} /></Box>
         </Box>
       )}
-      {mode.k === 'edit' && <Box marginTop={1}><Text>New value for {mode.name}: </Text><TextInput value={input} onChange={setInput} onSubmit={submit} mask="*" /></Box>}
+      {mode.k === 'edit' && <Box marginTop={1}><Text>New value for {mode.name} <Text dimColor>(empty = keep it)</Text>: </Text><TextInput value={input} onChange={setInput} onSubmit={submit} mask="*" /></Box>}
+      {mode.k === 'expires' && <Box marginTop={1}><Text>Expires <Text dimColor>(YYYY-MM-DD, empty = never)</Text>: </Text><TextInput value={input} onChange={setInput} onSubmit={submit} /></Box>}
+      {mode.k === 'remind' && <Box marginTop={1}><Text>Set reminder: <Text color={Colors.AccentCyan}>{remindOn ? `on, ${remindDays} ${remindDays === 1 ? 'day' : 'days'} before` : 'off'}</Text></Text></Box>}
       {mode.k === 'bind' && <Box marginTop={1}><Text>Bind {mode.name} to env var: $</Text><TextInput value={input} onChange={setInput} onSubmit={submit} /></Box>}
       {mode.k === 'delete' && <Box marginTop={1}><Text color={Colors.AccentRed}>Delete {mode.name}? </Text><Text>y = yes, any other key = no</Text></Box>}
       {mode.k === 'reveal' && vault && <Box marginTop={1} flexDirection="column"><Text>{mode.name} = <Text color={Colors.AccentYellow}>{vault.get(mode.name)}</Text></Text><Text dimColor>(shown here only, not in the transcript — any key to hide)</Text></Box>}
 
       {msg !== '' && <Box marginTop={1}><Text dimColor>{msg}</Text></Box>}
       <Box marginTop={1}>
-        <Text dimColor>{mode.k === 'list' ? '↑↓ move • a add • Enter/e edit • r reveal • b bind • p provider/type • d delete • i import .env • Esc close' : (mode.k === 'pick-provider' || mode.k === 'pick-type' ? '↑↓ choose • Enter select • Esc back' : 'Enter confirm • Esc back')}</Text>
+        <Text dimColor>{mode.k === 'list' ? '↑↓ move • a add • Enter/e edit • r reveal • b bind • p provider/type • d delete • i import .env • Esc close' : (mode.k === 'pick-provider' || mode.k === 'pick-type' ? '↑↓ choose • Enter select • Esc back' : mode.k === 'expires' ? 'Enter confirm • Esc leave as it is' : mode.k === 'remind' ? 'Space on/off • ↑↓ days • Enter save • Esc leave as it is' : 'Enter confirm • Esc back')}</Text>
       </Box>
     </Box>
   );

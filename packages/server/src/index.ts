@@ -84,7 +84,7 @@ import { prRouter } from './routes/pr.js';
 import { configRouter } from './routes/config.js';
 
 // Import core library components
-import { createOrchestrator, DEFAULT_SETTINGS, collectEffectiveConfig, resolveServerToken, serverTokenPath, isLoopbackBind, SERVER_TOKEN_ENV, type CortexOrchestrator } from '@nexus-cortex/core';
+import { createOrchestrator, DEFAULT_SETTINGS, collectEffectiveConfig, resolveServerToken, serverTokenPath, isLoopbackBind, SERVER_TOKEN_ENV, logSecretReminders, type CortexOrchestrator } from '@nexus-cortex/core';
 import { SandboxViewServer, TmuxViewServer, SessionPersistence, TmuxManager } from '@nexus-cortex/executors';
 import { resumeHFSpaceIfManaged, pauseHFSpaceIfManaged } from './hfSpaceLifecycle.js';
 
@@ -491,6 +491,9 @@ export class CortexV4Server {
             console.log(chalk.gray(` Idle timeout: ${Math.round(this.idleTimeoutMs / 1000)}s`));
             this.resetIdleTimer();
           }
+
+          // Secrets about to expire: one line each in this log (never a response body).
+          logSecretReminders((line) => console.log(chalk.yellow(line)));
 
           // Resume the HF Space GPU if the chosen model runs on it (non-blocking).
           resumeHFSpaceIfManaged();

@@ -18,6 +18,8 @@ export { applyFeaturePayload, featureAppliedKeys, featurePayloadHash, canonicalJ
 export * from './setupPlan.js';
 
 export * from './secretsVault.js';
+export * from './secretExpiry.js';
+export * from './secretReminders.js';
 export * from './sessionVault.js';
 export * from './sessionRelease.js';
 export * from './approvalSettings.js';

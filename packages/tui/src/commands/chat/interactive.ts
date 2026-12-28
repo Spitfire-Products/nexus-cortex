@@ -28,7 +28,7 @@ import { showModelPicker } from '../../ui/InkModelPicker.js';
 import { showHelpOverlay } from '../../ui/InkHelpOverlay.js';
 import type { ModelDisplayInfo, RetryNotice } from '@nexus-cortex/core';
 import { formatRetryLine } from '@nexus-cortex/core';
-import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown } from '@nexus-cortex/core';
+import { MentorshipConfigService, onboardingLines, shouldShowOnboarding, markOnboardingShown, takeSecretReminderLines } from '@nexus-cortex/core';
 import { InSessionScheduler, installInternalLogFilter, INTERRUPTED_LINE, restoreDraftAfterTurn, type ComposerDraft } from '@nexus-cortex/core';
 import { isModelFacingTool, modelFacingToolLine, modelFacingToolUseIds, askAnything, askDataFromText } from '@nexus-cortex/core';
 import { resolveSessionModel, type Platform } from '@nexus-cortex/cli/dist/themes/colors.js';
@@ -237,6 +237,9 @@ export async function interactiveChat(options: ChatOptions): Promise<void> {
     console.log('');
     markOnboardingShown();
   }
+
+  // Secrets about to expire: one line each, each step once (core decides). Screen only, never part of the conversation.
+  for (const line of takeSecretReminderLines()) console.log(theme.colors.warning(`🔐 ${line}`));
 
   // Show debug status inline if enabled
   if (showDebug) {

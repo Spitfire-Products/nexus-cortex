@@ -2,8 +2,11 @@
  * `cortex secrets` — manage the encrypted secrets vault (~/.cortex/secrets.enc; core config/secretsVault.ts; plan docs/SECRETS_VAULT_PLAN.md).
  * Every action works headless with flags (agents / orchestrators); a person at a terminal gets masked prompts. Values are never taken
  * on the command line (they would show in the process list): a masked prompt, stdin (`--stdin` or a pipe), or `--from-env NAME`.
- *   cortex secrets status | init | unlock | list | set <NAME> | get <NAME> [--reveal] | delete <NAME> | bind <NAME> <ENV_VAR> |
- *                  unbind <ENV_VAR> | import-env [--strip] | exec [--only A,B] -- <command…>
+ *   cortex secrets status | init | unlock | list | set <NAME> [--expires <date|never>] [--remind <days|off>] | get <NAME> [--reveal] |
+ *                  expire <NAME> [<date|never>] [--remind <days|off>] | delete <NAME> | bind <NAME> <ENV_VAR> | unbind <ENV_VAR> |
+ *                  import-env [--strip] | exec [--only A,B] -- <command…>
+ * `expire` changes only the expiry date / reminder: it never asks for or reads a value. The rules and reminders live in core
+ * (config/secretExpiry.ts, config/secretReminders.ts).
  * The interactive menu is `/secrets` inside neoncortex / fuzzycortex.
  */
 import fs from 'fs';
@@ -13,6 +16,7 @@ import {
   Vault, createVault, initVaultDefault, openVaultNonInteractive, vaultPath,
   getGlobalEnvPath, parseEnvFile,
   envWithoutVault,
+  planExpiryChange, expiryListText, expiryDateString, expiryLabel, hasExpiry, UNREADABLE_DATE_MESSAGE, UNREADABLE_DATE_OPTION_MESSAGE,
 } from '@nexus-cortex/core';
 
 const SECRET_NAME = /(_API_KEY|_API_TOKEN|_OAUTH_TOKEN|_TOKEN|_SECRET|_PASSWORD|_ACCESS_KEY)$/;
@@ -37,6 +41,21 @@ async function valueFrom(opts: { stdin?: boolean; fromEnv?: string }, name: stri
   if (opts.stdin || !process.stdin.isTTY) { const v = await readStdin(); if (!v) throw new Error('no value on stdin'); return v; }
   const { value } = await inquirer.prompt<{ value: string }>([{ type: 'password', name: 'value', mask: '*', message: `${name}:`, validate: (v: string) => (v.trim() ? true : 'empty') }]);
   return value.trim();
+}
+
+/** `--expires` / `--remind` (or the `expire` date) against what is stored. Throws the refusal sentence; nothing is written before this. */
+function expiryPlan(current: { expiresAt?: number; remindDays?: number }, expires: string | undefined, remind: string | undefined) {
+  // on the command line "never" is the word: an empty date (an unset shell variable) must not remove one
+  if (expires !== undefined && !expires.trim()) throw new Error(UNREADABLE_DATE_OPTION_MESSAGE);
+  const plan = planExpiryChange(current, { expires, remind });
+  if (!plan.ok) throw new Error(plan.error === UNREADABLE_DATE_MESSAGE ? UNREADABLE_DATE_OPTION_MESSAGE : plan.error);
+  return plan;
+}
+
+/** "expires 2027-12-27 (expires in 365 days), reminder 14 days before" — a date and a number of days, nothing about the value. */
+function expirySummary(expiresAt: number | null | undefined, remindDays: number | null | undefined): string {
+  if (!hasExpiry(expiresAt)) return 'never expires';
+  return `expiry ${expiryDateString(expiresAt)} (${expiryLabel(expiresAt, Date.now())}), ${remindDays ? `reminder ${remindDays} ${remindDays === 1 ? 'day' : 'days'} before` : 'no reminder'}`;
 }
 
 export async function runSecrets(action: string, args: string[], opts: Record<string, any>): Promise<number> {
@@ -75,21 +94,42 @@ export async function runSecrets(action: string, args: string[], opts: Record<st
         const rows = v.names().map((n) => ({ name: n, ...v.meta(n), preview: maskPreview(v.get(n) ?? '') }));
         if (json) { console.log(JSON.stringify({ secrets: rows, bindings: v.bindings() })); return 0; }
         if (!rows.length) { console.log('no secrets yet — `cortex secrets set NAME` or `cortex secrets import-env`'); return 0; }
-        for (const r of rows) console.log(`${r.name.padEnd(32)} ${(r.provider ?? '').padEnd(12)} ${r.preview}`);
+        for (const r of rows) {
+          const expiry = expiryListText(r.expiresAt, r.remindDays, Date.now());   // '' without a date: the row is as before
+          console.log(`${r.name.padEnd(32)} ${(r.provider ?? '').padEnd(12)} ${r.preview}${expiry ? `  ${expiry}` : ''}`);
+        }
         for (const b of v.bindings()) console.log(`  bind ${b.secret} → $${b.envVar}${b.tool ? ` (tool ${b.tool})` : ''}`);
         return 0;
       }
       case 'set': {
-        const name = args[0]; if (!name) throw new Error('usage: cortex secrets set NAME [--provider p] [--type t] [--stdin | --from-env VAR]');
+        const name = args[0]; if (!name) throw new Error('usage: cortex secrets set NAME [--provider p] [--type t] [--stdin | --from-env VAR] [--expires <YYYY-MM-DD|never>] [--remind <days|off>]');
         const v = await openVault();
-        v.set(name, await valueFrom(opts, name), { provider: opts.provider, type: opts.type, category: opts.category, note: opts.note });
-        out(json, { set: name }, `stored ${name}`);
+        // refused BEFORE the value is read or anything is written
+        const plan = opts.expires !== undefined || opts.remind !== undefined ? expiryPlan(v.meta(name) ?? {}, opts.expires, opts.remind) : null;
+        v.set(name, await valueFrom(opts, name), { provider: opts.provider, type: opts.type, category: opts.category, note: opts.note, ...(plan ? { expiresAt: plan.expiresAt, remindDays: plan.remindDays } : {}) });
+        if (plan?.warning) console.error(plan.warning);
+        if (plan) out(json, { set: name, expiresAt: plan.expiresAt, remindDays: plan.remindDays }, `stored ${name}: ${expirySummary(plan.expiresAt, plan.remindDays)}`);
+        else out(json, { set: name }, `stored ${name}`);
         return 0;
       }
       case 'get': {
         const name = args[0]; if (!name) throw new Error('usage: cortex secrets get NAME [--reveal]');
         const v = await openVault(); const val = v.get(name); if (val === null) throw new Error(`no secret ${name}`);
-        out(json, { name, ...(opts.reveal ? { value: val } : { preview: maskPreview(val) }) }, opts.reveal ? val : `${name} = ${maskPreview(val)}  (add --reveal to print it)`);
+        const expiry = expiryListText(v.meta(name)?.expiresAt, v.meta(name)?.remindDays, Date.now());
+        out(json, { name, ...(opts.reveal ? { value: val } : { preview: maskPreview(val) }) }, opts.reveal ? val : `${name} = ${maskPreview(val)}  (add --reveal to print it)${expiry ? `\nexpiry: ${expiry}` : ''}`);
+        return 0;
+      }
+      case 'expire': {
+        const [name, dateArg] = args;
+        const expires: string | undefined = dateArg ?? opts.expires;
+        if (!name || args.length > 2 || (dateArg !== undefined && opts.expires !== undefined) || (expires === undefined && opts.remind === undefined)) {
+          throw new Error('usage: cortex secrets expire NAME <YYYY-MM-DD|never> [--remind <days|off>]  (or only --remind)');
+        }
+        const v = await openVault(); const current = v.meta(name); if (!current) throw new Error(`no secret ${name}`);
+        const plan = expiryPlan(current, expires, opts.remind);
+        v.setExpiry(name, plan.expiresAt, plan.remindDays);   // the encrypted value is not touched
+        if (plan.warning) console.error(plan.warning);
+        out(json, { name, expiresAt: plan.expiresAt, remindDays: plan.remindDays }, `${name}: ${expirySummary(plan.expiresAt, plan.remindDays)}`);
         return 0;
       }
       case 'delete': { const v = await openVault(); const ok = v.delete(args[0] ?? ''); out(json, { deleted: ok }, ok ? `deleted ${args[0]}` : `no secret ${args[0]}`); return ok ? 0 : 1; }
@@ -137,7 +177,7 @@ export async function runSecrets(action: string, args: string[], opts: Record<st
         });
       }
       default:
-        console.error('usage: cortex secrets status|init|unlock|list|set|get|delete|bind|unbind|import-env|exec  (the interactive menu is /secrets in neoncortex)');
+        console.error('usage: cortex secrets status|init|unlock|list|set|get|expire|delete|bind|unbind|import-env|exec  (the interactive menu is /secrets in neoncortex)');
         return 2;
     }
   } catch (e) { out(json, { error: String((e as Error).message) }, `error: ${(e as Error).message}`); return 1; }

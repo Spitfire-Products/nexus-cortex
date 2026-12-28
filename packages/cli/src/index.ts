@@ -539,13 +539,15 @@ permissions
 // _FILE / OS keychain / owner-only key file). Headless-first: every action is a flag; values come from a masked prompt, stdin or --from-env.
 program
   .command('secrets [action] [args...]')
-  .description('Encrypted secrets vault: status | init | unlock | list | set NAME | get NAME | delete NAME | bind NAME ENV_VAR | unbind ENV_VAR | import-env | exec [--only A,B] -- <command…>')
+  .description('Encrypted secrets vault: status | init | unlock | list | set NAME | get NAME | expire NAME <date|never> | delete NAME | bind NAME ENV_VAR | unbind ENV_VAR | import-env | exec [--only A,B] -- <command…>')
   .option('--stdin', 'set: read the value from stdin')
   .option('--from-env <VAR>', 'set: copy the value from this environment variable')
   .option('--provider <id>', 'set: provider id (e.g. deepseek, github)')
   .option('--type <type>', 'set: secret type (api-key, token, password, …)')
   .option('--category <c>', 'set: category')
   .option('--note <text>', 'set: a note')
+  .option('--expires <date>', 'set/expire: expiry date YYYY-MM-DD, or never')
+  .option('--remind <days>', 'set/expire: remind this many days before (30, 14, 7, 3, 1), or off')
   .option('--reveal', 'get: print the value')
   .option('--tool <name>', 'bind/unbind: only for this tool')
   .option('--strip', 'import-env: blank the moved keys in ~/.cortex/.env (backup kept)')
