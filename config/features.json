@@ -1899,6 +1899,15 @@
         "kind": "flag-not-false"
       }
     },
+    "CORTEX_RESEARCH_GATE": {
+      "defaultValue": "off",
+      "rules": [],
+      "meta": {
+        "what": "2026-12-29 (dark): research gate. `shadow` judges each batch of write calls (is the area of the project RED: no file of it read, or no prior-art search naming it?) and records research_gate events in the decision store; it refuses nothing, searches nothing and adds nothing to any request. `on` is accepted and behaves as shadow until the refusal slice. Never in sub-agents, the autoresearch Fixer or a closed tool list; off = no gate object",
+        "group": "Prompt, tools & frame (mostly card-driven — cards win over env)",
+        "kind": "value"
+      }
+    },
     "CORTEX_RESOLVER_WEB_EFFORT": {
       "defaultValue": "(resolver effort)",
       "rules": [],

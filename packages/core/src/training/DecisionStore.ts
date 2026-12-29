@@ -61,6 +61,7 @@ export interface Decision {
 /** Observability event kinds (docs/HARNESS_IMPROVEMENT_BACKLOG.md item 3). */
 export type SteeringEventKind =
   | 'steering_injected'
+  | 'research_gate' // CORTEX_RESEARCH_GATE (dark, shadow): what the gate would have done for one area — detail {action: would_bounce|green|would_pass_red|red|skipped, area?, missing?, files? (basenames), credit?, reason?, ms?}; never a query or a passage
   | 'loop_escalation'
   | 'feature_exposure' // R262 FEATURE PAYLOAD LAYER (2026-10-15): once per session when a feature payload is loaded — detail {featuresHash, applied: [{key, value, source, ruleId, experimentKey, variationId}]}
   | 'second_attempt' // R239 / P4 (2026-10-07): the AttemptController's decision after each attempt {phase:'decision', k, action, remainingFrac, go, why, …} and its selection {phase:'selection', pick, why, attempts}

@@ -11,3 +11,4 @@ export * from './BackgroundProcessRegistry.js';
 export * from './WorkspaceManagerTool.js';
 export * from './CodeExecuteTool.js';
 export * from './SearchToolsTool.js';
+export * from './bashFileAccess.js';

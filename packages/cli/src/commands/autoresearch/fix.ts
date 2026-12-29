@@ -45,6 +45,7 @@ export async function autoResearchFix(options: AutoResearchFixOptions): Promise<
   if (options.maxIterations) process.env.MAX_TOOL_ITERATIONS = options.maxIterations;
   process.env.MCP_AUTO_INJECT = process.env.MCP_AUTO_INJECT ?? 'false';
   process.env.MODEL_ROUTER_RECORD = 'false';
+  process.env.CORTEX_RESEARCH_GATE = 'off'; // the Fixer edits a candidate worktree on its own: no research gate
 
   try {
     const orchestrator = await createOrchestrator({

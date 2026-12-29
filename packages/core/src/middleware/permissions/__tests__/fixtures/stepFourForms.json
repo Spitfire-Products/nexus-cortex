@@ -1,0 +1,430 @@
+{
+ "V1 the third look's lines": {
+  "free": [],
+  "ask": [
+   "dig x=~",
+   "dig x=~+",
+   "dig x=~-",
+   "dig x=~root",
+   "dig x=a:~",
+   "dig x=~/a",
+   "dig @ns.example.com x=~+",
+   "nslookup x=~",
+   "nslookup x=~+ ns.example.com",
+   "ping -c 1 x=~",
+   "ping -c 1 x=~+",
+   "ping -c 1 x=~/a",
+   "traceroute x=~",
+   "traceroute x=~+"
+  ]
+ },
+ "V1 ping, traceroute, dig, nslookup left the list: every position asks": {
+  "free": [],
+  "ask": [
+   "ping",
+   "ping localhost",
+   "ping -c 1 localhost",
+   "ping -c1 -n -q example.invalid",
+   "traceroute",
+   "traceroute localhost",
+   "traceroute -n 127.0.0.1",
+   "dig",
+   "dig example.invalid",
+   "dig example.invalid +short",
+   "dig -x 127.0.0.1",
+   "nslookup",
+   "nslookup example.invalid",
+   "nslookup -type=mx example.invalid",
+   "ls | ping -c 1 localhost",
+   "ping -c 1 localhost | head -1",
+   "ls && dig example.invalid",
+   "dig example.invalid || ls",
+   "pwd; nslookup example.invalid",
+   "pwd\ntraceroute localhost",
+   "time ping -c 1 localhost",
+   "timeout 5 dig example.invalid",
+   "timeout 2s nslookup example.invalid",
+   "time timeout 5 traceroute localhost",
+   "ping -c 1 localhost 2>/dev/null",
+   "dig example.invalid > /dev/null",
+   "nslookup < hosts.txt",
+   "nslookup <<< example.invalid",
+   "\"ping\" -c 1 localhost",
+   "'dig' example.invalid",
+   "\\traceroute localhost",
+   "cd /tmp && ping -c 1 localhost"
+  ]
+ },
+ "V2 env: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "env x=~",
+   "env a:~",
+   "env x=~+"
+  ]
+ },
+ "V2 find: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "find x=~",
+   "find . -name a:~",
+   "find . -path x=~+/y"
+  ]
+ },
+ "V2 sed: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "sed s=~+/=x= f",
+   "sed -n p x=~",
+   "sed -n p f y=a:~/x"
+  ]
+ },
+ "V2 sort: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "sort x=~",
+   "sort f a:~",
+   "sort -n x=~-"
+  ]
+ },
+ "V2 uniq: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "uniq x=~",
+   "uniq -c a:~",
+   "uniq x=~root"
+  ]
+ },
+ "V2 tree: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "tree x=~",
+   "tree -L 2 a:~",
+   "tree x=a:~/x"
+  ]
+ },
+ "V2 file: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "file x=~",
+   "file -b a:~",
+   "file x=~+"
+  ]
+ },
+ "V2 date: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "date '+%F=~'",
+   "date -d x=~",
+   "date -r a:~/x"
+  ]
+ },
+ "V2 hostname: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "hostname x=~",
+   "hostname -f a:~",
+   "hostname x=~+"
+  ]
+ },
+ "V2 history: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "history x=~",
+   "history 5 a:~",
+   "history x=~-"
+  ]
+ },
+ "V2 less: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "less x=~",
+   "less -N a:~",
+   "less x=~-"
+  ]
+ },
+ "V2 more: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "more x=~",
+   "more -N a:~",
+   "more x=~user"
+  ]
+ },
+ "V2 arch: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "arch x=~",
+   "arch a:~",
+   "arch x=~+"
+  ]
+ },
+ "V2 rg: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "rg x=~",
+   "rg foo a:~",
+   "rg -n foo x=~+"
+  ]
+ },
+ "V2 node: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "node --check x=~",
+   "node --check a:~",
+   "node --check x=~+/y.js"
+  ]
+ },
+ "V2 npm --version: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "npm --version x=~",
+   "npm --version a:~",
+   "npm --version x=~+"
+  ]
+ },
+ "V2 python --version: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "python --version x=~",
+   "python --version a:~",
+   "python --version x=~+"
+  ]
+ },
+ "V2 npm list: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "npm list 'react@=~1.2'",
+   "npm list react@=~1",
+   "npm list x=~+"
+  ]
+ },
+ "V2 npm view: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "npm view 'react@=~1.2' version",
+   "npm view react@=~1",
+   "npm view react x=~"
+  ]
+ },
+ "V2 npm search: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "npm search x=~",
+   "npm search a:~",
+   "npm search x=a:~/x"
+  ]
+ },
+ "V2 tsc: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "tsc --noEmit x=~",
+   "tsc --noEmit -p x=~",
+   "tsc --noEmit a:~/x.ts"
+  ]
+ },
+ "V2 yq: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "yq . x=~",
+   "yq -o=~ . f",
+   "yq . a:~"
+  ]
+ },
+ "V2 git status: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git status x=~",
+   "git status -- a:~",
+   "git status x=~+"
+  ]
+ },
+ "V2 git log: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git log x=~",
+   "git log --grep=a:~b",
+   "git log -- x=~-"
+  ]
+ },
+ "V2 git diff: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git diff x=~",
+   "git diff --no-index a:~ f",
+   "git diff x=~root"
+  ]
+ },
+ "V2 git show: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git show x=~",
+   "git show HEAD:~/x",
+   "git show x=a:~/x"
+  ]
+ },
+ "V2 git blame: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git blame x=~",
+   "git blame -- a:~",
+   "git blame x=~+"
+  ]
+ },
+ "V2 git describe: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git describe x=~",
+   "git describe --match=~",
+   "git describe a:~"
+  ]
+ },
+ "V2 git ls-files: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git ls-files x=~",
+   "git ls-files a:~",
+   "git ls-files x=~-"
+  ]
+ },
+ "V2 git ls-tree: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git ls-tree HEAD x=~",
+   "git ls-tree HEAD a:~",
+   "git ls-tree x=~+"
+  ]
+ },
+ "V2 git shortlog: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git shortlog x=~",
+   "git shortlog a:~",
+   "git shortlog x=~user"
+  ]
+ },
+ "V2 git rev-parse: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git rev-parse x=~",
+   "git rev-parse a:~",
+   "git rev-parse x=~+"
+  ]
+ },
+ "V2 git for-each-ref: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git for-each-ref x=~",
+   "git for-each-ref --format=~",
+   "git for-each-ref a:~"
+  ]
+ },
+ "V2 git config --get: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git config --get user.name x=~",
+   "git config --get --default=~ a.b",
+   "git config --get a:~"
+  ]
+ },
+ "V2 git cat-file: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git cat-file -p x=~",
+   "git cat-file -p HEAD:~/x",
+   "git cat-file -t x=~+"
+  ]
+ },
+ "V2 git grep: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git grep x=~",
+   "git grep foo -- a:~",
+   "git grep -n x=a:~/x"
+  ]
+ },
+ "V2 git ls-remote: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git ls-remote origin x=~",
+   "git ls-remote --sort=~ origin",
+   "git ls-remote origin a:~"
+  ]
+ },
+ "V2 git branch: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git branch x=~",
+   "git branch --list a:~",
+   "git branch -a x=~+"
+  ]
+ },
+ "V2 git tag: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git tag x=~",
+   "git tag -l a:~",
+   "git tag -n x=~-"
+  ]
+ },
+ "V2 git remote: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git remote show x=~",
+   "git remote get-url a:~",
+   "git remote -v x=~+"
+  ]
+ },
+ "V2 git reflog: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git reflog show x=~",
+   "git reflog show a:~",
+   "git reflog show main x=~+"
+  ]
+ },
+ "V2 git symbolic-ref: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git symbolic-ref x=~",
+   "git symbolic-ref --short a:~",
+   "git symbolic-ref -q x=~+"
+  ]
+ },
+ "V2 git config --list: a tilde after = or : asks": {
+  "free": [],
+  "ask": [
+   "git config --list x=~",
+   "git config --list a:~",
+   "git config --list x=~+"
+  ]
+ },
+ "V2 a leading tilde on an unrestricted command stays prompt-free": {
+  "free": [
+   "cat ~/notes.txt",
+   "ls ~/projects",
+   "ls -la ~/projects",
+   "head -n 5 ~/notes.txt",
+   "tail ~/log.txt",
+   "grep -n foo ~/notes.txt",
+   "wc -l ~/notes.txt",
+   "du -sh ~/projects",
+   "stat ~/notes.txt",
+   "cd ~/projects && ls"
+  ],
+  "ask": []
+ },
+ "V2 a tilde that is not after = or : changes nothing, and unrestricted commands take any": {
+  "free": [
+   "git log --oneline HEAD~3..HEAD",
+   "git diff HEAD~1",
+   "git show HEAD~2:README.md",
+   "find ~/projects -name x",
+   "sort ~/notes.txt",
+   "sed -n 1p ~/notes.txt",
+   "ls a~b",
+   "echo x=~"
+  ],
+  "ask": []
+ }
+}

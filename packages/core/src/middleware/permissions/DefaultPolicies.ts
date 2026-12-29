@@ -11,7 +11,7 @@
  */
 
 import type { PermissionPolicy } from '../contracts/MiddlewareContracts.js';
-import { analyzeBashCommand, splitShellSegments } from './bashCommandView.js';
+import { recognise, type ShellCommand, type ShellWord } from './shellGrammar.js';
 import * as path from 'node:path';
 import { resolveDesktop } from '../../config/localDesktop.js';
 import { isMcpWriteToolName, mcpWriteToolReason } from './mcpWriteTools.js';
@@ -37,15 +37,408 @@ export function nativeAutomationCategory(cmd: string): string | undefined {
 }
 
 /** The orient scripts the harness itself ships (CORTEX_ROOT/.cortex/orient, CORTEX_ROOT/docs/prompts/orient-scaffold.sh). */
-export function isShippedOrientCommand(cmd: string, env: NodeJS.ProcessEnv = process.env): boolean {
+function shippedOrientPaths(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
   const root = (env.CORTEX_ROOT ?? '').trim();
-  if (!root) return false;
-  const shipped = new Set([path.join(root, '.cortex', 'orient'), path.join(root, 'docs', 'prompts', 'orient-scaffold.sh')]);
+  return new Set(root ? [path.join(root, '.cortex', 'orient'), path.join(root, 'docs', 'prompts', 'orient-scaffold.sh')] : []);
+}
+
+/** A line that is exactly the call of a shipped orient script (the policy itself judges the call by its words, inside a chain too). */
+export function isShippedOrientCommand(cmd: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const shipped = shippedOrientPaths(env);
+  if (shipped.size === 0) return false;
   // The designed FIRST action of the narrow frame must never wait on a prompt (operator 2026-12-10). Accepted shapes, all read-only: `sh` or `bash`,
   // the shipped path (optionally quoted), an optional stderr fold or drop (`2>&1`, `2>/dev/null`), and an optional single trim through `head` / `tail`
   // (`-N`, `-n N`, `-c N`). Anything compound (`;`, `&&`, a second pipe, a redirect to a file, substitution) still asks.
   const m = /^(?:sh|bash)\s+(['"]?)([^'"\s;&|<>$`]+)\1(?:\s+2>(?:&1|\/dev\/null))?(?:\s*\|\s*(?:head|tail)(?:\s+-[nc])?(?:\s+-?\d+)?)?$/.exec(cmd.trim());
   return !!m && shipped.has(path.normalize(m[2]!));
+}
+
+/**
+ * ---- Which commands may run without asking, judged on their WORDS (round PERM-G) ----
+ *
+ * `shellGrammar.ts` says whether a line is inside the grammar and what the words of each command are. Here a command is safe when its
+ * first word(s) are on the list and, where the command can also write, run a program or reach further, when its arguments are one of the
+ * ALLOWED forms. The rules say what is allowed; an argument nobody thought of asks.
+ *
+ * The same line may run on Linux (GNU tools) or macOS (BSD tools). Where the two read an option list or a script differently, only what BOTH
+ * read the same way is allowed. The main difference: BSD stops reading options at the first operand, so there a later `-x` is a file name.
+ */
+const SAFE_COMMANDS: readonly (readonly string[])[] = [
+  'ls', 'dir',                              // list files
+  'pwd', 'whoami', 'id', 'echo',
+  'cat', 'head', 'tail', 'less', 'more',    // read files
+  'grep', 'egrep', 'fgrep', 'rg',           // search
+  'find', 'locate',
+  'which', 'whereis', 'type',
+  'env', 'printenv',
+  'date', 'uptime', 'hostname', 'uname', 'arch',
+  'df', 'du', 'ps', 'top', 'htop', 'history',
+  'wc', 'sort', 'uniq', 'diff', 'cmp', 'stat', 'file', 'tree',
+  'git status', 'git log', 'git diff', 'git show', 'git branch', 'git remote', 'git tag', 'git reflog', 'git blame', 'git describe',
+  'git ls-files', 'git ls-tree', 'git grep', 'git config --list', 'git config --get', 'git rev-parse', 'git symbolic-ref', 'git for-each-ref',
+  'git cat-file', 'git shortlog', 'git count-objects', 'git verify-commit', 'git verify-tag', 'git check-ignore', 'git check-attr',
+  'git ls-remote',
+  'npm list', 'npm view', 'npm search',
+  // 2026-12-11 (operator go): `npm run <script>` / `npm test` and the test runners (vitest, jest, mocha) are NOT here — they execute
+  // whatever the project's package.json / test files say. `eslint` and `prettier` left too (2026-12-29): they load project configuration.
+  'node --version', 'npm --version', 'python --version', 'node --check',
+  'tsc',                                    // only with --noEmit
+  'jq', 'yq', 'sed',
+  'cd',
+  // `sqlite3` and `awk` are not here (2026-12-29): both run programs of their own language, and two rounds of rules on their arguments each let a
+  // line through that wrote or ran something. `git fetch --dry-run` is not here either: it downloads objects.
+  // `ping`, `traceroute`, `dig` and `nslookup` are not here: they send their words over the network.
+  // `curl` is not here: the blacklist names every curl line. `time` and `timeout` are not commands of their own: they are peeled below.
+].map((entry) => entry.split(' '));
+
+type ArgumentRule = (args: ShellWord[], command: ShellCommand) => boolean;
+
+const isOption = (w: ShellWord): boolean => w.v.startsWith('-') && w.v !== '-';
+/**
+ * The final value of this word is not known: it may be, or turn into, an option, or bash puts a directory path into it (a `~` after `=` or `:`
+ * is expanded in an argument that reads like an assignment). A command with argument rules then asks.
+ */
+const unknownWord = (w: ShellWord): boolean => w.expands || w.leadGlob || (w.glob && w.v.startsWith('-')) || /[=:]~/.test(w.v);
+const noGlob = (args: ShellWord[]): boolean => !args.some((w) => w.glob);
+/** Every option is one of the allowed ones; other words are free. */
+const options = (allowed: RegExp): ArgumentRule => (args) => args.every((w) => !isOption(w) || allowed.test(w.v));
+/** Every word (options and operands alike) is one of the allowed ones. */
+const onlyWords = (allowed: RegExp): ArgumentRule => (args) => args.every((w) => allowed.test(w.v));
+/** A long option that is, or abbreviates, one of `names` (git and GNU accept any unambiguous prefix). */
+const abbreviates = (v: string, names: readonly string[]): boolean => {
+  if (!v.startsWith('--') || v.length < 3) return false;
+  const given = v.slice(2).split('=')[0]!;
+  return names.some((name) => name.startsWith(given));
+};
+const hasShort = (v: string, letter: string): boolean => /^-[^-]/.test(v) && v.includes(letter, 1);
+
+// -- find: the tests and the printing actions; nothing that runs, deletes or writes a file ------------------------------------------------
+const FIND_WORDS = new Set([
+  '-H', '-L', '-P', '-E', '-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex', '-regextype', '-lname',
+  '-ilname', '-type', '-xtype', '-size', '-empty', '-mtime', '-mmin', '-atime', '-amin', '-ctime', '-cmin', '-newer', '-anewer', '-cnewer',
+  '-used', '-maxdepth', '-mindepth', '-depth', '-mount', '-xdev', '-follow', '-prune', '-quit', '-print', '-print0', '-printf', '-ls',
+  '-perm', '-user', '-group', '-uid', '-gid', '-nouser', '-nogroup', '-readable', '-writable', '-executable', '-links', '-inum',
+  '-samefile', '-fstype', '-context', '-not', '-a', '-o', '-and', '-or', '-true', '-false', '-daystart', '-noleaf', '-warn', '-nowarn',
+  '-ignore_readdir_race', '-noignore_readdir_race',
+]);
+/** `-7`, `-10k` (a value), `-u+x` (a mode), `-newermt`, `-O3`. */
+const FIND_VALUE = /^-(?:\d+[A-Za-z]?|[ugoa]*[+=][rwxXstugoa,+=]*|newer[aBcm][aBcmt]|O[0-3])$/;
+const findRule: ArgumentRule = (args) => args.every((w) => !isOption(w) || FIND_WORDS.has(w.v) || FIND_VALUE.test(w.v));
+
+// -- sed: named options only, and a script made of print / delete / quit commands and s/// y/// whose flags cannot write or run -----------
+/**
+ * A `[...]` that GNU and BSD end at the same place. A `]` right after `[` or `[^` is a member; then POSIX classes, ordinary characters, and a
+ * backslash before anything but `[` `]` (BSD takes it as a member, GNU as an escape: both step over the next character).
+ */
+const SED_BRACKET = /\[(?:\^\]|\]|\^(?!\])|(?![\]^]))(?:\[:[a-z]+:\]|\\[^[\]\n]|[^[\]\\\n])*\]/y;
+
+/**
+ * Reads one part of an address or of s/// y/// and returns where the text goes on, or -1. BSD keeps a delimiter inside `[ ]` as a member,
+ * GNU ends the part there: such a line is refused.
+ */
+function sedPart(src: string, i: number, delimiter: string, brackets: boolean): number {
+  while (i < src.length) {
+    const c = src[i]!;
+    if (c === delimiter) return i + 1;
+    if (c === '\n') return -1;
+    if (c === '\\') { i += 2; continue; }
+    if (c === '[' && brackets) {
+      SED_BRACKET.lastIndex = i;
+      const bracket = SED_BRACKET.exec(src)?.[0];
+      if (!bracket || bracket.includes(delimiter)) return -1;
+      i += bracket.length;
+      continue;
+    }
+    i++;
+  }
+  return -1;
+}
+
+/** One sed script. A single pass: anything it does not know is a no, and every `{` has its `}` in the same script. */
+function sedScriptReadsOnly(src: string): boolean {
+  let i = 0;
+  let depth = 0;
+  const length = src.length;
+  const at = (): string => src[i] ?? '';
+  const skip = (): void => { while (i < length && ' \t;\n'.includes(src[i]!)) i++; };
+  const address = (): boolean => {
+    if (at() === '$') { i++; return true; }
+    if (/\d/.test(at())) { while (/\d/.test(at())) i++; return true; }
+    if (at() !== '/') return true;                                   // no address
+    i = sedPart(src, i + 1, '/', true);
+    if (i < 0) return false;
+    while (at() === 'I' || at() === 'M') i++;
+    return true;
+  };
+  /** After a command or a `}`: the end, or a separator. */
+  const ended = (): boolean => {
+    while (at() === ' ' || at() === '\t') i++;
+    return i >= length || ';\n}'.includes(src[i]!);
+  };
+  skip();
+  while (i < length) {
+    if (at() === '}') {
+      i++;
+      if (--depth < 0 || !ended()) return false;
+      skip();
+      continue;
+    }
+    if (!address()) return false;
+    if (at() === ',') {
+      i++;
+      if (at() === '+' || at() === '~') i++;
+      if (!address()) return false;
+    }
+    while (at() === ' ' || at() === '!') i++;
+    const c = at();
+    if (c === '{') { depth++; i++; skip(); continue; }
+    if (c === 's' || c === 'y') {
+      const delimiter = src[i + 1];
+      if (!delimiter || '\\\n[]'.includes(delimiter) || delimiter.charCodeAt(0) > 126) return false;
+      // the pattern of s/// and both lists of y/// may hold a `[`; the replacement of s/// takes it literally
+      i = sedPart(src, i + 2, delimiter, true);
+      if (i < 0) return false;
+      i = sedPart(src, i, delimiter, c === 'y');
+      if (i < 0) return false;
+      while (/[gpiImM0-9]/.test(at())) i++;                          // never `w file` or `e`
+    } else if (c !== '' && 'pdqnNDPGhHgxlz='.includes(c)) {
+      i++;
+      while (/[ \d]/.test(at())) i++;
+    } else return false;
+    if (!ended()) return false;
+    skip();
+  }
+  return depth === 0;
+}
+
+const SED_FLAGS = /^(?:-[nErszu]+|--quiet|--silent|--regexp-extended|--posix|--null-data|--separate|--unbuffered)$/;
+const sedRule: ArgumentRule = (args) => {
+  const scripts: ShellWord[] = [];
+  let i = 0;
+  // options stand before the first operand: BSD reads nothing after it as an option, so `sed 'w out' -e p f` runs `w out` there
+  for (; i < args.length && isOption(args[i]!); i++) {
+    const w = args[i]!;
+    if (/^-[nErszu]*e$/.test(w.v) || w.v === '--expression') {
+      const script = args[++i];
+      if (!script) return false;
+      scripts.push(script);
+    } else if (w.v.startsWith('--expression=')) scripts.push({ ...w, v: w.v.slice('--expression='.length) });
+    else if (!SED_FLAGS.test(w.v)) return false;
+  }
+  if (scripts.length === 0) {                                         // no -e: the first operand is the script
+    const script = args[i++];
+    if (!script) return false;
+    scripts.push(script);
+  }
+  // a globbed script would be replaced by a file name
+  return !args.slice(i).some(isOption) && scripts.every((w) => !w.glob && sedScriptReadsOnly(w.v));
+};
+
+// -- the smaller ones -----------------------------------------------------------------------------------------------------------------
+const uniqRule: ArgumentRule = (args) => {
+  if (!noGlob(args)) return false;                                    // a glob can give a second operand, and that one is WRITTEN
+  let i = 0;
+  // options before the first operand only: for BSD `uniq in -c` writes a file named `-c`
+  for (; i < args.length && isOption(args[i]!); i++) {
+    const v = args[i]!.v;
+    if (/^-[fsw]$/.test(v) && /^\d+$/.test(args[i + 1]?.v ?? '')) { i++; continue; }
+    if (!/^(?:-[cduiDz]+|-[fsw]\d+|-\d+|--(?:count|repeated|unique|ignore-case))$/.test(v)) return false;
+  }
+  return args.length - i <= 1 && !args.slice(i).some(isOption);
+};
+
+const dateRule: ArgumentRule = (args) => {
+  if (!noGlob(args)) return false;
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]!.v;
+    if (v === '-d' || v === '--date' || v === '-r') {
+      const value = args[++i]?.v;
+      // BSD `-d` is not a date but the kernel's daylight saving setting, a number
+      if (value === undefined || (v !== '-r' && /^\s*[+-]?\d+$/.test(value))) return false;
+      continue;
+    }
+    // a bare operand SETS the clock
+    if (!/^(?:\+[^]*|-u|-R|-I(?:date|hours|minutes|seconds|ns)?|--iso-8601(?:=[a-z]+)?|--utc|--universal|--rfc-email|--rfc-822|--rfc-2822|--rfc-3339=[^]*|--date=[^]*|--reference=[^]*)$/.test(v)) return false;
+  }
+  return true;
+};
+
+const GIT_LONG_REFUSED = ['output', 'upload-pack', 'receive-pack', 'exec', 'open-files-in-pager', 'ext-diff', 'textconv', 'paginate'];
+/** git commands that only print, unless an option writes a file or names a program to run. */
+const gitRead: ArgumentRule = (args) => args.every((w) => !abbreviates(w.v, GIT_LONG_REFUSED));
+/** `transport::address` runs a git-remote-<transport> program. */
+const noTransportHelper = (args: ShellWord[]): boolean => !args.some((w) => w.v.includes('::'));
+
+// `git branch <name>` and `git tag <name>` create a ref, and an option that takes a separate value (`--format`, `--sort`) takes the listing
+// flag behind it as that value. So: listing flags that take no value, and no other word.
+const GIT_BRANCH_LIST_FLAGS: ReadonlySet<string> = new Set(
+  ['-a', '-r', '-v', '-vv', '--all', '--remotes', '--verbose', '--show-current', '--list', '-l', '--no-color']);
+const GIT_TAG_LIST_FLAGS: ReadonlySet<string> = new Set(['-l', '--list', '-n']);
+const exactly = (flags: ReadonlySet<string>): ArgumentRule => (args) => args.every((w) => flags.has(w.v));
+
+/** A configured remote's NAME: no `:` (URL, scp form, transport helper), no `/` and no leading dot (a path). */
+const REMOTE_NAME = /^[A-Za-z0-9_][\w.-]*$/;
+/** `git remote` in its listing forms: the list, `show [-n] [name]`, `get-url [--push] [--all] name`. */
+const gitRemoteRule: ArgumentRule = (args) => {
+  if (!noGlob(args)) return false;
+  let i = 0;
+  while (args[i]?.v === '-v' || args[i]?.v === '--verbose') i++;
+  if (i === args.length) return true;
+  const form = args[i]!.v;
+  const rest = args.slice(i + 1);
+  const names = rest.filter((w) => !isOption(w));
+  if (names.length > 1 || !names.every((w) => REMOTE_NAME.test(w.v))) return false;
+  if (form === 'show') return rest.every((w) => !isOption(w) || w.v === '-n');
+  return form === 'get-url' && names.length === 1 && rest.every((w) => !isOption(w) || /^--(?:push|all)$/.test(w.v));
+};
+
+/** `git ls-remote [options] [name [pattern...]]`; never `-o` (sends text) or `--upload-pack` (runs a program). */
+const gitLsRemoteRule: ArgumentRule = (args) => {
+  if (!noGlob(args) || !noTransportHelper(args)) return false;
+  const operands = args.filter((w) => !isOption(w));
+  return (operands.length === 0 || REMOTE_NAME.test(operands[0]!.v)) && operands.every((w) => !w.v.startsWith('~'))
+    && args.every((w) => !isOption(w) || /^(?:-[hbtq]+|--(?:heads|branches|tags|refs|quiet|exit-code|get-url|symref|sort=[^]*))$/.test(w.v));
+};
+
+// -- npm list / view / search: named options; operands are registry packages and field names -------------------------------------------
+// npm takes ANY configuration as an option (`--git=<program>`, `--registry`, `--userconfig`, `--cache`, `--logs-dir`), also abbreviated.
+/** `name` or `@scope/name`, with an optional version, range or tag. Never a URL, a path, a `git+` / `file:` / `user/repo` spec. */
+const NPM_SPEC = /^(?:@[A-Za-z0-9][\w.-]*\/)?[A-Za-z0-9][\w.-]*(?:@(?:[A-Za-z][\w.-]*|[\^~<>=]*v?\d[\w.+^~<>=|* -]*|\*))?$/;
+const NPM_FIELD = /^[A-Za-z_][\w.-]*(?:\[[\w.-]*\][\w.-]*)*$/;
+const NPM_TERM = /^(?:@[A-Za-z0-9][\w.-]*\/|@)?[A-Za-z0-9][\w.@ -]*$/;
+const npmRule = (option: RegExp, operand: (v: string, n: number) => boolean): ArgumentRule => (args) => {
+  if (!noGlob(args)) return false;
+  let n = 0;
+  for (let i = 0; i < args.length; i++) {
+    const v = args[i]!.v;
+    if (v === '--depth' && option.test('--depth=0') && /^\d+$/.test(args[i + 1]?.v ?? '')) { i++; continue; }
+    if (isOption(args[i]!)) { if (!option.test(v)) return false; }
+    else if (/\.(?:tgz|tar|tar\.gz)$/i.test(v) || !operand(v, n++)) return false;      // npm reads a tarball name as a file
+  }
+  return true;
+};
+const npmListRule = npmRule(
+  /^(?:-[aglps]|--(?:all|global|json|long|parseable|silent|link|prod|production|dev|package-lock-only|workspaces|unicode|no-unicode|no-color|depth=\d+|(?:omit|include)=(?:prod|dev|optional|peer)))$/,
+  (v) => NPM_SPEC.test(v));
+const npmViewRule = npmRule(/^(?:-[glps]|--(?:global|json|long|parseable|silent|workspaces|no-color))$/,
+  (v, n) => (n === 0 ? NPM_SPEC : NPM_FIELD).test(v));
+const npmSearchRule = npmRule(/^(?:-[lps]|--(?:json|long|parseable|silent|no-description|no-color|searchlimit=\d+))$/,
+  (v) => NPM_TERM.test(v));
+
+// -- git config --get: named reading options; a name and at most one value pattern ----------------------------------------------------
+const CONFIG_GET_OPTION = /^(?:-z|--(?:global|local|system|worktree|includes|no-includes|show-origin|show-scope|name-only|null|all|fixed-value|bool|int|bool-or-int|path|expiry-date|type=(?:bool|int|bool-or-int|path|expiry-date|color)|default=[^]*))$/;
+
+// -- tsc: a type check only, with option values read as values ------------------------------------------------------------------------
+const tscRule: ArgumentRule = (args) => {
+  if (!noGlob(args)) return false;
+  let noEmit = false;
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!;
+    if (w.v === '-p' || w.v === '--project') {
+      const value = args[++i];                                        // `-p --noEmit` names a project "--noEmit" and emits
+      if (!value || isOption(value) || value.v.startsWith('@')) return false;
+    } else if (w.v === '--noEmit') noEmit = true;
+    else if (isOption(w)) { if (!/^--(?:pretty|strict|skipLibCheck)$/.test(w.v)) return false; }
+    // `@file` reads more options from a file, and `--noEmit false` emits
+    else if (w.v.startsWith('@') || w.v === 'false' || w.v === 'null') return false;
+  }
+  return noEmit;
+};
+
+const pagerRule: ArgumentRule = (args) => args.every((w) => (!isOption(w) && !w.v.startsWith('+')) || /^-[NSRFXinMmsgG]+$/.test(w.v));
+
+/** These read their keys from standard input: a fed one takes orders (htop: `k` then Enter sends a signal). */
+const TAKES_KEYSTROKES: ReadonlySet<string> = new Set(['top', 'htop']);
+
+/** A command not named here takes any arguments. A command named here asks as soon as one of its words is not known. */
+const ARGUMENT_RULES: Readonly<Record<string, ArgumentRule>> = {
+  env: (args) => args.length === 0,                                    // `env X=1 cmd` runs cmd
+  find: findRule,
+  sed: sedRule,
+  sort: (args) => args.every((w) => !isOption(w)
+    || /^(?:-[bdfghiMnRrVcCmsuz]*(?:[kt][^]*)?|--(?:reverse|numeric-sort|human-numeric-sort|general-numeric-sort|month-sort|version-sort|unique|ignore-case|ignore-leading-blanks|dictionary-order|zero-terminated|merge|check|stable|(?:key|field-separator)(?:=[^]*)?))$/.test(w.v)),
+  uniq: uniqRule,
+  // `-o` writes a file and so does `-R` (it writes 00Tree.html files)
+  tree: options(/^(?:-[adfFghilnpqrstuvxACDJNQSUX]*(?:[ILP]\d*)?|--(?:dirsfirst|filesfirst|noreport|du|si|prune|gitignore|matchdirs|ignore-case|inodes|device|info|metafirst|(?:filelimit|charset|sort)(?:=[^]*)?))$/),
+  file: options(/^(?:-[bihLkNsrpz0nE]+|--(?:brief|mime|mime-type|mime-encoding|dereference|no-dereference|keep-going|no-pad))$/),   // never -C
+  date: dateRule,
+  hostname: onlyWords(/^(?:-[fsiIdA]+|--(?:fqdn|long|short|ip-address|all-ip-addresses|all-fqdns|domain))$/),                    // a name SETS it
+  history: onlyWords(/^\d+$/),
+  less: pagerRule,
+  more: pagerRule,                                                     // on macOS `more` is `less` (it takes -o <log> and +!command)
+  arch: (args) => args.length === 0,                                   // the macOS one RUNS a program
+  rg: (args) => !args.some((w) => abbreviates(w.v, ['pre', 'hostname-bin'])),
+  node: (args) => (args.length === 1 && args[0]!.v === '--version') || (args.length === 2 && args[0]!.v === '--check' && !args[1]!.v.startsWith('-') && noGlob(args)),
+  'npm --version': (args) => args.length === 0,
+  'python --version': (args) => args.length === 0,
+  'npm list': npmListRule,
+  'npm view': npmViewRule,
+  'npm search': npmSearchRule,
+  tsc: tscRule,
+  // never -i / --inplace, -s / --split-exp, --from-file or a --security-* switch
+  yq: (args) => noGlob(args) && args.every((w) => !isOption(w)
+    || /^(?:-[rceCMPjnNy]+|-[op](?:=[^]*)?|--(?:yaml-output|no-doc|no-colors|unwrapScalar|exit-status|raw-output|compact-output|(?:output-format|input-format)(?:=[^]*)?))$/.test(w.v)),
+  'git status': gitRead, 'git log': gitRead, 'git diff': gitRead, 'git show': gitRead, 'git blame': gitRead, 'git describe': gitRead,
+  'git ls-files': gitRead, 'git ls-tree': gitRead, 'git shortlog': gitRead, 'git rev-parse': gitRead, 'git for-each-ref': gitRead,
+  'git config --get': (args) => noGlob(args) && args.every((w) => !isOption(w) || CONFIG_GET_OPTION.test(w.v))
+    && args.filter((w) => !isOption(w)).length <= 2,
+  'git cat-file': (args, command) => gitRead(args, command) && !args.some((w) => abbreviates(w.v, ['filters'])),
+  'git grep': (args, command) => gitRead(args, command) && !args.some((w) => hasShort(w.v, 'O')),
+  'git ls-remote': gitLsRemoteRule,
+  'git branch': exactly(GIT_BRANCH_LIST_FLAGS),
+  'git tag': exactly(GIT_TAG_LIST_FLAGS),
+  'git remote': gitRemoteRule,
+  // the subcommand is the first argument: `expire`, `delete`, `drop` and `write` change the reflog
+  'git reflog': (args, command) => noGlob(args) && gitRead(args, command)
+    && (/^(?:show|list|exists)$/.test(args[0]?.v ?? '') || args.every((w) => isOption(w) || /^\d+$/.test(w.v))),
+  // a second operand WRITES the ref
+  'git symbolic-ref': (args) => noGlob(args) && args.filter((w) => !isOption(w)).length <= 1
+    && args.every((w) => !isOption(w) || /^(?:-q|--quiet|--short|--recurse|--no-recurse)$/.test(w.v)),
+  'git config --list': onlyWords(/^(?:-z|--(?:global|local|system|worktree|show-origin|show-scope|name-only|includes|no-includes|null))$/),
+};
+
+const isLiteral = (w: ShellWord | undefined): w is ShellWord => !!w && !w.expands && !w.glob;
+
+/** One simple command of a recognised line. */
+function commandIsSafe(command: ShellCommand, shipped: ReadonlySet<string>): boolean {
+  let words = command.words;
+  // `time` and `timeout N` run what follows them: judge that, not the wrapper.
+  for (let n = 0; n < 3; n++) {
+    const head = words[0];
+    if (!isLiteral(head)) break;
+    if (head.v === 'time' && words.length > 1) { words = words.slice(1); continue; }
+    if (head.v === 'timeout') {
+      let k = 1;
+      while (isLiteral(words[k]) && /^--?[\w-]+(?:=\S+)?$/.test(words[k]!.v)) k++;
+      if (isLiteral(words[k]) && /^\d+(?:\.\d+)?[smhd]?$/.test(words[k]!.v) && words.length > k + 1) { words = words.slice(k + 1); continue; }
+    }
+    break;
+  }
+  // The shipped orient script may be one command of a chain: the designed first action must not wait on a prompt (operator 2026-12-10).
+  if (words.length === 2 && isLiteral(words[0]) && isLiteral(words[1]) && /^(?:sh|bash)$/.test(words[0].v) && shipped.has(path.normalize(words[1].v))) return true;
+
+  let entry: readonly string[] | undefined;
+  for (const e of SAFE_COMMANDS) {
+    if (e.every((part, i) => isLiteral(words[i]) && words[i]!.v === part) && e.length > (entry?.length ?? 0)) entry = e;
+  }
+  if (!entry) return false;
+  const full = entry.join(' ');
+  if (command.fed && TAKES_KEYSTROKES.has(full)) return false;
+  const key = Object.hasOwn(ARGUMENT_RULES, full) ? full : entry[0]!;
+  if (!Object.hasOwn(ARGUMENT_RULES, key)) return true;
+  const args = words.slice(key.split(' ').length);
+  return !args.some(unknownWord) && ARGUMENT_RULES[key]!(args, command);
+}
+
+/**
+ * May this line run without asking? Only when the WHOLE line is inside the grammar, writes no file, and EVERY command of it is safe.
+ * (`cd x && <anything>` used to run because it merely started with a safe command.)
+ */
+function isPromptFreeLine(command: unknown): boolean {
+  const line = recognise(command);
+  if (!line.ok || line.write) return false;
+  const shipped = shippedOrientPaths();
+  return line.commands.every((c) => commandIsSafe(c, shipped));
 }
 
 /**
@@ -102,135 +495,8 @@ export const whitelistPolicy: PermissionPolicy = {
 
     // Safe bash commands - ALWAYS allowed for research without prompts
     if (context.toolName === 'Bash') {
-      const cmd = (context.toolInput?.command || '').trim();
-
-      // Read-only commands that are always safe
-      const safeReadCommands = [
-        'ls', 'dir',           // List files
-        'pwd',                 // Print working directory
-        'whoami', 'id',        // User info
-        'echo',                // Print text
-        'cat', 'head', 'tail', 'less', 'more',  // Read files
-        'grep', 'egrep', 'fgrep', 'rg',         // Search
-        'find', 'locate',      // Find files
-        'which', 'whereis', 'type',  // Locate commands
-        'env', 'printenv',     // Environment
-        'date', 'uptime', 'hostname',  // System info
-        'uname', 'arch',       // System info
-        'df', 'du',            // Disk usage
-        'ps', 'top', 'htop',   // Process info
-        'history',             // Command history
-        'wc', 'sort', 'uniq',  // Text processing
-        'diff', 'cmp',         // File comparison
-        'stat', 'file',        // File info
-        'tree',                // Directory tree
-
-        // Git read-only operations (comprehensive list)
-        'git status',          // Status (all variants: --porcelain, --short, etc.)
-        'git log',             // Commit history (all variants)
-        'git diff',            // Show changes (staged, unstaged, commits)
-        'git show',            // Show commits, objects
-        'git branch',          // List branches
-        'git remote',          // List remotes
-        'git tag',             // List tags
-        'git reflog',          // Reference logs
-        'git blame',           // Show who changed lines
-        'git describe',        // Describe commits
-        'git ls-files',        // List tracked files
-        'git ls-tree',         // List tree objects
-        'git grep',            // Search repository
-        'git config --list',   // View config
-        'git config --get',    // Get config value
-        'git rev-parse',       // Parse revisions
-        'git symbolic-ref',    // Read symbolic refs
-        'git for-each-ref',    // Iterate refs
-        'git cat-file',        // View objects
-        'git shortlog',        // Summarize commits
-        'git count-objects',   // Count objects
-        'git verify-commit',   // Verify commits
-        'git verify-tag',      // Verify tags
-        'git check-ignore',    // Check gitignore
-        'git check-attr',      // Check attributes
-        'git ls-remote',       // List remote references
-        'git fetch --dry-run', // Dry-run fetch
-        'npm list', 'npm view', 'npm search',             // NPM read ops
-        // 2026-12-11 (operator go): `npm run <script>` / `npm test` and the test runners (vitest, jest, mocha) are NOT here any more —
-        // they execute whatever the project's package.json / test files say, so they ask like any other program run.
-        'node --version', 'npm --version', 'python --version',  // Version info
-        'node --check',        // Syntax check only (`node -e` runs arbitrary code — it asks since 2026-12-11)
-        'tsc', 'tsc --noEmit',      // TypeScript check (no output)
-        'eslint', 'prettier',       // Linting/formatting (check mode)
-        'sqlite3',             // Database queries — only when nothing in the line can write or run a program (checked below)
-        'jq', 'yq',            // JSON/YAML processing
-        'awk', 'sed',          // Text processing — only when reading (awk system()/pipes/file output and sed -i are checked below)
-        'curl -I', 'curl --head',  // HEAD requests only
-        'ping', 'traceroute', 'dig', 'nslookup',  // Network diagnostics (read-only)
-        'timeout',             // Command wrapper
-        'time',                // Command timing
-        'cd' // Change directory (safe)
-      ];
-
-      // Heredoc/redirect-aware structural analysis (2026-08-22). The old rule
-      // here was `cmd.match(/[<>]/)` — ANY angle bracket (every heredoc, every
-      // `2>/dev/null`, a `<` in a quoted string) ejected the command from the
-      // whitelist. Built when models were unreliable with heredocs; the
-      // narrow-door program showed they no longer are. Now: only a REAL file
-      // write (`>`/`>>` to a non-sink target) leaves the whitelist — as a
-      // graylist WRITE (parity with the Write tool), not a hard ejection.
-      // Stdin feeds (`<`), heredocs (`<<`), and null sinks stay whitelistable;
-      // matching runs on the heredoc-body-free view (bodies are data).
-      const structure = analyzeBashCommand(cmd);
-      if (structure.hasFileWriteRedirect) {
-        return { allowed: true }; // A write — pass-through to graylist
-      }
-      const matchText = structure.view.trim();
-
-      // 2026-11-13 (operator's fuzzycortex run): the harness's OWN shipped orient script (the prompt tells the model to run it first) asked
-      // for Bash approval every session. Exactly `sh <shipped path>` (optionally `2>&1` and `| head [-n] N`) is whitelisted; a project's
-      // own ./.cortex/orient stays behind approval — that one is arbitrary project code.
-      if (isShippedOrientCommand(matchText)) {
-        return { allowed: true, tier: 'whitelist' };
-      }
-
-      // 2026-12-10: a line is safe only when EVERY simple command in it is. The old rule also accepted a whole line that merely STARTED
-      // with a safe command, so `cd x && <anything>` (and `echo ok; <anything>`) ran without a prompt — in the functional pass a model
-      // used exactly that to run `nexus-librarian add` after the user had answered No to the same write through the tool. The split is
-      // quote-aware (`grep "a|b" f` is one command); command / process substitution is text that runs outside any segment, so it asks.
-      const { segments, hasSubstitution } = splitShellSegments(matchText);
-      const isSafeSegment = (segment: string): boolean => {
-        // Strip stdin/heredoc operator tails so `sort < file` / `cat <<'EOF'` match on their command head.
-        let t = segment.replace(/\s*<<?-?\s*.*$/, '').trim();
-        if (!t) return true; // pure operator remnant
-        // The shipped orient script may be one command of a chain (`sh <orient> 2>&1 | head -60; echo ---; ls -la dir`): the designed
-        // first action must not wait on a prompt (operator 2026-12-10), and every other command of the chain is still checked here.
-        if (isShippedOrientCommand(t)) return true;
-        // Wrappers run whatever follows them: judge the wrapped command, not the wrapper.
-        for (let i = 0; i < 3; i++) {
-          const w = /^(?:time|timeout(?:\s+-{1,2}[\w-]+(?:=\S+)?)*\s+\d+(?:\.\d+)?[smhd]?)\s+(.+)$/.exec(t);
-          if (!w) break;
-          t = w[1]!.trim();
-        }
-        if (!safeReadCommands.some((safe) => t === safe || t.startsWith(safe + ' '))) return false;
-        // Safe readers that turn into runners or writers with these arguments.
-        if (/^env\s/.test(t)) return false;                                              // `env X=1 cmd` runs cmd
-        if (/^find\s/.test(t) && /\s-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)\b/.test(t)) return false;
-        if (/^sed\s/.test(t) && /\s(?:-[a-zA-Z]*i|--in-place)/.test(t)) return false;      // edits the file in place
-        if (/^(?:time|timeout)\b/.test(t)) return false;                                  // a wrapper with nothing recognisable behind it
-        // 2026-12-11: awk and sqlite3 were safe by name alone. awk can run programs (system(), `cmd | getline`, print | "cmd"), write
-        // files (print > "f") and load a script file (-f, -i inplace); sqlite3 can change the database and shell out (.shell, .system,
-        // .output, .import, …). They stay prompt-free only for plain reads.
-        if (/^awk\s/.test(t) && /system\s*\(|\|\s*(?:getline|["&])|["')]\s*\|\s*getline|>>|>\s*"|\s-f\s|\s--file\b|\s-i\s|\s--include\b|\s-e\s|\s--source\b|\s-l\s|\s--load\b/.test(t)) return false;
-        if (/^sqlite3(?:\s|$)/.test(t)) {
-          if (/\b(?:insert|update|delete|drop|create|alter|replace|attach|detach|vacuum|reindex|analyze|begin|commit|rollback|savepoint|load_extension|writefile|edit)\b/i.test(t)) return false;
-          if (/\bpragma\b[^;"']*=/i.test(t) || /\bpragma\s+\w+\s*\(/i.test(t)) return false;
-          if (/(?:^|[\s"';])\.(?:shell|system|output|once|import|backup|save|restore|read|load|open|excel|clone|dump|log|trace|cd|archive|ar|recover|www|expert|session|testcase)\b/i.test(t)) return false;
-          if (/\s-(?:init|cmd)\b/.test(t)) return false;                                   // runs a file / an arbitrary dot-command first
-        }
-        return true;
-      };
-      const allPartsAreSafe = !hasSubstitution && segments.length > 0 && segments.every(isSafeSegment);
-
-      if (allPartsAreSafe) {
+      // A persistent session types the text into whatever runs in that pane, and on Windows `cmd.exe` reads it, not bash: never prompt-free.
+      if (!context.toolInput?.persistentSession && process.platform !== 'win32' && isPromptFreeLine(context.toolInput?.command)) {
         return {
           allowed: true,
           tier: 'whitelist', // Explicit approval - stop evaluating further policies
@@ -369,9 +635,14 @@ export const blacklistPolicy: PermissionPolicy = {
   enabled: true,
 
   evaluate: async (context) => {
+    // The text the two Bash checks read: the raw command, and the same with backslash-newlines joined (the shell joins them before it
+    // reads words). No view with parts left out: a mistake in cutting text can only lose a warning.
+    const command = context.toolName === 'Bash' ? context.toolInput?.command : undefined;
+    const cmd: string = typeof command === 'string' ? command : '';
+    const texts = cmd.includes('\\\n') ? [cmd, cmd.split('\\\n').join('')] : [cmd];
+
     // Dangerous bash commands
     if (context.toolName === 'Bash') {
-      const cmd = context.toolInput?.command || '';
       const dangerousPatterns = [
         'rm -rf',
         'rm -fr',
@@ -400,17 +671,12 @@ export const blacklistPolicy: PermissionPolicy = {
         'killall',
       ];
 
-      // Heredoc bodies are DATA unless fed to an interpreter that executes
-      // stdin (2026-08-22): `cat > deploy.sh <<EOF` containing `rm -rf ./dist`
-      // is a WRITE of text, not an execution — scan the body-free view.
-      // `bash <<EOF` DOES execute its body — scan the full command.
-      const bl = analyzeBashCommand(cmd);
-      const scanText = bl.interpreterFed ? cmd : bl.view;
-      const isDangerous = dangerousPatterns.some((pattern) => scanText.includes(pattern));
+      // A heredoc body is scanned too: a file-writing line that names a listed word then asks with this warning instead of the plain one.
+      const isDangerous = dangerousPatterns.some((pattern) => texts.some((text) => text.includes(pattern)));
 
       // Native automation (see nativeAutomationCategory): scan the FULL command — a heredoc that writes a script and runs it in the same
       // call is how the M2 session posted its CGEvent.
-      const native = nativeAutomationCategory(cmd);
+      const native = texts.map(nativeAutomationCategory).find(Boolean);
       // 11-14 (macbook step 5b): it used to pass once the desktop surface was ON — then Bash screencapture/osascript reached the screen
       // around the desktop tool's stop latch, failsafe and audit. It ALWAYS asks now; with the surface on the prompt names the tool to use.
       if (native && !resolveDesktop().using) {   // desktop surface enabled = the user's consent (operator 11-14)
@@ -461,15 +727,14 @@ export const blacklistPolicy: PermissionPolicy = {
     //   - Suppressing output to /dev/null (2>/dev/null, >/dev/null, &>/dev/null) — a
     //     standard null sink, not a real file modification
     if (context.toolName === 'Bash') {
-      const cmd = context.toolInput?.command || '';
-
       // Match any redirect (`>` or `>>`, with or without a preceding `2`/`&` and optional space)
       // that targets a sensitive system path. Explicitly exclude /dev/null.
       // Examples matched:   `> /etc/passwd`, `>>/dev/sda`, `2>>/sys/...`, `&>/proc/x`
       // Examples NOT matched: `cat /etc/os-release`, `2>/dev/null`, `>/dev/null`, `&>/dev/null`
-      const sensitiveWriteRegex = /(?:^|\s)[0-9&]?\s*>>?\s*(\/etc\/|\/sys\/|\/proc\/|\/bin\/|\/sbin\/|\/usr\/bin\/|\/usr\/sbin\/|\/dev\/(?!null\b))/;
+      // The context before the `>` is looked BEHIND, so a long run of blanks is read once (the old form took seconds on one).
+      const sensitiveWriteRegex = /(?<=^|\s|^[0-9&]|\s[0-9&])>>?\s*(?:\/etc\/|\/sys\/|\/proc\/|\/bin\/|\/sbin\/|\/usr\/bin\/|\/usr\/sbin\/|\/dev\/(?!null\b))/;
 
-      if (sensitiveWriteRegex.test(cmd)) {
+      if (texts.some((text) => sensitiveWriteRegex.test(text))) {
         return {
           allowed: false,
           reason: 'System modification via Bash requires approval',

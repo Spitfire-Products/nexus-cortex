@@ -128,7 +128,8 @@ import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
 import { applyWorkRecall, noteToolCall as noteWorkRecallToolCall, setWorkRecallPrompt, WorkRecallState, workRecallEnabled, workRecallStepText } from '../recall/workRecall.js';
-import { recallForPrompt, recallInjectedDetail, recallSkippedDetail, RecallSession, recallMaxInjections, recallMinScore, warmRecall } from '../recall/promptRecall.js';
+import { recallForPrompt, recallInjectedDetail, recallSkippedDetail, RecallSession, recallMaxInjections, recallMinScore, warmRecall, stripMachineText } from '../recall/promptRecall.js';
+import { ResearchGateShadow, researchGateMode, type ShellReadParser } from './researchGate.js';
 import { projectLibraryAutoGate, runProjectLibraryAuto, mcpLibraryCaller, librarySlotSearch, librarySlotTimeoutMs, libraryDirHash, projectLibrarySection, dataSourceNames, LIBRARIAN_SERVER, LibrarySlotGuard, type LibraryCaller } from '../config/projectLibrary.js';
 import { librarianMode } from '../config/localLibrarian.js';
 import { resolveOntology } from '../config/localOntology.js';
@@ -3146,6 +3147,7 @@ export class CortexOrchestrator {
     const ev = new TurnEvidence(); // per-turn evidence for the EndTurn gates (shared module, 4.91.0)
     this.taskStartMs = Date.now(); // HB-JUDGE-GROUNDING delta anchor
     this.refusals.reset(); // a refusal count is per turn (orchestrator/refusalPolicy.ts)
+    this.researchGateTurnStart(); // CORTEX_RESEARCH_GATE (dark): nothing when off
     this.liftPlanText = '';         // 4.107.0: a new task has no plan yet
     this.visionHandoffsThisTurn = 0;
     let endTurnNudges = 0;
@@ -5757,6 +5759,7 @@ export class CortexOrchestrator {
     const ev = new TurnEvidence(); // 4.91.0: per-turn evidence for the EndTurn gates (streaming)
     this.taskStartMs = Date.now(); // HB-JUDGE-GROUNDING delta anchor
     this.refusals.reset(); // a refusal count is per turn (orchestrator/refusalPolicy.ts)
+    this.researchGateTurnStart(); // CORTEX_RESEARCH_GATE (dark): nothing when off
     this.visionHandoffsThisTurn = 0;
     let streamEndTurnNudges = 0;
     let pendingGateRequest = false; // Stage-1: a reminder was appended; run one continuation with NO tool batch
@@ -7976,6 +7979,10 @@ export class CortexOrchestrator {
     // Store project path
     this.config.projectPath = projectPath;
 
+    // CORTEX_RESEARCH_GATE (dark): the ledger of the resumed session is what its stored transcript shows.
+    this.researchGate = undefined;
+    await this.researchGateFor()?.rebuild(messages);
+
     // Update executor registry
     this.executorRegistry.updateConfig({
       sessionId,
@@ -8533,6 +8540,7 @@ export class CortexOrchestrator {
    * appended, the boundary carries its text so a resume still hands the model its memory.
    */
   private async persistCompactBoundary(i: { mode: 'proactive' | 'model_switch'; kept: any[]; droppedCount: number; reminder: { id: string; text: string; appended: boolean } | null; tokensBefore: number; tokensAfter: number }): Promise<void> {
+    this.researchGateFor()?.compaction(); // what was read is gone from the context
     if (!this.currentSessionId) return;
     try {
       const record = buildCompactBoundaryRecord({
@@ -13483,6 +13491,7 @@ export class CortexOrchestrator {
         projectDir: this.config.projectPath,
         // Engagement evidence banked per session (bench doctrine: an arm that cannot show its treatment fired is a second control). NO content: names, scores, sizes.
         onChosen: (hits, chars, mode, warm, ms, library) => {
+          this.researchGateFor()?.engineSearch(stripMachineText(flattenPromptText(content)).replace(/\s+/g, ' ').slice(0, 500), hits.length);
           const store = this.getDecisionStore();
           if (!store) return;
           void store.recordEvent({ sessionId: this.currentSessionId ?? 'unknown', kind: 'steering_injected', detail: recallInjectedDetail(hits, chars, mode, warm, ms, library) as any }).catch(() => {});
@@ -13550,6 +13559,54 @@ export class CortexOrchestrator {
     return toolFactory.getAllTools().find((t) => normalizeToolName(t.name) === n)?.name ?? name;
   }
 
+  private researchGate: ResearchGateShadow | undefined;
+  private researchGateSession = '';
+
+  /**
+   * CORTEX_RESEARCH_GATE (shadow): this session's gate, made on first use. Undefined, and nothing at all happens, when the lever is off, in a
+   * sub-agent, with a closed tool list, or with no decision store to record into. It never changes what a loop sends, returns or stores.
+   */
+  private researchGateFor(): ResearchGateShadow | undefined {
+    if (researchGateMode(process.env) === 'off') return undefined;
+    if (this.closedTools || agentDepth() > 0 || process.env.CORTEX_SUBAGENT === '1') return undefined;
+    const sessionId = this.currentSessionId || 'unknown';
+    if (this.researchGate && this.researchGateSession === sessionId) return this.researchGate;
+    if (!this.isRecordingEnabled() && !this.isLookupEnabled()) return undefined;
+    try {
+      // The gate's own writer on the same file: opening the shared `decisionStore` earlier than the session would makes other events appear
+      // that are otherwise not recorded (the wall ladder writes only when the store is already open).
+      let store: DecisionStore | undefined;
+      this.researchGate = new ResearchGateShadow({
+        projectPath: this.config.projectPath || this.config.workingDirectory || process.cwd(),
+        record: (detail) => { void (store ??= new DecisionStore(this.decisionsStorePath())).recordEvent({ sessionId, kind: 'research_gate', detail }).catch(() => {}); },
+        loadParser: async () => ((await import('@nexus-cortex/executors')) as { parseBashFileAccess?: ShellReadParser }).parseBashFileAccess,
+      });
+      this.researchGateSession = sessionId;
+      return this.researchGate;
+    } catch { return undefined; }
+  }
+
+  private researchGateTurnStart(): void {
+    const gate = this.researchGateFor();
+    if (!gate) return;
+    gate.beginTurn();
+    if (workRecallEnabled(process.env)) gate.notWired('engine: not wired (work recall)');
+  }
+
+  /** The calls of a batch that will really run: a format-rejected batch runs nothing; a plan-field reject, an armed loop block or the tool
+   *  profile (the first request's orient step) stops its call. */
+  private callsThatWillRun<T extends { id: string; name: string }>(calls: T[]): T[] {
+    if (this.pendingFormatReject) return [];
+    let loopBlocked = this.loopBlockTool;
+    return calls.filter((c) => {
+      if (this.pendingPlanFieldRejects.has(c.id)) return false;
+      if (loopBlocked && c.name === loopBlocked) { loopBlocked = null; return false; }
+      if (/^(?:bash|read|write|edit|multiedit|notebookedit)$/.test(normalizeToolName(c.name))
+        && !isToolAllowedByProfile(c.name, (n) => toolFactory.getTool(n)?.discoveryTier, this.effectiveGuardProfile())) return false;
+      return true;
+    });
+  }
+
   /**
    * handleToolCalls wrapped in PreToolUse / PostToolUse. Without tool hooks (and no queued context) this IS handleToolCalls.
    * PreToolUse runs for every call of the batch before the batch executes; a block (exit 2) returns stderr as that call's error result.
@@ -13565,7 +13622,11 @@ export class CortexOrchestrator {
     if (this.closedTools) return this.runClosedCalls(toolUseBlocks, signal);
     const pre = this.hooks.has('PreToolUse');
     const post = this.hooks.has('PostToolUse');
-    if (!pre && !post && !this.hooks.hasPending()) return this.handleToolCalls(toolUseBlocks, signal, structuredOutputState);
+    const gate = this.researchGateFor(); // shadow: judges the batch before it runs and reads its results; changes neither
+    const execute = (calls: typeof toolUseBlocks) => (gate
+      ? gate.around(this.callsThatWillRun(calls), () => this.handleToolCalls(calls, signal, structuredOutputState))
+      : this.handleToolCalls(calls, signal, structuredOutputState));
+    if (!pre && !post && !this.hooks.hasPending()) return execute(toolUseBlocks);
     const blocked: Array<{ tool_use_id: string; tool_name: string; content: string; is_error?: boolean; metadata?: any }> = [];
     const allowed: typeof toolUseBlocks = [];
     for (const b of toolUseBlocks) {
@@ -13579,7 +13640,7 @@ export class CortexOrchestrator {
       }
       allowed.push(b);
     }
-    const ran = allowed.length ? await this.handleToolCalls(allowed, signal, structuredOutputState) : [];
+    const ran = allowed.length ? await execute(allowed) : [];
     if (post) {
       for (const r of ran) {
         const block = allowed.find((b) => b.id === r.tool_use_id);

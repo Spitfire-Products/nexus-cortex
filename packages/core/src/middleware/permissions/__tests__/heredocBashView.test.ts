@@ -70,10 +70,10 @@ describe('analyzeBashCommand (heredoc/redirect structural view)', () => {
 });
 
 describe('whitelistPolicy with heredocs', () => {
-  it('whitelists a stdin-only heredoc on a safe command', async () => {
+  it('does not whitelist a heredoc, on a safe command either (2026-12-29: no heredoc is prompt-free)', async () => {
     const d = await whitelistPolicy.evaluate(ctx("cat <<'EOF'\nhello world\nEOF"));
-    expect(d.tier).toBe('whitelist');
-    expect(d.allowed).toBe(true);
+    expect(d.tier).not.toBe('whitelist');
+    expect(d.allowed).toBe(true); // pass-through, graylist decides
   });
 
   it('passes a heredoc WRITE through to graylist (not whitelisted)', async () => {
@@ -94,10 +94,11 @@ describe('whitelistPolicy with heredocs', () => {
 });
 
 describe('blacklistPolicy heredoc-body exclusion', () => {
-  it('does NOT flag dangerous text inside a non-interpreter heredoc body', async () => {
+  it('flags dangerous text inside a heredoc body too (2026-12-29: the raw text is scanned; the line asks with the warning)', async () => {
     const d = await blacklistPolicy.evaluate(
       ctx("cat > deploy.sh <<'EOF'\nrm -rf ./dist\nEOF"));
-    expect(d.allowed).toBe(true); // pass-through — writing text is not executing it
+    expect(d.allowed).toBe(false);
+    expect(d.tier).toBe('blacklist');
   });
 
   it('STILL flags dangerous text fed to an interpreter', async () => {

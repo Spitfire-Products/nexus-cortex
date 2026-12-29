@@ -56,8 +56,8 @@ describe('Bash whitelist judges every command of a line', () => {
   });
   it('read-only lines still run without a prompt', async () => {
     for (const cmd of ['cd /tmp/x && cat a.txt; echo done', 'grep -rn "a|b" src | head -20', "grep -E 'x;y&&z' f | sort | uniq -c", 'ls -la 2>&1 | head',
-      'find . -name "*.ts" 2>/dev/null | wc -l', 'timeout 10 ls -la', 'time git status', "awk '{print $1}' f.txt", 'env | sort', "sed -n '1,20p' f.txt",
-      "cat <<'EOF'\nrm -rf nothing\nEOF"]) expect(await tier(cmd), cmd).toBe('whitelist');
+      'find . -name "*.ts" 2>/dev/null | wc -l', 'timeout 10 ls -la', 'time git status', 'env | sort', "sed -n '1,20p' f.txt"]) expect(await tier(cmd), cmd).toBe('whitelist');
+    expect(await tier("cat <<'EOF'\nrm -rf nothing\nEOF")).toBeUndefined();   // 2026-12-29: no heredoc is prompt-free
   });
   it('the shipped orient call may be one command of a read-only chain, and only of a read-only chain', async () => {
     expect(await tier(`sh ${ORIENT} 2>&1 | head -60; echo "---"; ls -la /tmp/x/extra 2>&1 | head -20`)).toBe('whitelist');
@@ -71,15 +71,15 @@ describe('Bash whitelist judges every command of a line', () => {
       'vitest run src/a.test.ts', 'jest', 'mocha test/', 'cd pkg && npm test', 'timeout 60 npm run build']) expect(await tier(cmd), cmd).toBeUndefined();
     for (const cmd of ['node --check src/a.js', 'node --version', 'npm list --depth=0', 'npm view left-pad version', 'tsc --noEmit']) expect(await tier(cmd), cmd).toBe('whitelist');
   });
-  it('2026-12-11: awk stays prompt-free only for plain reads', async () => {
+  it('2026-12-29: awk is not on the list, a plain read asks too', async () => {
     for (const cmd of ["awk '{print $1}' f.txt", "awk -F, '$3 == 5 {print $2}' data.csv", "awk 'NR==1,NR==20' f | sort", "ps aux | awk '$3 != 0 {n++} END {print n}'",
-      "awk -v n=3 'NR<=n' f"]) expect(await tier(cmd), cmd).toBe('whitelist');
+      "awk -v n=3 'NR<=n' f"]) expect(await tier(cmd), cmd).toBeUndefined();
     for (const cmd of [`awk 'BEGIN{system("rm x")}'`, `awk '{print > "out.txt"}' f`, `awk '{print >> "out.txt"}' f`, `awk '{print | "sh"}' f`, `awk 'BEGIN{"id" | getline x; print x}'`,
       'awk -f prog.awk f', "awk -i inplace '{print}' f"]) expect(await tier(cmd), cmd).toBeUndefined();
   });
-  it('2026-12-11: sqlite3 stays prompt-free only for read-only queries', async () => {
+  it('2026-12-29: sqlite3 is not on the list, a read-only query asks too', async () => {
     for (const cmd of ['sqlite3 app.db "select count(*) from orders"', "sqlite3 -readonly app.db 'SELECT name FROM sqlite_master'", 'sqlite3 app.db ".tables"', 'sqlite3 app.db ".schema orders"',
-      'sqlite3 -header -csv app.db "select * from t limit 5" | head', 'sqlite3 app.db "pragma table_info(orders)" | wc -l'].slice(0, 5)) expect(await tier(cmd), cmd).toBe('whitelist');
+      'sqlite3 -header -csv app.db "select * from t limit 5" | head', 'sqlite3 app.db "pragma table_info(orders)" | wc -l']) expect(await tier(cmd), cmd).toBeUndefined();
     for (const cmd of ['sqlite3 app.db "delete from orders"', 'sqlite3 app.db "UPDATE t SET a=1"', "sqlite3 app.db 'drop table t'", 'sqlite3 app.db "insert into t values (1)"',
       'sqlite3 app.db ".shell rm x"', 'sqlite3 app.db ".output /tmp/o" "select 1"', 'sqlite3 app.db ".import f.csv t"', 'sqlite3 app.db "pragma journal_mode=wal"',
       'sqlite3 app.db "attach \'other.db\' as o"', 'sqlite3 -cmd ".shell id" app.db "select 1"', 'sqlite3 app.db ".dump"']) expect(await tier(cmd), cmd).toBeUndefined();

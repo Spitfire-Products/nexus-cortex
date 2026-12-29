@@ -197,6 +197,7 @@ const CONFIG_ENTRIES: Record<string, RuntimeConfigEntry> = {
   CORTEX_STANDING_RULES_FILE:     { tier: 'env' },
   CORTEX_STANDING_RULES_COOLDOWN: { tier: 'env' },
   CORTEX_RECALL:                  { tier: 'env' },
+  CORTEX_RESEARCH_GATE:           { tier: 'env' },
   CORTEX_RECALL_MAX:              { tier: 'env' },
   CORTEX_RECALL_MIN_SCORE:        { tier: 'env' },
   CORTEX_RECALL_LIBRARY_TIMEOUT_MS: { tier: 'env' },
