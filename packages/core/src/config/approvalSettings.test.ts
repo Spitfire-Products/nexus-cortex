@@ -2,7 +2,7 @@
  * The starting auto-approve mode (operator 2026-11-14): set in the USER's ~/.cortex/config.json, decided once in the library,
  * the same for every surface and both turn routes. Temp CORTEX_HOME — never the real ~/.cortex.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -92,14 +92,28 @@ describe('the orchestrator starts from it (one state for sendMessage and streamM
     Object.defineProperty(process.stdout, 'isTTY', { value: v, configurable: true });
   };
   const prev = { i: process.stdin.isTTY, o: process.stdout.isTTY };
-  afterEach(() => {
+  // A real orchestrator logs while it starts (registries, MCP). These cases used to leave it running: a line that arrived after the file's
+  // worker had closed failed the whole CI job with "Closing rpc while onUserConsoleLog was pending" although every test passed (12-29,
+  // twice in a row before 4.142.4). So: the console is quiet for these cases, and every orchestrator made here is cleaned up before the
+  // file-level afterEach removes its folders.
+  const made: Array<{ cleanup(): Promise<void> }> = [];
+  beforeEach(() => {
+    for (const k of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, k).mockImplementation(() => undefined);
+  });
+  afterEach(async () => {
+    await Promise.all(made.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    vi.restoreAllMocks();
     Object.defineProperty(process.stdin, 'isTTY', { value: prev.i, configurable: true });
     Object.defineProperty(process.stdout, 'isTTY', { value: prev.o, configurable: true });
   });
-  const make = (surface?: string) => createOrchestrator({
-    defaultModelId: 'claude-haiku-4-5', projectPath: project, storageDir: path.join(project, '.cortex/sessions'),
-    ...(surface ? { surface } : {}),
-  });
+  const make = async (surface?: string) => {
+    const o = await createOrchestrator({
+      defaultModelId: 'claude-haiku-4-5', projectPath: project, storageDir: path.join(project, '.cortex/sessions'),
+      ...(surface ? { surface } : {}),
+    });
+    made.push(o);
+    return o;
+  };
 
   it('terminal + fuzzycortex.autoApprove: true → ON with source config:surface', async () => {
     writeGlobal({ fuzzycortex: { autoApprove: true } });
