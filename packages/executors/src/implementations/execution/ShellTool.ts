@@ -18,7 +18,7 @@ import { spawn } from 'child_process';
 import { BaseTool, type ToolResult } from '../../base/index.js';
 import { SchemaValidator } from '../../utils/SchemaValidator.js';
 import { TmuxManager, SessionPersistence } from '../../utils/index.js';
-import { resolveTerminalBackend, registerPaneOutputHandle, outputAfterCommandEcho, truncateMiddle, type TerminalBackend } from '../../utils/TerminalBackend.js';
+import { resolveTerminalBackend, registerPaneOutputHandle, outputAfterCommandEcho, truncateMiddle, joinCommandAndMarker, type TerminalBackend } from '../../utils/TerminalBackend.js';
 import { stripAnsi } from '../../utils/TextUtils.js';
 import { BackgroundProcessRegistry } from './BackgroundProcessRegistry.js';
 import { bashOomPriorityPrelude } from '../../utils/oomPriority.js';
@@ -74,6 +74,35 @@ export interface ShellToolParams {
    * to finish. `timeout` caps the wait. The command may still be running afterwards.
    */
   wait_for?: string;
+}
+
+/**
+ * The `bash -c` string of a foreground command (Unix only): the command in a group, then the exit code and the background PIDs
+ * (`pgrep` into `tempFilePath`).
+ *
+ * The group is closed on a NEW LINE, never with a `;` on the command's last line: a `;` there turns a here-document terminator into an
+ * ordinary body line, disappears into a trailing comment (the group is then never closed), and doubles a `;` the command already ends on.
+ * A new line is valid after every complete command, `&` included.
+ */
+export function wrapForegroundCommand(
+  command: string,
+  tempFilePath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const cmd = command.trim();
+  // CORTEX_BASH_PIPEFAIL (backlog item 4, bench/server profiles):
+  // `cmd | tail` returns the TAIL's exit code, so failing commands
+  // classify `ok` and starve the outcome ladder + decision store
+  // (micro-suite probe-3). pipefail propagates the failure. NEVER
+  // default-on — it changes user command semantics. The `; echo $?`
+  // masking class remains an accepted, documented residual.
+  const pipefail =
+    (env.CORTEX_BASH_PIPEFAIL ?? '').trim().toLowerCase() === 'true'
+      ? 'set -o pipefail; '
+      : '';
+  // R156 HB-OOM-CHILD-PRIORITY: the child shell (and every descendant) volunteers for the OOM killer
+  // ahead of the orchestrator; empty string when disabled/off-linux (see utils/oomPriority.ts).
+  return `${bashOomPriorityPrelude(env)}{ ${pipefail}${cmd}\n}; __code=$?; pgrep -g 0 >${tempFilePath} 2>&1; exit $__code;`;
 }
 
 /**
@@ -370,23 +399,7 @@ export class ShellTool extends BaseTool<ShellToolParams, ToolResult> {
     // Wrap command to capture background PIDs (Unix only)
     const command = isWindows
       ? params.command
-      : (() => {
-          let cmd = params.command.trim();
-          if (!cmd.endsWith('&')) cmd += ';';
-          // CORTEX_BASH_PIPEFAIL (backlog item 4, bench/server profiles):
-          // `cmd | tail` returns the TAIL's exit code, so failing commands
-          // classify `ok` and starve the outcome ladder + decision store
-          // (micro-suite probe-3). pipefail propagates the failure. NEVER
-          // default-on — it changes user command semantics. The `; echo $?`
-          // masking class remains an accepted, documented residual.
-          const pipefail =
-            (process.env.CORTEX_BASH_PIPEFAIL ?? '').trim().toLowerCase() === 'true'
-              ? 'set -o pipefail; '
-              : '';
-          // R156 HB-OOM-CHILD-PRIORITY: the child shell (and every descendant) volunteers for the OOM killer
-          // ahead of the orchestrator; empty string when disabled/off-linux (see utils/oomPriority.ts).
-          return `${bashOomPriorityPrelude()}{ ${pipefail}${cmd} }; __code=$?; pgrep -g 0 >${tempFilePath} 2>&1; exit $__code;`;
-        })();
+      : wrapForegroundCommand(params.command, tempFilePath);
 
     // Determine working directory
     const cwd = params.directory
@@ -745,8 +758,8 @@ export class ShellTool extends BaseTool<ShellToolParams, ToolResult> {
       // detect ACTUAL completion + exit code instead of the old fixed 5s sleep
       // (which silently returned mid-run for any command longer than 5s).
       // R140: TmuxManager.sendKeys delivers the text argv-verbatim (paste buffer for
-      // multi-line/oversize input), so `$?` needs no host-shell escaping; a multi-line
-      // command gets the sentinel on its OWN line (never glued to a heredoc terminator).
+      // multi-line/oversize input), so `$?` needs no host-shell escaping; joinCommandAndMarker
+      // puts the sentinel on its OWN line where `; ` would break it (multi-line, `;`, `&`, comment).
       // HB-TMUX-WAIT-FOR (R139): the command also signals its own tmux wait-for channel
       // after the sentinel; a blocking run waits on that channel under the cap (Terminus
       // send_keys(block)) — no screen poll. The absolute tmux path survives a session PATH
@@ -756,10 +769,7 @@ export class ShellTool extends BaseTool<ShellToolParams, ToolResult> {
       const sentinel = `__CORTEX_DONE_${token}`;
       const channel = `cortex-wf-${token}`;
       const marker = `printf '${sentinel}_%d\\n' $?; ${this.tmux.getBinaryPath()} wait-for -S ${channel}`;
-      await this.tmux.sendKeys(
-        sessionId,
-        params.command.includes('\n') ? `${params.command}\n${marker}` : `${params.command}; ${marker}`,
-      );
+      await this.tmux.sendKeys(sessionId, joinCommandAndMarker(params.command, marker));
 
       const timeout = this.resolveTimeoutMs(params);
       const startLine = params.captureHistory ? -3000 : undefined;

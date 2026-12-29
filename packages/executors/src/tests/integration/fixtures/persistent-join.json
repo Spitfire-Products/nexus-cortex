@@ -1,0 +1,36 @@
+[
+  { "name": "plain word", "command": "true", "join": "semicolon" },
+  { "name": "plain command", "command": "echo hello", "join": "semicolon" },
+  { "name": "pipe", "command": "echo a | tr a b", "join": "semicolon" },
+  { "name": "and-joined commands", "command": "echo a && echo b", "join": "semicolon" },
+  { "name": "hash inside single quotes", "command": "grep -c '#include' f", "join": "semicolon" },
+  { "name": "hash inside double quotes", "command": "echo \"a # b\"", "join": "semicolon" },
+  { "name": "escaped quote inside double quotes", "command": "echo \"say \\\" # x\"", "join": "semicolon" },
+  { "name": "hash inside an ANSI-C quote", "command": "echo $'it\\'s # here'", "join": "semicolon" },
+  { "name": "escaped hash in a word", "command": "echo a\\#b", "join": "semicolon" },
+  { "name": "escaped hash starting a word", "command": "echo \\# not a comment", "join": "semicolon" },
+  { "name": "hash after an escaped space", "command": "echo a\\ #b", "join": "semicolon" },
+  { "name": "parameter prefix removal", "command": "echo ${x#y}", "join": "semicolon" },
+  { "name": "parameter length", "command": "echo ${#x}", "join": "semicolon" },
+  { "name": "argument count", "command": "echo $#", "join": "semicolon" },
+  { "name": "hash in the middle of a word", "command": "echo a#b", "join": "semicolon" },
+  { "name": "arithmetic base", "command": "echo $((16#ff))", "join": "semicolon" },
+
+  { "name": "trailing comment", "command": "echo one # a trailing comment", "join": "newline", "comment": true },
+  { "name": "comment-only line", "command": "# only a comment", "join": "newline", "comment": true },
+  { "name": "comment right after a semicolon", "command": "echo a;#c", "join": "newline", "comment": true },
+  { "name": "comment right after a subshell", "command": "(echo y)#c", "join": "newline", "comment": true },
+  { "name": "quoted hash then a real comment", "command": "echo \"a # b\" # real", "join": "newline", "comment": true },
+  { "name": "escaped quote then a real comment", "command": "echo it\\'s # c", "join": "newline", "comment": true },
+  { "name": "escaped backslash then a real comment", "command": "echo \\\\ # c", "join": "newline", "comment": true },
+  { "name": "comment holding a quote", "command": "echo one # it's done", "join": "newline", "comment": true },
+
+  { "name": "ends on a semicolon", "command": "echo one;", "join": "newline" },
+  { "name": "ends on a semicolon and spaces", "command": "echo one;   ", "join": "newline" },
+  { "name": "ends on an ampersand", "command": "sleep 0.2 &", "join": "newline" },
+  { "name": "ends on an escaped semicolon", "command": "find . -name x -exec echo {} \\;", "join": "semicolon" },
+  { "name": "ends on an escaped backslash then a semicolon", "command": "echo a\\\\;", "join": "newline" },
+
+  { "name": "two lines", "command": "echo a\necho b", "join": "newline" },
+  { "name": "here-document", "command": "cat <<EOF\nhello\nEOF", "join": "newline" }
+]

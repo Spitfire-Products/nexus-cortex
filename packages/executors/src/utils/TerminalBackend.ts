@@ -192,6 +192,39 @@ function sentinelRegex(token: string): string {
   return `__CORTEX_DONE_${token}_(\\d+)__`;
 }
 
+/** True when a `#` starts a comment in this one line: it starts a word, outside single and double quotes, and is not escaped. */
+function hasComment(line: string): boolean {
+  let quote = '';
+  let wordStart = true;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (quote) {
+      if (c === '\\' && quote !== "'") i++; // a backslash escapes inside "..." and $'...', not inside '...'
+      else if (c === quote.slice(-1)) quote = '';
+      continue;
+    }
+    if (c === '#' && wordStart) return true;
+    wordStart = ' \t;&|()<>'.includes(c);
+    if (c === '\\') i++;
+    else if (c === '$' && line[i + 1] === "'") { quote = "$'"; i++; }
+    else if (c === '$' && line[i + 1] === '$') i++; // `$$'...'` is the process id, then a plain quote
+    else if (c === "'" || c === '"') quote = c;
+  }
+  return false;
+}
+
+/**
+ * The text sent to a persistent session: the command, then the completion marker. They share a line (`<command>; <marker>`, typed rather
+ * than pasted) unless that would break: a multi-line command (a here-document terminator must stay alone on its line), a command that ends on
+ * an unescaped `;` or `&` (a second `;` is a syntax error), or a comment (the marker would be part of it, so the run would wait to its cap).
+ */
+export function joinCommandAndMarker(command: string, marker: string): string {
+  const line = command.trim();
+  // an ESCAPED final `;` or `&` (`find … -exec … \\;`) is an argument, not a separator: today's join is right for it
+  const ownLine = command.includes('\n') || /(?:^|[^\\])(?:\\\\)*[;&]$/.test(line) || hasComment(line);
+  return ownLine ? `${command}\n${marker}` : `${command}; ${marker}`;
+}
+
 /** R142: the regex source for a TerminalRunOptions.waitFor target (match = escaped literal). */
 export function waitForRegexSource(waitFor: { match?: string; regex?: string } | undefined): string | null {
   if (!waitFor) return null;
@@ -299,10 +332,9 @@ export class HerdrTerminalBackend implements TerminalBackend {
     const timeoutMs = Math.max(1, Math.floor(opts.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS));
     const token = crypto.randomBytes(4).toString('hex');
     const marker = `printf '\\n__CORTEX_DONE_${token}_%s__\\n' $?`;
-    const multiline = command.includes('\n');
-    const full = multiline ? `${command}\n${marker}` : `${command}; ${marker}`;
+    const full = joinCommandAndMarker(command, marker);
 
-    if (multiline || full.length > HERDR_PASTE_THRESHOLD_CHARS) {
+    if (full.includes('\n') || full.length > HERDR_PASTE_THRESHOLD_CHARS) {
       await this.sendText(id, full);
       await this.sendKeys(id, ['Enter']);
     } else {
@@ -481,7 +513,7 @@ export class TmuxTerminalBackend implements TerminalBackend {
     // TmuxManager.sendKeys delivers argv-verbatim (R140), so `$?` needs no host-shell escaping.
     // The absolute tmux path survives a session PATH that lacks the binary (R138 static drop).
     const marker = `printf '__CORTEX_DONE_${token}_%d__\\n' $?; ${this.tmux.getBinaryPath()} wait-for -S ${channel}`;
-    await this.tmux.sendKeys(id, command.includes('\n') ? `${command}\n${marker}` : `${command}; ${marker}`);
+    await this.tmux.sendKeys(id, joinCommandAndMarker(command, marker));
     if (!block) return { output: '', completed: false, exitCode: null };
     const re = new RegExp(sentinelRegex(token));
     const extraSrc = waitForRegexSource(opts.waitFor);
