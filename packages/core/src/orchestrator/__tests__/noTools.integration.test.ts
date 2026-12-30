@@ -10,6 +10,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 class Scripted extends APIClient {
   public requests: Array<{ tools: number; wire: string }> = [];
   override async sendRequest(req: any): Promise<APIResponse> {
@@ -27,7 +30,10 @@ describe('SendMessageOptions.noTools', () => {
     for (const [k, v] of Object.entries(PINNED)) { saved[k] = process.env[k]; process.env[k] = v; }
     saved.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY; if (!process.env.ANTHROPIC_API_KEY) process.env.ANTHROPIC_API_KEY = 'test-placeholder-not-used';
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     for (const k of [...Object.keys(PINNED), 'ANTHROPIC_API_KEY']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
@@ -35,6 +41,7 @@ describe('SendMessageOptions.noTools', () => {
   async function turn(opts: Record<string, unknown>) {
     const api = new Scripted();
     const orch = await createOrchestrator({ defaultModelId: 'claude-haiku-4-5', projectPath: dir, storageDir: path.join(dir, '.cortex/sessions'), stateDir: path.join(dir, 'state'), __apiClientOverride: api } as any, { enablePermissions: false });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5');
     const res = await orch.sendMessage('Say it as JSON.', opts as any);
     await orch.cleanup().catch(() => {});

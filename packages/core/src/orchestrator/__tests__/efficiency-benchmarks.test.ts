@@ -54,7 +54,9 @@ describe('Efficiency Benchmarks', () => {
   function track(orchestrator: CortexOrchestrator, dir: string) {
     cleanups.push(async () => {
       await orchestrator.cleanup().catch(() => {});
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+      // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+      await new Promise((r) => setTimeout(r, 150));
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
     });
     return orchestrator;
   }

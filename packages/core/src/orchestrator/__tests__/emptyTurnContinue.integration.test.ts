@@ -15,6 +15,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const RECON = { pattern: 'zzz', path: '.' };
 function toolMsg(id: string): any {
   return { id, type: 'message', role: 'assistant',
@@ -54,7 +57,8 @@ class ScriptedAPI extends APIClient {
 describe.skipIf(!process.env.ANTHROPIC_API_KEY)('HB-ENDTURN-TERMINAL empty-turn continue', () => {
   let dir: string;
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emptycont-')); });
-  afterEach(() => { delete process.env.CORTEX_EMPTY_TURN_CONTINUE; fs.rmSync(dir, { recursive: true, force: true }); });
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); delete process.env.CORTEX_EMPTY_TURN_CONTINUE; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
   async function run(script: any[], flag: boolean, mode: 'sendMessage' | 'streamMessage', deadlineMs = 0) {
     if (flag) process.env.CORTEX_EMPTY_TURN_CONTINUE = 'true'; else delete process.env.CORTEX_EMPTY_TURN_CONTINUE;
@@ -64,6 +68,7 @@ describe.skipIf(!process.env.ANTHROPIC_API_KEY)('HB-ENDTURN-TERMINAL empty-turn 
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999, turnDeadlineMs: deadlineMs },
       __apiClientOverride: api,
     } as any, { enablePermissions: false });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5');
     if (mode === 'sendMessage') await orch.sendMessage('find zzz');
     else for await (const _c of orch.streamMessage('find zzz')) { /* drain */ }

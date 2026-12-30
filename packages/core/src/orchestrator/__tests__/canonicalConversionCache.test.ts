@@ -11,10 +11,16 @@
  * Repair runs on the merged array — never cached past repair.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import type { CortexOrchestrator } from '../CortexOrchestrator.js';
 import type { Message } from '../../session/MessageTypes.js';
+
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+afterEach(async () => {
+  await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+});
 
 describe('convertToCanonicalMessages — prefix cache (Round 5)', () => {
   let orchestrator: CortexOrchestrator;
@@ -26,6 +32,7 @@ describe('convertToCanonicalMessages — prefix cache (Round 5)', () => {
       storageDir: '/tmp/test-canonical-cache/.cortex',
       debug: false,
     });
+    built.push(orchestrator);
     await orchestrator.createSession('/tmp/test-canonical-cache');
   });
 
@@ -201,6 +208,7 @@ describe('convertSingleMessage — image block passthrough (item 7)', () => {
     const orchestrator = await createOrchestrator({
       defaultModelId: 'deepseek-v4-flash',
     } as any);
+    built.push(orchestrator);
     const convert = (orchestrator as any).convertToCanonicalMessages.bind(orchestrator);
     const msg = {
       uuid: 'img-1',

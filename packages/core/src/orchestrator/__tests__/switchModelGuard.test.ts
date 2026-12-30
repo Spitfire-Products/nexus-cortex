@@ -7,12 +7,18 @@
  * breaking multi-turn continuity. Cross-harness bug class — nexus fixed its
  * equivalent in 407fcfb12; this is the nexus-cortex port.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import type { CortexOrchestrator } from '../CortexOrchestrator.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { tmpdir } from 'os';
+
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+afterEach(async () => {
+  await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+});
 
 describe('switchModel same-model guard', () => {
   let orchestrator: CortexOrchestrator;
@@ -26,6 +32,7 @@ describe('switchModel same-model guard', () => {
       projectPath: testDir,
       storageDir: path.join(testDir, '.cortex/sessions'),
     });
+    built.push(orchestrator);
     await orchestrator.createSession(testDir, 'claude-haiku-4-5');
   });
 

@@ -10,6 +10,9 @@ import { resolveClosedTools } from '../embedded.js';
 import { startStandIn, tempProject, turn, closeOrchestrator, type StandIn } from './embedded/standIn.js';
 import { startMcpStandIn, mcpConfigEntry, type McpStandIn } from './embedded/mcpStandIn.js';
 
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const EIGHT = ['get_order', 'getInvoice', 'list_orders', 'cancel_order', 'find_article', 'open_ticket', 'get_status', 'get_profile'];
 const LISTED = EIGHT.map((t) => `site-help__${t}`);
 const UNLISTED = [
@@ -44,6 +47,7 @@ beforeEach(async () => {
   other = await startMcpStandIn(['delete_everything']);
 });
 afterEach(async () => {
+  await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
   await standIn.close();
   await help.close();
   await other.close();
@@ -58,6 +62,7 @@ async function open(model = 'gpt-6-luna', extra: Record<string, unknown> = {}) {
     { defaultModelId: model, projectPath: dir, workingDirectory: dir, storageDir: `${dir}/sessions`, ...extra } as any,
     { permissionMode: 'interactive' } as any,
   );
+  built.push(orch);
   await orch.createSession(dir, model);
   return { orch, dir };
 }

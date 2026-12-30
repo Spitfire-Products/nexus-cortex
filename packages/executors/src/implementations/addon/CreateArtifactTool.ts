@@ -137,7 +137,10 @@ const activeArtifactes = new Map<string, ArtifactSession>();
  * ```
  */
 export class CreateArtifactToolExecutor extends BaseTool<CreateArtifactToolParams, ToolResult> {
-  private artifactDir: string;
+  /** The unified artifacts directory. Resolved on use (F225): resolving the state dir creates it, and building the tool creates no folder. */
+  private get artifactDir(): string {
+    return join(resolveCortexStateDir(this.workingDirectory).dir, 'artifacts');   // 4.108.6 (R131)
+  }
   /** HB-TMUX-FALLBACK (R134): one-line prefix when persistent/dev mode runs without tmux. */
   private static readonly TMUX_FALLBACK_WARN =
     '[WARN] tmux not available: persistent mode downgraded to a detached background process (attach/reconnect and dashboard restart are not available); poll with BashOutput To restore full persistent mode, install tmux in THIS container from Bash (e.g. apt-get install -y tmux, or apk add tmux) and retry; the missing binary is local to this environment, not a host limit.';
@@ -291,21 +294,10 @@ export class CreateArtifactToolExecutor extends BaseTool<CreateArtifactToolParam
     );
 
     this.workingDirectory = config.workingDirectory;
-    // Use unified artifacts directory structure
-    this.artifactDir = join(resolveCortexStateDir(config.workingDirectory).dir, 'artifacts');   // 4.108.6 (R131)
 
-    // Initialize unified artifact registry (singleton)
-    const registry = ArtifactRegistry.getInstance(config.workingDirectory);
-    registry.initialize().catch((error: any) => {
-      console.error(`⚠  Failed to initialize ArtifactRegistry: ${error.message}`);
-    });
-
-    // Also initialize sandbox registry for backwards compatibility
-    // .addon-tools/registry.json was written into EVERY task workspace at server start; the state dir under CORTEX_WORKSPACE_CLEAN.
-    const sandboxRegistry = SandboxRegistry.getInstance(harnessScratchBase(config.workingDirectory));
-    sandboxRegistry.initialize().catch((error: any) => {
-      console.error(`⚠  Failed to initialize SandboxRegistry: ${error.message}`);
-    });
+    // Bind the unified artifact registry (singleton, the first folder wins) to this folder. Nothing is read or written here: each registry
+    // loads on its first use (F225: building a tool writes no file and creates no folder).
+    ArtifactRegistry.getInstance(config.workingDirectory);
   }
 
   /**

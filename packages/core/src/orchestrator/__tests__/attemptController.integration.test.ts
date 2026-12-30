@@ -14,6 +14,9 @@ import { runWithAttempts } from '../attemptController.js';
 import { WorkspaceSnapshot } from '../../utils/workspaceSnapshot.js';
 import { resetCortexStateDirCache } from '../../utils/stateDir.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 /** call 1 = one Bash tool call that writes `answer.txt` (and records what it saw first), call 2 = end_turn. */
 class ScriptedWriter extends APIClient {
   public requests = 0;
@@ -42,11 +45,14 @@ describe.skipIf(!hasGit)('R239 runWithAttempts through the turn loop', () => {
     if (!process.env.ANTHROPIC_API_KEY) { saved.ANTHROPIC_API_KEY = undefined; process.env.ANTHROPIC_API_KEY = 'test-placeholder-not-used'; }
     resetCortexStateDirCache();
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
     if ('ANTHROPIC_API_KEY' in saved && saved.ANTHROPIC_API_KEY === undefined) delete process.env.ANTHROPIC_API_KEY;
     resetCortexStateDirCache();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   async function orch(api: ScriptedWriter, spec?: { stateDir: string; storageDir: string; turnDeadlineMs: number }) {
@@ -56,6 +62,7 @@ describe.skipIf(!hasGit)('R239 runWithAttempts through the turn loop', () => {
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999, ...(spec ? { turnDeadlineMs: spec.turnDeadlineMs } : {}) },
       __apiClientOverride: api,
     } as any, { enablePermissions: false });
+    built.push(o);
     await o.createSession(ws, 'claude-haiku-4-5');
     return o;
   }

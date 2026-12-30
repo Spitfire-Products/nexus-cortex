@@ -9,6 +9,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 process.env.ANTHROPIC_API_KEY ||= 'sk-ant-test-dummy-never-sent';
 
 const usage = { input_tokens: 10, output_tokens: 5 };
@@ -40,7 +43,7 @@ describe('idle scheduled turn ends once', () => {
   let dir: string;
   const saved: Record<string, string | undefined> = {};
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noop-')); for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; } });
-  afterEach(() => { for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true }); });
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
   async function run(script: any[], env: Record<string, string>, mode: 'sendMessage' | 'streamMessage') {
     for (const [k, v] of Object.entries({ ...GATE, ...env })) process.env[k] = v;
@@ -50,6 +53,7 @@ describe('idle scheduled turn ends once', () => {
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999, turnDeadlineMs: 0 },
       __apiClientOverride: api,
     } as any, { enablePermissions: false });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5');
     const prompt = '[mail poll] check the mailbox; act only if there is something to do';
     if (mode === 'sendMessage') await orch.sendMessage(prompt);

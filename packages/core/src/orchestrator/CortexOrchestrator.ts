@@ -125,6 +125,7 @@ import type { McpServerConfig, McpTransportType } from '../mcp/McpClient.js';
 import { mcpQuotaRefusal } from '../mcp/McpClient.js';
 import { prefixMcpToolName, parseMcpToolName } from '../mcp/mcpToolNamespacing.js';
 import { DecisionStore, type SteeringEventKind } from '../training/DecisionStore.js';
+import { PendingWrites, CLEANUP_DRAIN_MS } from './pendingWrites.js';
 import { formatPriorReminder, formatFamilyReminder, formatApproachReminder } from '../training/DecisionPriorInjector.js';
 import { applyStandingRules, StandingRuleState, standingRulesCooldown } from '../training/standingRules.js';
 import { applyWorkRecall, noteToolCall as noteWorkRecallToolCall, setWorkRecallPrompt, WorkRecallState, workRecallEnabled, workRecallStepText } from '../recall/workRecall.js';
@@ -2624,7 +2625,7 @@ export class CortexOrchestrator {
 
     // 5a. Auto-generate session title on first turn (fire-and-forget)
     if (this.turnNumber === 0 && this.helperMiddleware && !options.noTools) {
-      this.generateAndSaveSessionTitle(userContent).catch(() => {});
+      this.pendingWrites.track(this.generateAndSaveSessionTitle(userContent)).catch(() => {});
     }
 
     // 6. Proactive context management - ensure history fits before sending
@@ -5375,7 +5376,7 @@ export class CortexOrchestrator {
 
     // Auto-generate session title on first turn (fire-and-forget)
     if (this.turnNumber === 0 && this.helperMiddleware) {
-      this.generateAndSaveSessionTitle(userContent).catch(() => {});
+      this.pendingWrites.track(this.generateAndSaveSessionTitle(userContent)).catch(() => {});
     }
 
     // Proactive context management - ensure history fits before streaming
@@ -8237,6 +8238,12 @@ export class CortexOrchestrator {
       await this.apiClient.disposeGeminiCaches?.();
     }
 
+    // F225: LAST, so that what the steps above started is waited for too. After this no new write is started.
+    const unsettled = await this.pendingWrites.drain(this.cleanupDrainMs);
+    if (unsettled > 0 && this.config.debug) {
+      console.log(`[Orchestrator] Cleanup: ${unsettled} write(s) still pending after ${this.cleanupDrainMs} ms`);
+    }
+
     if (this.config.debug) {
       console.log('[Orchestrator] Cleanup complete');
     }
@@ -8313,7 +8320,12 @@ export class CortexOrchestrator {
    *   lastResponseId — otherwise chain-break-on-model-switch logic reads the wrong id
    *   on resume. Falls back to this.currentModelId when not provided (legacy callers).
    */
-  private async persistCacheMetrics(effectiveModelId?: string): Promise<void> {
+  private persistCacheMetrics(effectiveModelId?: string): Promise<void> {
+    if (this.pendingWrites.closed) return Promise.resolve();
+    return this.pendingWrites.track(this.writeCacheMetrics(effectiveModelId));
+  }
+
+  private async writeCacheMetrics(effectiveModelId?: string): Promise<void> {
     if (!this.currentSessionId) return;
 
     const metrics = this.cacheMetricsAccumulator.toJSON();
@@ -8343,7 +8355,7 @@ export class CortexOrchestrator {
     );
     // The /continue list reads the flat `<id>.meta.json` (where the title is): the folder, origin and model go there too (they were only in the
     // workspace file, so the list showed no folder and "Model: Unknown").
-    if (this.config.projectPath) {
+    if (this.config.projectPath && !this.pendingWrites.closed) {
       const { cwd, origin } = this.pendingSessionOrigin ?? ({} as { cwd?: string; origin?: string });
       await this.historyStore.saveMetadata(this.currentSessionId, { ...(cwd ? { cwd } : {}), ...(origin ? { origin } : {}), currentModel: recordedModelId } as any).catch(() => {});
     }
@@ -10784,7 +10796,7 @@ export class CortexOrchestrator {
   private async generateAndSaveSessionTitle(firstUserMessage: string): Promise<void> {
     try {
       const title = await this.helperMiddleware.generateSessionTitle(firstUserMessage);
-      if (title) {
+      if (title && !this.pendingWrites.closed) {   // F225: a title that arrives after cleanup() is not written
         await this.historyStore.saveMetadata(this.currentSessionId, { title });
         if (this.config.debug) {
           console.log(`[Orchestrator] Session title generated: "${title}"`);
@@ -11066,6 +11078,9 @@ export class CortexOrchestrator {
   // ============================================
 
   private decisionStore: DecisionStore | undefined;
+  /** F225: the file writes this instance started and did not await; `cleanup()` waits for them, at most `cleanupDrainMs`. */
+  private readonly pendingWrites = new PendingWrites();
+  private readonly cleanupDrainMs: number = CLEANUP_DRAIN_MS;
   private routerMatrix: ModelRouterMatrix | undefined;
 
   private getRouterMatrix(): ModelRouterMatrix {
@@ -11358,7 +11373,7 @@ export class CortexOrchestrator {
       return undefined;
     }
     if (!this.decisionStore) {
-      this.decisionStore = new DecisionStore(this.decisionsStorePath());
+      this.decisionStore = new DecisionStore(this.decisionsStorePath(), undefined, this.pendingWrites);
     }
     return this.decisionStore;
   }
@@ -13578,7 +13593,7 @@ export class CortexOrchestrator {
       let store: DecisionStore | undefined;
       this.researchGate = new ResearchGateShadow({
         projectPath: this.config.projectPath || this.config.workingDirectory || process.cwd(),
-        record: (detail) => { void (store ??= new DecisionStore(this.decisionsStorePath())).recordEvent({ sessionId, kind: 'research_gate', detail }).catch(() => {}); },
+        record: (detail) => { void (store ??= new DecisionStore(this.decisionsStorePath(), undefined, this.pendingWrites)).recordEvent({ sessionId, kind: 'research_gate', detail }).catch(() => {}); },
         loadParser: async () => ((await import('@nexus-cortex/executors')) as { parseBashFileAccess?: ShellReadParser }).parseBashFileAccess,
       });
       this.researchGateSession = sessionId;

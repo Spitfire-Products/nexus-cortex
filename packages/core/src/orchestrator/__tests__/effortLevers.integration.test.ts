@@ -5,6 +5,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const TOOL = 'grep';
 
 class ScriptedRounds extends APIClient {
@@ -58,7 +61,10 @@ describe('effort levers loop integration', () => {
     for (const [k, v] of Object.entries(PINNED)) { saved[k] = process.env[k]; process.env[k] = v; }
     if (!process.env.ANTHROPIC_API_KEY) { saved.ANTHROPIC_API_KEY = undefined; process.env.ANTHROPIC_API_KEY = 'test-placeholder-not-used'; }
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     for (const k of ['CORTEX_EFFORT_RAMP', 'CORTEX_COMPUTE_NUDGE', 'CORTEX_COMPUTE_NUDGE_TOKENS', 'CORTEX_COMPUTE_NUDGE_COOLDOWN']) delete process.env[k];
     for (const k of Object.keys(PINNED)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
     if ('ANTHROPIC_API_KEY' in saved && saved.ANTHROPIC_API_KEY === undefined) delete process.env.ANTHROPIC_API_KEY;
@@ -73,6 +79,7 @@ describe('effort levers loop integration', () => {
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999 },
       __apiClientOverride: api,
     } as any, { enablePermissions: false });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5');
     if (mode === 'sendMessage') await orch.sendMessage('find zzz', { parameters: { reasoningEffort: 'high' } } as any);
     else for await (const _c of orch.streamMessage('find zzz', { parameters: { reasoningEffort: 'high' } } as any)) { /* drain */ }

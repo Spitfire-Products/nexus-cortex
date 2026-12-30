@@ -14,6 +14,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import type { PendingWrites } from '../orchestrator/pendingWrites.js';
 import { classifyErrorFamily } from './errorFamily.js';
 import { createHash } from 'crypto';
 
@@ -198,6 +199,8 @@ export class DecisionStore {
   constructor(
     private readonly storePath: string,
     private readonly maxBytes: number = resolveMaxStoreBytes(),
+    /** The owner's pending writes (F225): event appends are held there, and none starts once it is closed. */
+    private readonly pendingWrites?: PendingWrites,
   ) {}
 
   /** Rotate main → `.1` (replacing any prior `.1`) once it exceeds the cap.
@@ -244,7 +247,13 @@ export class DecisionStore {
    *  and are invisible to every prior-lookup path — they exist for the
    *  distiller/harvest side (the steering the model saw but the session
    *  record does not show). Best-effort by design at call sites. */
-  async recordEvent(input: SteeringEventInput): Promise<void> {
+  recordEvent(input: SteeringEventInput): Promise<void> {
+    if (this.pendingWrites?.closed) return Promise.resolve();
+    const written = this.appendEvent(input);
+    return this.pendingWrites ? this.pendingWrites.track(written) : written;
+  }
+
+  private async appendEvent(input: SteeringEventInput): Promise<void> {
     const row: Decision = {
       ts: Date.now(),
       sessionId: input.sessionId,

@@ -21,7 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   if (prevHome === undefined) delete process.env.CORTEX_HOME; else process.env.CORTEX_HOME = prevHome;
-  fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(project, { recursive: true, force: true });
+  fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); fs.rmSync(project, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe('resolveInitialApprovalMode', () => {

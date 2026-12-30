@@ -15,6 +15,9 @@ import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient } from '../APIClient.js';
 import { approxCharsOf } from '../compactionResume.js';
 
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 type Mode = 'ok' | 'throw' | 'abort' | 'hang';
 class Provider extends APIClient {
   public requests: Array<{ n: number; chars: number; roles: string[]; problems: string[] }> = [];
@@ -55,7 +58,7 @@ beforeEach(() => {
   process.env.DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY || 'test-key';
   delete process.env.CORTEX_SUBAGENT;
 });
-afterEach(() => { process.env = { ...saved }; });
+afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); process.env = { ...saved }; });
 
 const asst = (i: number, text: string, usage?: number): any => ({ uuid: `a${i}`, timestamp: new Date(1e12 + i * 1000).toISOString(), type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, timeline: { sessionId: 'S', conversationId: 'C', turnNumber: i }, model: { id: 'deepseek-flash', provider: 'deepseek', apiPattern: 'chat/completions' }, ...(usage ? { usage: { inputTokens: usage, outputTokens: 5 } } : {}) });
 const usr = (i: number, text: string): any => ({ uuid: `u${i}`, timestamp: new Date(1e12 + i * 1000 - 500).toISOString(), type: 'user', message: { role: 'user', content: text }, timeline: { sessionId: 'S', conversationId: 'C', turnNumber: i } });
@@ -68,6 +71,7 @@ async function boot(provider: Provider, sessionJsonl: string, sessionId: string,
     defaultModelId: 'deepseek-flash', projectPath: dir, storageDir: storage, debug: false, useHelperModels: true, autoCompact: true,
     __apiClientOverride: provider,
   } as any, { enablePermissions: false });
+  built.push(orch);
   const summary = 'S'.repeat(19000);
   let helperCalls = 0;
   orch.helperMiddleware.summarizeForResume = async () => { helperCalls++; await new Promise((r) => setTimeout(r, helperDelayMs)); return { summary, helperModelId: 'deepseek-flash', cost: 0.08 }; };

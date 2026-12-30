@@ -15,6 +15,9 @@ import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 import { resetHooksConfigCache } from '../../hooks/hooksConfig.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const MODEL = 'claude-haiku-4-5';
 
 class ScriptedProvider extends APIClient {
@@ -53,6 +56,7 @@ async function make(dir: string, extra: Record<string, unknown> = {}) {
     loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999 },
     __apiClientOverride: api, useHelperModels: false, ...extra,
   } as any, { enablePermissions: false });
+  built.push(orch);
   return { api, orch };
 }
 async function turn(orch: any, mode: Mode, text: string): Promise<any> {
@@ -73,10 +77,13 @@ beforeEach(() => {
   if (!process.env.ANTHROPIC_API_KEY) { saved.ANTHROPIC_API_KEY = undefined; process.env.ANTHROPIC_API_KEY = 'test-placeholder-not-used'; }
   resetHooksConfigCache();
 });
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  await new Promise((r) => setTimeout(r, 150));
   for (const k of [...Object.keys(PINNED), 'CORTEX_HOME', 'CORTEX_HOOKS', 'CORTEX_COMPACTION_THRESHOLD_TOKENS']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
   if ('ANTHROPIC_API_KEY' in saved && saved.ANTHROPIC_API_KEY === undefined) delete process.env.ANTHROPIC_API_KEY;
-  fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 describe('lifecycle hooks in the turn loop', () => {
@@ -159,7 +166,7 @@ describe('lifecycle hooks in the turn loop', () => {
   it('dark by default: with no hooks.json the requests are byte-identical to CORTEX_HOOKS=off (and to a config whose hooks never match)', async () => {
     const run = async (sub: string) => {
       const dir = path.join(root, 'same');   // same project dir every run so paths in the requests agree
-      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); fs.mkdirSync(dir, { recursive: true });
       const { api, orch } = await make(dir);
       await orch.createSession(dir, MODEL);
       await turn(orch, 'sendMessage', 'find zzz');

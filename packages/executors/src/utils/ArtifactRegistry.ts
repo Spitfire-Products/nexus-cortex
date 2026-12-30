@@ -81,18 +81,25 @@ export interface ArtifactRegistrySchema {
  */
 export class ArtifactRegistry {
   private static instance: ArtifactRegistry;
-  private registryPath: string;
-  private artifactsDir: string;
+  private readonly projectRoot: string;
   private registry: ArtifactRegistrySchema;
-  private initialized: boolean = false;
+  private loading: Promise<void> | null = null;
 
   private constructor(projectRoot: string) {
-    this.artifactsDir = join(resolveCortexStateDir(projectRoot).dir, 'artifacts');   // 4.108.6 (R131): writable state root
-    this.registryPath = join(this.artifactsDir, 'registry.json');
+    this.projectRoot = projectRoot;
     this.registry = {
       version: '2.0.0',
       artifacts: {}
     };
+  }
+
+  // Resolved on use (F225): resolving the state dir creates it, and building the registry creates no folder.
+  private get artifactsDir(): string {
+    return join(resolveCortexStateDir(this.projectRoot).dir, 'artifacts');   // 4.108.6 (R131): writable state root
+  }
+
+  private get registryPath(): string {
+    return join(this.artifactsDir, 'registry.json');
   }
 
   /**
@@ -106,11 +113,17 @@ export class ArtifactRegistry {
   }
 
   /**
-   * Initialize registry (load from disk or create)
+   * Initialize registry (load from disk or create). Once: the promise is kept, so concurrent first uses share one load; a load that
+   * failed is tried again by the next use. Every method that reads or changes the file calls this first.
    */
-  public async initialize(): Promise<void> {
-    if (this.initialized) return;
+  public initialize(): Promise<void> {
+    return (this.loading ??= this.loadOrCreate().catch((error: unknown) => {
+      this.loading = null;
+      throw error;
+    }));
+  }
 
+  private async loadOrCreate(): Promise<void> {
     try {
       // Ensure artifacts directory exists
       await fs.mkdir(this.artifactsDir, { recursive: true });
@@ -143,8 +156,6 @@ export class ArtifactRegistry {
           throw error;
         }
       }
-
-      this.initialized = true;
     } catch (error: any) {
       console.error(`Failed to initialize ArtifactRegistry: ${error.message}`);
       throw error;
@@ -155,7 +166,7 @@ export class ArtifactRegistry {
    * Register a new artifact
    */
   public async register(metadata: ArtifactMetadata): Promise<void> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
 
     // Create artifact directory structure
     const artifactDir = join(this.artifactsDir, metadata.id);
@@ -183,7 +194,7 @@ export class ArtifactRegistry {
    * Update artifact metadata
    */
   public async update(id: string, updates: Partial<ArtifactMetadata>): Promise<void> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
 
     const artifact = this.registry.artifacts[id];
     if (!artifact) {
@@ -210,7 +221,7 @@ export class ArtifactRegistry {
    * Get artifact by ID
    */
   public async get(id: string): Promise<ArtifactMetadata | null> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
     return this.registry.artifacts[id] || null;
   }
 
@@ -218,7 +229,7 @@ export class ArtifactRegistry {
    * List all artifacts
    */
   public async list(): Promise<ArtifactMetadata[]> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
     return Object.values(this.registry.artifacts);
   }
 
@@ -226,7 +237,7 @@ export class ArtifactRegistry {
    * Remove artifact
    */
   public async remove(id: string): Promise<void> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
 
     const artifact = this.registry.artifacts[id];
     if (!artifact) return;
@@ -290,7 +301,7 @@ export class ArtifactRegistry {
    * Find artifacts by type
    */
   public async findByType(type: ArtifactType): Promise<ArtifactMetadata[]> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
     return Object.values(this.registry.artifacts).filter(a => a.type === type);
   }
 
@@ -298,7 +309,7 @@ export class ArtifactRegistry {
    * Find artifacts by runtime
    */
   public async findByRuntime(runtime: ArtifactRuntime): Promise<ArtifactMetadata[]> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
     return Object.values(this.registry.artifacts).filter(a => a.runtime === runtime);
   }
 
@@ -306,7 +317,7 @@ export class ArtifactRegistry {
    * Find artifact by tmux session ID
    */
   public async findByTmuxSession(sessionId: string): Promise<ArtifactMetadata | null> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
     const artifacts = Object.values(this.registry.artifacts);
     return artifacts.find(a => a.tmuxSession === sessionId) || null;
   }
@@ -340,7 +351,7 @@ export class ArtifactRegistry {
     byRuntime: Record<ArtifactRuntime, number>;
     byMode: Record<ArtifactMode, number>;
   }> {
-    if (!this.initialized) await this.initialize();
+    await this.initialize();
 
     const artifacts = Object.values(this.registry.artifacts);
     const stats = {

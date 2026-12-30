@@ -11,6 +11,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const PLAN = 'STUB-PLAN: 1. Call nexus-librarian__corpus_list. 2. Report.';
 
 class ScriptedRounds extends APIClient {
@@ -51,7 +54,10 @@ describe('CORTEX_LIFT_TOOL_SURFACE (loop integration)', () => {
     for (const k of LEVERS) delete process.env[k];
     if (!process.env.ANTHROPIC_API_KEY) { saved.ANTHROPIC_API_KEY = undefined; process.env.ANTHROPIC_API_KEY = 'test-placeholder-not-used'; }
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     for (const k of [...Object.keys(PINNED), ...LEVERS]) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
     if ('ANTHROPIC_API_KEY' in saved && saved.ANTHROPIC_API_KEY === undefined) delete process.env.ANTHROPIC_API_KEY;
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -64,6 +70,7 @@ describe('CORTEX_LIFT_TOOL_SURFACE (loop integration)', () => {
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 20, maxLoopRepetitions: 999 },
       __apiClientOverride: api,
     } as any, { enablePermissions: false });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5');
     orch.setApprovalMode({ autoApproveActions: true });
     if (withMcp) vi.spyOn(orch as any, 'getInjectedMcpTools').mockReturnValue([mcpTool('corpus_search', true), mcpTool('corpus_list', true), mcpTool('corpus_add', false)]);

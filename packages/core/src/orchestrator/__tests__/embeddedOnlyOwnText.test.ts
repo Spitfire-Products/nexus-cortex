@@ -13,6 +13,9 @@ import { closedRefusal, CLOSING_ANSWER_INSTRUCTION, resolveClosedTools } from '.
 import { startStandIn, tempProject, turn, closeOrchestrator, type StandIn, type Captured } from './embedded/standIn.js';
 import { startMcpStandIn, mcpConfigEntry, type McpStandIn } from './embedded/mcpStandIn.js';
 
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const MCP = ['get_order', 'getInvoice', 'list_orders', 'cancel_order', 'fail_lookup', 'slow_report', 'get_status', 'get_profile'];
 const LISTED = [...MCP.map((t) => `site-help__${t}`), 'Read', 'Grep'];
 const SYSTEM = '  You are the help desk.\nAnswer from the tools only.\n\n';
@@ -25,6 +28,7 @@ beforeEach(async () => {
   help = await startMcpStandIn(MCP, ['fail_lookup']);
 });
 afterEach(async () => {
+  await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
   await standIn.close();
   await help.close();
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
@@ -79,6 +83,7 @@ describe('closed list: every request holds only what was fed in', () => {
 
       const config = { defaultModelId: 'gpt-6-luna', projectPath: dir, workingDirectory: dir, storageDir: `${dir}/sessions`, closedTools: LISTED, responsesStateless: 'openai' };
       let orch: any = await createOrchestrator(config as any, { permissionMode: 'interactive' } as any);
+      built.push(orch);
       await orch.createSession(dir, 'gpt-6-luna');
       const session = orch.getSessionId();
 
@@ -99,6 +104,7 @@ describe('closed list: every request holds only what was fed in', () => {
       await closeOrchestrator(orch);
 
       orch = await createOrchestrator(config as any, { permissionMode: 'interactive' } as any);
+      built.push(orch);
       await orch.resumeSession(session, dir);
       await say('and after the restart?', 60_000, { text: 'still here' });
       await closeOrchestrator(orch);

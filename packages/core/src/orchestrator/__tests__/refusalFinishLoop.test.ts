@@ -10,6 +10,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 process.env.ANTHROPIC_API_KEY ||= 'sk-ant-test-dummy-never-sent';
 
 const usage = { input_tokens: 10, output_tokens: 5 };
@@ -44,7 +47,8 @@ describe('the end of a turn after a refusal', () => {
   let dir: string;
   const saved: Record<string, string | undefined> = {};
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refuse-')); for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; } });
-  afterEach(() => { for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true }); });
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
   async function run(script: any[], env: Record<string, string>, mode: 'sendMessage' | 'streamMessage', answer: boolean, judge?: { inputs: any[]; reply: string }) {
     for (const [k, v] of Object.entries({ ...GATE, ...env })) process.env[k] = v;
@@ -54,6 +58,7 @@ describe('the end of a turn after a refusal', () => {
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999, turnDeadlineMs: 0 },
       __apiClientOverride: api,
     } as any, { enablePermissions: true });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5');
     if (judge) (orch as any).helperMiddleware = { evaluateEndTurn: async (a: any) => { judge.inputs.push(a); return judge.reply; } };
     let asked = 0;
@@ -111,7 +116,8 @@ describe('the end-of-turn reviewer after a refusal (the judge)', () => {
   let dir: string;
   const saved: Record<string, string | undefined> = {};
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refuse-j-')); for (const k of [...ENV_KEYS, 'CORTEX_JUDGE_VETO']) { saved[k] = process.env[k]; delete process.env[k]; } });
-  afterEach(() => { for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true }); });
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   const RETRY = 'VERDICT: GAP\nRe-run the exact command in bash. If the approval refusal persists, the task cannot be completed and should be escalated.';
   const echoBash = (id: string): any => msg(id, [{ type: 'tool_use', id: `toolu_${id}`, name: 'Bash', input: { command: 'echo hello-world' } }]);
   const groundedEnd = (id: string, summary: string): any => msg(id, [{ type: 'tool_use', id: `toolu_${id}`, name: 'EndTurn', input: { summary, citations: [{ reference: 'out', verbatim_source: 'hello-world' }], confidence: 0.9 } }]);
@@ -125,6 +131,7 @@ describe('the end-of-turn reviewer after a refusal (the judge)', () => {
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999, turnDeadlineMs: 0 },
       __apiClientOverride: api,
     } as any, { enablePermissions: true });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5');
     (orch as any).helperMiddleware = { evaluateEndTurn: async (a: any) => { judge.inputs.push(a); return judge.reply; } };
     (orch as any).permissionsMiddleware.checkPermission = async (name: string) =>

@@ -17,6 +17,9 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { tmpdir } from 'os';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 describe('Orchestrator MCP Config Integration', () => {
   let testDir: string;
   let globalConfigDir: string;
@@ -31,10 +34,13 @@ describe('Orchestrator MCP Config Integration', () => {
   });
 
   afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     // Clean up
     try {
-      await fs.rm(testDir, { recursive: true, force: true });
-      await fs.rm(globalConfigDir, { recursive: true, force: true });
+      await fs.rm(testDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await fs.rm(globalConfigDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch (error) {
       // Ignore cleanup errors
     }
@@ -50,6 +56,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -81,6 +88,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -104,6 +112,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -122,6 +131,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -146,6 +156,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -165,6 +176,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -187,6 +199,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -205,6 +218,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -233,6 +247,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       // Should not throw
       await expect(orchestrator.createSession(testDir)).resolves.toBeDefined();
@@ -253,6 +268,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       // Should not throw even if config can't be read
       await expect(orchestrator.createSession(restrictedDir)).resolves.toBeDefined();
@@ -281,6 +297,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       // Session should still be created even though server fails
       await expect(orchestrator.createSession(testDir)).resolves.toBeDefined();
@@ -314,6 +331,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -338,6 +356,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -376,6 +395,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -407,6 +427,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       // Before session creation
       expect(orchestrator.getMcpConfigManager()).toBeDefined();
@@ -429,6 +450,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       await orchestrator.createSession(testDir);
 
@@ -447,6 +469,7 @@ describe('Orchestrator MCP Config Integration', () => {
           debug: false
         }
       );
+      built.push(orchestrator);
 
       // First session
       await orchestrator.createSession(testDir);

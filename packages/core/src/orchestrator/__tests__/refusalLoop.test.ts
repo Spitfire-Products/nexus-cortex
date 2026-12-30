@@ -9,6 +9,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 process.env.ANTHROPIC_API_KEY ||= 'sk-ant-test-dummy-never-sent';
 
 const usage = { input_tokens: 10, output_tokens: 5 };
@@ -40,7 +43,8 @@ describe('person refusal on the real turn loops', () => {
   let dir: string;
   const saved: Record<string, string | undefined> = {};
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refusal-')); for (const k of ENV_KEYS) { saved[k] = process.env[k]; delete process.env[k]; } });
-  afterEach(() => { for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true }); });
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); for (const k of ENV_KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
   async function run(script: any[], handler: any, mode: 'sendMessage' | 'streamMessage') {
     for (const [k, v] of Object.entries({ CORTEX_ENDTURN_GATE: 'false', CORTEX_ENDTURN_RESOLVER: 'false', CORTEX_ENDTURN_REQUIREMENTS: 'false', CORTEX_ENDTURN_INTEGRITY: 'false', CORTEX_LIFT_PLAN: 'false', MENTORSHIP_ENABLED: 'false', CORTEX_TOOL_ANCHOR: 'off' })) process.env[k] = v;
@@ -50,6 +54,7 @@ describe('person refusal on the real turn loops', () => {
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999, turnDeadlineMs: 0 },
       __apiClientOverride: api,
     } as any, { enablePermissions: true });
+    built.push(orch);
     orch.setApprovalMode({ autoApproveActions: false });
     let asked = 0;
     orch.setApprovalHandler({ ...handler, requestApproval: async (r: any) => { asked++; return handler.requestApproval(r); } });

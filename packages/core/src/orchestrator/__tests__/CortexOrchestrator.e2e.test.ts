@@ -18,6 +18,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 describe('CortexOrchestrator E2E', () => {
   let orchestrator: CortexOrchestrator;
   let testProjectDir: string;
@@ -33,12 +36,16 @@ describe('CortexOrchestrator E2E', () => {
       storageDir: path.join(testProjectDir, '.cortex/test-sessions'),
       debug: false
     });
+    built.push(orchestrator);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     // Clean up temporary directory
     if (testProjectDir && fs.existsSync(testProjectDir)) {
-      fs.rmSync(testProjectDir, { recursive: true, force: true });
+      fs.rmSync(testProjectDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 
@@ -219,6 +226,7 @@ describe('CortexOrchestrator E2E', () => {
         defaultModelId: 'claude-haiku-4-5',
         projectPath: testProjectDir
       });
+      built.push(newOrchestrator);
 
       await expect(
         newOrchestrator.sendMessage('Hello')
@@ -230,6 +238,7 @@ describe('CortexOrchestrator E2E', () => {
         defaultModelId: 'claude-haiku-4-5',
         projectPath: testProjectDir
       });
+      built.push(newOrchestrator);
 
       await expect(
         newOrchestrator.switchModel('gpt-4o-mini')
@@ -241,6 +250,7 @@ describe('CortexOrchestrator E2E', () => {
         defaultModelId: 'claude-haiku-4-5',
         projectPath: testProjectDir
       });
+      built.push(newOrchestrator);
 
       await expect(
         newOrchestrator.createCheckpoint()
@@ -252,6 +262,7 @@ describe('CortexOrchestrator E2E', () => {
         defaultModelId: 'claude-haiku-4-5',
         projectPath: testProjectDir
       });
+      built.push(newOrchestrator);
 
       await expect(
         newOrchestrator.resumeFromCheckpoint('invalid-id')

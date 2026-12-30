@@ -275,10 +275,10 @@ export class SandboxViewServer {
     });
 
     // API: Get sandbox list (from persistent registry)
-    this.app.get('/api/sandboxes', (req: Request, res: Response) => {
+    this.app.get('/api/sandboxes', async (req: Request, res: Response) => {
       try {
         const registry = ArtifactRegistry.getInstance(process.env.PROJECT_ROOT || process.cwd());
-        const artifacts = registry.getAll();
+        const artifacts = await registry.list();   // loads the file on first use (F225)
         res.json({
           sandboxes: artifacts.map(a => ({
             id: a.id,

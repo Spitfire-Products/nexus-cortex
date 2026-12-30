@@ -16,6 +16,9 @@ import { CortexOrchestrator } from '../CortexOrchestrator.js';
 import { APIClient } from '../APIClient.js';
 import { buildModelView } from '../../session/compactBoundary.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const saved = { ...process.env };
 let dir: string;
 beforeEach(() => {
@@ -24,7 +27,8 @@ beforeEach(() => {
   process.env.DEEPSEEK_API_KEY = 'test-key';
   delete process.env.CORTEX_SUBAGENT;
 });
-afterEach(() => { process.env = { ...saved }; fs.rmSync(dir, { recursive: true, force: true }); });
+// cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); process.env = { ...saved }; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
 class Provider extends APIClient {
   public requests: any[][] = [];
@@ -74,6 +78,7 @@ async function resumeAndPrompt(records: any[], prompts: string[]) {
     defaultModelId: 'deepseek-flash', projectPath: dir, storageDir: storage, debug: false, useHelperModels: false, autoCompact: true,
     __apiClientOverride: provider,
   } as any, { enablePermissions: false });
+  built.push(orch);
   await orch.resumeSession('S', dir);
   for (const prompt of prompts) for await (const chunk of orch.streamMessage(prompt)) void chunk;
   return { orch, provider, file, stored };

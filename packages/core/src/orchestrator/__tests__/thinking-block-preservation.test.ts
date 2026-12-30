@@ -5,10 +5,16 @@
  * Critical bug fix: thinking blocks were being stringified into text during convertToCanonicalMessages()
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import type { CortexOrchestrator } from '../CortexOrchestrator.js';
 import type { Message } from '../../session/MessageTypes.js';
+
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+afterEach(async () => {
+  await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+});
 
 describe('Thinking Block Preservation', () => {
   let orchestrator: CortexOrchestrator;
@@ -20,6 +26,7 @@ describe('Thinking Block Preservation', () => {
       storageDir: '/tmp/test-thinking-preservation/.claude',
       debug: false
     });
+    built.push(orchestrator);
 
     await orchestrator.createSession('/tmp/test-thinking-preservation');
   });

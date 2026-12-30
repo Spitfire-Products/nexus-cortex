@@ -14,6 +14,9 @@ import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 import { ResearchGate } from '../researchGate.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const recallMock = vi.hoisted(() => ({ hits: 0, prompts: [] as string[] }));
 vi.mock('../../recall/promptRecall.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../recall/promptRecall.js')>();
@@ -118,11 +121,15 @@ function events(store: string): any[] {
   try { return fs.readFileSync(store, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind); } catch { return []; }
 }
 
-const newOrchestrator = async (dir: string, api: APIClient, extra: Record<string, unknown> = {}): Promise<any> => createOrchestrator({
+const newOrchestrator = async (dir: string, api: APIClient, extra: Record<string, unknown> = {}): Promise<any> => {
+  const orch = await createOrchestrator({
   defaultModelId: MODEL, projectPath: dir, workingDirectory: dir, storageDir: path.join(dir, '.cortex/sessions'), debug: false,
   loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999 },
   __apiClientOverride: api, ...extra,
 } as any, { enablePermissions: false });
+  built.push(orch);
+  return orch;
+};
 
 async function turn(orch: any, loop: Loop, prompt: string): Promise<void> {
   if (loop === 'sendMessage') await orch.sendMessage(prompt);
@@ -172,10 +179,13 @@ describe('research gate, shadow wiring (both turn loops)', () => {
     vi.stubGlobal('fetch', async () => { throw new Error('no network in this test'); });
     recallMock.hits = 0; recallMock.prompts.length = 0;
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     for (const [k, v] of Object.entries(saved)) set(k, v);
     vi.unstubAllGlobals(); vi.restoreAllMocks();
-    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
   for (const loop of LOOPS) {

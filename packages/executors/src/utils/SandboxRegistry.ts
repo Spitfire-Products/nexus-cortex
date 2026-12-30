@@ -39,6 +39,7 @@ export class SandboxRegistry {
   private registryDir: string;
   private data: SandboxRegistryData;
   private saveDebounceTimer: NodeJS.Timeout | null = null;
+  private loading: Promise<void> | null = null;
 
   private constructor(baseDir: string) {
     this.registryDir = join(baseDir, '.addon-tools');
@@ -63,9 +64,29 @@ export class SandboxRegistry {
   }
 
   /**
-   * Initialize registry (load from disk or create new)
+   * Initialize registry (load from disk or create new). Once: the promise is kept, so concurrent first uses share one load; a load
+   * that failed is tried again by the next use.
    */
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
+    return (this.loading ??= this.loadOrCreate().catch((error: unknown) => {
+      this.loading = null;
+      throw error;
+    }));
+  }
+
+  /**
+   * Every change loads first, so an existing file's entries are kept. A load that fails (a folder that cannot be made) is reported and
+   * the change goes on in memory, as before; save() then reports its own failure.
+   */
+  private async ensureLoaded(): Promise<void> {
+    try {
+      await this.initialize();
+    } catch (error: any) {
+      console.error(`⚠  Failed to initialize SandboxRegistry: ${error.message}`);
+    }
+  }
+
+  private async loadOrCreate(): Promise<void> {
     // Ensure directory exists
     await fs.mkdir(this.registryDir, { recursive: true });
 
@@ -133,6 +154,7 @@ export class SandboxRegistry {
    * Register a new sandbox
    */
   async register(entry: SandboxRegistryEntry): Promise<void> {
+    await this.ensureLoaded();
     this.data.sandboxes[entry.id] = entry;
     await this.save();
   }
@@ -141,6 +163,7 @@ export class SandboxRegistry {
    * Update an existing sandbox
    */
   async update(id: string, updates: Partial<SandboxRegistryEntry>): Promise<void> {
+    await this.ensureLoaded();
     const existing = this.data.sandboxes[id];
     if (!existing) {
       throw new Error(`Sandbox ${id} not found in registry`);
@@ -159,6 +182,7 @@ export class SandboxRegistry {
    * Remove a sandbox from registry
    */
   async unregister(id: string): Promise<void> {
+    await this.ensureLoaded();
     delete this.data.sandboxes[id];
     await this.save();
   }
@@ -267,6 +291,7 @@ export class SandboxRegistry {
    * Clear all sandboxes (dangerous - use with caution!)
    */
   async clear(): Promise<void> {
+    await this.ensureLoaded();
     this.data.sandboxes = {};
     await this.save();
   }

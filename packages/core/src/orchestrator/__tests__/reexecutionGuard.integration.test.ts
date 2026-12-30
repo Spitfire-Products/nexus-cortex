@@ -12,6 +12,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const TOOL_NAME = 'grep';
 
 class OneToolThenAnswer extends APIClient {
@@ -38,7 +41,8 @@ class OneToolThenAnswer extends APIClient {
 describe.skipIf(!process.env.ANTHROPIC_API_KEY)('re-execution guard (def-7f510b5635)', () => {
   let dir: string;
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reexec-')); });
-  afterEach(() => { delete process.env.CORTEX_TEST_POST_EXEC_THROW; fs.rmSync(dir, { recursive: true, force: true }); });
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); delete process.env.CORTEX_TEST_POST_EXEC_THROW; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
   for (const mode of ['sendMessage', 'streamMessage'] as const) {
     it(`${mode}: a post-execution exception ends the batch once — no re-execution, error result recorded`, async () => {
@@ -48,6 +52,7 @@ describe.skipIf(!process.env.ANTHROPIC_API_KEY)('re-execution guard (def-7f510b5
         loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999 },
         __apiClientOverride: api,
       } as any, { enablePermissions: false });
+      built.push(orch);
       await orch.createSession(dir, 'claude-haiku-4-5');
       process.env.CORTEX_TEST_POST_EXEC_THROW = 'once';
       if (mode === 'sendMessage') {

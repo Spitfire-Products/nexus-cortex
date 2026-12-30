@@ -7,6 +7,9 @@ import { createOrchestrator } from '../OrchestratorFactory.js';
 import { resolveResponsesStateless } from '../embedded.js';
 import { startStandIn, tempProject, turn, closeOrchestrator, type StandIn, type Captured } from './embedded/standIn.js';
 
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 let standIn: StandIn;
 const saved = { ...process.env };
 beforeEach(async () => {
@@ -17,6 +20,7 @@ beforeEach(async () => {
   standIn = await startStandIn();
 });
 afterEach(async () => {
+  await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
   await standIn.close();
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
   Object.assign(process.env, saved);
@@ -28,6 +32,7 @@ async function conversation(model: string, streaming: boolean, extra: Record<str
     defaultModelId: model, projectPath: dir, workingDirectory: dir, storageDir: `${dir}/sessions`, enableMcp: false, ...more,
   });
   let orch: any = await createOrchestrator(config(extra) as any, { permissionMode: 'interactive' } as any);
+  built.push(orch);
   await orch.createSession(dir, model);
   standIn.queue({ text: 'answer one heliotrope' });
   await turn(orch, 'question one cinnabar', streaming);
@@ -36,6 +41,7 @@ async function conversation(model: string, streaming: boolean, extra: Record<str
   const sid = orch.getSessionId();
   await closeOrchestrator(orch);
   orch = await createOrchestrator(config(resumeExtra) as any, { permissionMode: 'interactive' } as any);
+  built.push(orch);
   await orch.resumeSession(sid, dir);
   standIn.queue({ text: 'answer three' });
   await turn(orch, 'question three ochre', streaming);

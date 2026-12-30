@@ -8,8 +8,11 @@ import * as path from 'node:path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { startStandIn, tempProject, turn, closeOrchestrator, type StandIn } from './embedded/standIn.js';
 
+// F224: every orchestrator built in this file is cleaned up after its test (also when the test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 let standIn: StandIn | undefined;
-afterEach(async () => { await standIn?.close(); standIn = undefined; });
+afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await standIn?.close(); standIn = undefined; });
 
 const config = (dir: string) => ({ defaultModelId: 'gpt-6-luna', projectPath: dir, workingDirectory: dir, storageDir: `${dir}/sessions`, enableMcp: false });
 
@@ -17,6 +20,7 @@ async function firstTurnThenResume(streaming: boolean, editMeta?: (chain: any) =
   standIn = await startStandIn();
   const dir = tempProject();
   let orch: any = await createOrchestrator(config(dir) as any, { permissionMode: 'interactive' } as any);
+  built.push(orch);
   await orch.createSession(dir, 'gpt-6-luna');
   standIn.queue({ text: 'the first answer is heliotrope' });
   await turn(orch, 'remember the word cinnabar', streaming);
@@ -33,6 +37,7 @@ async function firstTurnThenResume(streaming: boolean, editMeta?: (chain: any) =
   }
 
   orch = await createOrchestrator(config(dir) as any, { permissionMode: 'interactive' } as any);
+  built.push(orch);
   await orch.resumeSession(sid, dir);
   standIn.queue({ text: 'the second answer' });
   const before = standIn.main().length;

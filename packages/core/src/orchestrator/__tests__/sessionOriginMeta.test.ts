@@ -9,6 +9,9 @@ import * as path from 'path';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 process.env.ANTHROPIC_API_KEY ||= 'sk-ant-test-dummy-never-sent';
 const usage = { input_tokens: 10, output_tokens: 5 };
 const reply = (id: string): any => ({ id, type: 'message', role: 'assistant', content: [{ type: 'text', text: 'hello' }], stop_reason: 'end_turn', usage });
@@ -26,7 +29,8 @@ const findMeta = (root: string): string[] => {
 describe('session origin metadata', () => {
   let dir: string; let src: string | undefined;
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sorigin-')); src = process.env.CORTEX_SESSION_SOURCE; delete process.env.CORTEX_SESSION_SOURCE; process.env.CORTEX_ENDTURN_GATE = 'false'; });
-  afterEach(() => { if (src === undefined) delete process.env.CORTEX_SESSION_SOURCE; else process.env.CORTEX_SESSION_SOURCE = src; delete process.env.CORTEX_ENDTURN_GATE; fs.rmSync(dir, { recursive: true, force: true }); });
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); if (src === undefined) delete process.env.CORTEX_SESSION_SOURCE; else process.env.CORTEX_SESSION_SOURCE = src; delete process.env.CORTEX_ENDTURN_GATE; fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
   async function newSessionMeta(mode: 'sendMessage' | 'streamMessage', source?: string) {
     if (source) process.env.CORTEX_SESSION_SOURCE = source;
@@ -34,6 +38,7 @@ describe('session origin metadata', () => {
       defaultModelId: 'claude-haiku-4-5', projectPath: dir, storageDir: path.join(dir, '.cortex/sessions'), debug: false,
       loopControl: { maxConsecutiveErrors: 999, maxToolIterations: 50, maxLoopRepetitions: 999, turnDeadlineMs: 0 }, __apiClientOverride: new Scripted(),
     } as any, { enablePermissions: false });
+    built.push(orch);
     const s = await orch.createSession(dir, 'claude-haiku-4-5');
     if (mode === 'sendMessage') await orch.sendMessage('hi'); else for await (const _c of orch.streamMessage('hi')) { /* drain */ }
     await orch.cleanup().catch(() => {});

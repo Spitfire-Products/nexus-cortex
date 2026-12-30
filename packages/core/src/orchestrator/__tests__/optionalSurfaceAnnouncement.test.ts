@@ -11,6 +11,9 @@ import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 import { buildMcpAnnouncement, mcpServerOfTool, OPTIONAL_ANNOUNCED_SERVERS } from '../mcpAnnouncement.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 class Capture extends APIClient {
   public requests: string[] = [];
   private data(): any { return { id: 'm1', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'FINAL: done.' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } }; }
@@ -55,10 +58,12 @@ describe('buildMcpAnnouncement (the one function both request paths call)', () =
 describe('the assembled request (real orchestrator, stream AND non-stream)', () => {
   let dir: string; const saved: Record<string, string | undefined> = {};
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'osa-')); for (const k of ['ANTHROPIC_API_KEY', 'CORTEX_PROFILE']) saved[k] = process.env[k]; if (!process.env.ANTHROPIC_API_KEY) process.env.ANTHROPIC_API_KEY = 'test-placeholder-not-used'; process.env.CORTEX_PROFILE = 'standard'; });
-  afterEach(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+  afterEach(async () => { await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined))); await new Promise((r) => setTimeout(r, 150)); for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   async function sessionRun(mode: 'sendMessage' | 'streamMessage', tools: unknown[], opts: { resumedAtTurn?: number; messages?: number } = {}) {
     const api = new Capture();
     const orch = await createOrchestrator({ defaultModelId: 'claude-haiku-4-5', projectPath: dir, storageDir: path.join(dir, '.cortex/sessions'), stateDir: path.join(dir, 'state'), loopControl: { maxConsecutiveErrors: 99, maxToolIterations: 5, maxLoopRepetitions: 99 }, __apiClientOverride: api } as any, { enablePermissions: false });
+    built.push(orch);
     await orch.createSession(dir, 'claude-haiku-4-5'); orch.setApprovalMode({ autoApproveActions: true });
     vi.spyOn(orch as any, 'getInjectedMcpTools').mockReturnValue(tools);
     if (opts.resumedAtTurn !== undefined) (orch as any).turnNumber = opts.resumedAtTurn;   // what resumeSession does: turnNumber = the stored user-message count

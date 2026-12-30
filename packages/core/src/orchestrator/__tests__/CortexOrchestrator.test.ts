@@ -24,6 +24,9 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { tmpdir } from 'os';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 describe('CortexOrchestrator', () => {
   let orchestrator: CortexOrchestrator;
   let testDir: string;
@@ -41,9 +44,13 @@ describe('CortexOrchestrator', () => {
       storageDir: '.cortex/test-sessions',
       debug: false
     });
+    built.push(orchestrator);
   });
 
   afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     // Clean up orchestrator
     if (orchestrator) {
       try {
@@ -55,7 +62,7 @@ describe('CortexOrchestrator', () => {
 
     // Clean up temp directory
     try {
-      await fs.rm(testDir, { recursive: true, force: true });
+      await fs.rm(testDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch (error) {
       // Ignore cleanup errors
     }
@@ -82,6 +89,7 @@ describe('CortexOrchestrator', () => {
           defaultModelId: 'claude-haiku-4-5',
           projectPath: testDir
         });
+        built.push(newOrchestrator);
 
         await expect(
           newOrchestrator.sendMessage('Hello')
@@ -157,6 +165,7 @@ describe('CortexOrchestrator', () => {
           defaultModelId: 'claude-haiku-4-5',
           projectPath: testDir
         });
+        built.push(newOrchestrator);
 
         await expect(
           newOrchestrator.switchModel('gpt-4o-mini')

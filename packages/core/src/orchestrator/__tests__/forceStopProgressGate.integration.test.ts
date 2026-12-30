@@ -18,6 +18,9 @@ import * as os from 'node:os';
 import { createOrchestrator } from '../OrchestratorFactory.js';
 import { APIClient, type APIResponse } from '../APIClient.js';
 
+// F224: every orchestrator built in this file is cleaned up in afterEach, before its folders are removed (also when a test fails).
+const built: Array<{ cleanup(): Promise<void> }> = [];
+
 const SOFT_BUDGET = 4;            // hard cap = 2x = 8
 const ROTATING = ['g0', 'g1', 'g2', 'g3']; // 4-cycle: ≥50% recent repeats by call 8, none hits 5
 const TOOL_NAME = 'grep';         // snake_case (anthropic model) → converted to 'Grep' for the executor
@@ -84,6 +87,7 @@ async function makeOrchestrator(scripted: ScriptedAPIClient) {
     } as any,
     { enablePermissions: false }, // no permission prompts — tools auto-execute
   );
+  built.push(orch);
   await orch.createSession(dir, 'claude-haiku-4-5');
   return { orch, dir };
 }
@@ -96,9 +100,12 @@ describe.skipIf(!process.env.ANTHROPIC_API_KEY)('progress-gated hard cap — end
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     dirs = [];
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(built.splice(0).map((o) => o.cleanup().catch(() => undefined)));
+    // cleanup() does not wait for the harness's background writes (event appends, registry files): the pause lets them land before a removal.
+    await new Promise((r) => setTimeout(r, 150));
     warnSpy.mockRestore();
-    for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
+    for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {} }
   });
 
   it('sendMessage: force-stops a cycling model at the hard cap, then synthesizes an answer', async () => {
